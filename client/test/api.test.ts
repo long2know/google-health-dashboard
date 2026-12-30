@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { consumeConnection, createApi, initialDashboard } from '../src/api.ts';
+
+test('all endpoints respect the mount; only JSON posts use the dashboard header', async () => {
+  const calls: [string, RequestInit | undefined][] = [];
+  const api = createApi('/google-health-dashboard/', async (url, options) => {
+    calls.push([String(url), options]);
+    return String(url).endsWith('/logout')
+      ? new Response(null, { status: 204 })
+      : Response.json({ signedIn: false, syncError: 'Remove access in Google.' });
+  });
+  assert.equal(api.connectAction, '/google-health-dashboard/api/google/connect');
+  assert.equal(api.callbackPath, '/google-health-dashboard/oauth/google/callback');
+  await api.dashboard();
+  await api.sync();
+  assert.equal((await api.disconnect()).syncError, 'Remove access in Google.');
+  await api.logout();
+  assert.deepEqual(calls.map(([url, init]) => [url, init?.method]), [
+    ['/google-health-dashboard/api/dashboard', 'GET'],
+    ['/google-health-dashboard/api/sync', 'POST'],
+    ['/google-health-dashboard/api/google/disconnect', 'POST'],
+    ['/google-health-dashboard/api/logout', 'POST'],
+  ]);
+  assert.equal(calls[0]![1]?.body, undefined);
+  for (const [, options] of calls.slice(1)) {
+    assert.equal(options?.body, '{}');
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get('X-Dashboard-Request'), '1');
+    assert.equal(headers.get('Content-Type'), 'application/json');
+  }
+});
+
+test('OAuth success syncs once; reloading the cleaned URL only reads the dashboard', async () => {
+  const requests: string[] = [];
+  const api = createApi('', async url => {
+    requests.push(String(url));
+    return Response.json({ connected: true });
+  });
+  let current = 'https://example.test/?view=home&connection=connected#chart';
+  const load = () => initialDashboard(api, consumeConnection(new URL(current), url => { current = url.href; }));
+  assert.equal((await load()).dashboard.connected, true);
+  assert.equal(current, 'https://example.test/?view=home#chart');
+  await load();
+  assert.deepEqual(requests, ['/api/sync', '/api/dashboard']);
+});
+
+test('a failed first sync keeps the server’s error and loads cached data', async () => {
+  const api = createApi('/', async url => String(url) === '/api/sync'
+    ? Response.json({ error: 'Connect again.' }, { status: 403 })
+    : Response.json({ reconnectRequired: true }));
+  const result = await initialDashboard(api, 'connected');
+  assert.equal(result.error, 'Connect again.');
+  assert.equal(result.dashboard.reconnectRequired, true);
+});
+
+test('OAuth failures display a reason without starting a sync', async () => {
+  const api = createApi('', async url => {
+    assert.equal(url, '/api/dashboard');
+    return Response.json({ signedIn: false });
+  });
+  for (const status of ['failed', 'denied', 'expired', 'no-scopes', 'forbidden']) {
+    const result = await initialDashboard(api, status);
+    assert.ok(result.error);
+    assert.equal(result.dashboard.signedIn, false);
+  }
+});

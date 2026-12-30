@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <InternalsVisibleTo Include="GoogleHealthDashboard.Tests" />
+    <Content Include="../client/dist/**" Link="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="RequireWebAssets" BeforeTargets="PrepareForPublish"
+          Condition="!Exists('../client/dist/app.js') Or !Exists('../client/dist/app.css')">
+    <Error Text="Run npm ci and npm run build in client before publishing." />
+  </Target>
+</Project>

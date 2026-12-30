@@ -1,0 +1,219 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Web;
+
+namespace GoogleHealthDashboard.Tests;
+
+public sealed class GoogleHealthClientTests
+{
+    private static readonly DateOnly Start = new(2026, 3, 7);
+    private const string Root = "/v4/users/me/dataTypes/";
+
+    [Fact]
+    public async Task ActivityUsesCivilDailyWindowsAndPreservesZerosAndGapsAcrossPages()
+    {
+        var calls = 0;
+        using var http = Fake((request, body) =>
+        {
+            calls++;
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal(1, body.GetProperty("windowSizeDays").GetInt32());
+            Assert.InRange(body.GetProperty("pageSize").GetInt32(), 1, 90);
+            Assert.Equal(Start, Boundary(body, "start"));
+            Assert.Equal(Start.AddDays(3), Boundary(body, "end"));
+            if (body.TryGetProperty("pageToken", out var token))
+            {
+                Assert.Equal(Root + "steps/dataPoints:dailyRollUp", request.RequestUri!.PathAndQuery);
+                Assert.Equal("p+2=", token.GetString());
+                return """
+                    {"rollupDataPoints":[
+                      {"civilStartTime":{"date":{"year":2026,"month":3,"day":7}},"steps":{"countSum":"3210"}}
+                    ]}
+                    """;
+            }
+            return request.RequestUri!.PathAndQuery switch
+            {
+                Root + "steps/dataPoints:dailyRollUp" => """
+                    {"rollupDataPoints":[
+                      {"civilStartTime":{"date":{"year":2026,"month":3,"day":9}},"steps":{"countSum":"0"}},
+                      {"civilStartTime":{"date":{"year":2026,"month":3,"day":8}}}
+                    ],"nextPageToken":"p+2="}
+                    """,
+                Root + "distance/dataPoints:dailyRollUp" => """
+                    {"rollupDataPoints":[
+                      {"civilStartTime":{"date":{"year":2026,"month":3,"day":7}},"distance":{"millimetersSum":"2015250"}},
+                      {"civilStartTime":{"date":{"year":2026,"month":3,"day":8}},"distance":{"millimetersSum":0}}
+                    ]}
+                    """,
+                Root + "active-zone-minutes/dataPoints:dailyRollUp" => """
+                    {"rollupDataPoints":[
+                      {"civilStartTime":{"date":{"year":2026,"month":3,"day":7}},
+                       "activeZoneMinutes":{"sumInFatBurnHeartZone":"10","sumInCardioHeartZone":"6","sumInPeakHeartZone":4}},
+                      {"civilStartTime":{"date":{"year":2026,"month":3,"day":8}},"activeZoneMinutes":{"sumInPeakHeartZone":"2"}}
+                    ]}
+                    """,
+                _ => throw new InvalidOperationException()
+            };
+        });
+
+        var days = await Read(http, GoogleScopes.Activity, Start, Start.AddDays(2));
+
+        Assert.Equal(4, calls);
+        Assert.Null(http.DefaultRequestHeaders.Authorization);
+        Assert.Equal([new HealthDay(Start, 3210, 2015.25, 20), new HealthDay(Start.AddDays(1), null, 0, 2),
+            new HealthDay(Start.AddDays(2), 0)], days);
+    }
+
+    [Fact]
+    public async Task SleepSumsReconciledMinutesOnceOnTheLocalWakeDayIncludingNaps()
+    {
+        var start = new DateOnly(2026, 12, 31);
+        using var http = Fake((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Null(request.Content);
+            Assert.Equal(Root + "sleep/dataPoints:reconcile", request.RequestUri!.AbsolutePath);
+            var query = HttpUtility.ParseQueryString(request.RequestUri.Query);
+            Assert.Equal("25", query["pageSize"]);
+            Assert.Equal("sleep.interval.civil_end_time >= \"2026-12-31\" AND sleep.interval.civil_end_time < \"2027-01-02\"", query["filter"]);
+            if (query["pageToken"] == null)
+                return """
+                    {"dataPoints":[
+                      {"dataPointName":"night","sleep":{"interval":{"endTime":"2027-01-01T01:00:00Z",
+                        "civilEndTime":{"date":{"year":2026,"month":12,"day":31}}},
+                        "summary":{"minutesAsleep":"407","minutesInSleepPeriod":"460"}}},
+                      {"sleep":{"interval":{"endTime":"2027-01-01T02:00:00Z","endUtcOffset":"-28800s"},
+                        "summary":{"minutesInSleepPeriod":"100"}}}
+                    ],"nextPageToken":"p+2&="}
+                    """;
+            Assert.Equal("p+2&=", query["pageToken"]);
+            return """
+                {"dataPoints":[
+                  {"dataPointName":"night","sleep":{"interval":{"endTime":"2027-01-01T01:00:00Z","endUtcOffset":"-28800s"},
+                    "summary":{"minutesAsleep":"407"}}},
+                  {"sleep":{"interval":{"endTime":"2027-01-01T04:00:00Z","endUtcOffset":"-28800s"},"summary":{"minutesAsleep":15}}},
+                  {"sleep":{"interval":{"endTime":"2026-12-31T22:00:00Z","endUtcOffset":"19800s"},"summary":{"minutesAsleep":"303"}}},
+                  {"sleep":{"interval":{"endTime":"2027-01-02T08:00:00Z","endUtcOffset":"0s"},"summary":{"minutesAsleep":"66"}}}
+                ]}
+                """;
+        });
+
+        var days = await Read(http, GoogleScopes.Sleep, start, start.AddDays(1));
+
+        Assert.Equal([new HealthDay(start, SleepMinutes: 422), new HealthDay(start.AddDays(1), SleepMinutes: 303)], days);
+    }
+
+    [Fact]
+    public async Task MetricsUseDailyDateFiltersAndOnlyTheDailyHrvValue()
+    {
+        using var http = Fake((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var filter = HttpUtility.ParseQueryString(request.RequestUri!.Query)["filter"];
+            if (request.RequestUri.AbsolutePath == Root + "daily-resting-heart-rate/dataPoints:reconcile")
+            {
+                Assert.Equal("daily_resting_heart_rate.date >= \"2026-03-07\" AND daily_resting_heart_rate.date < \"2026-03-09\"", filter);
+                return """{"dataPoints":[{"dailyRestingHeartRate":{"date":{"year":2026,"month":3,"day":7},"beatsPerMinute":"62"}}]}""";
+            }
+            Assert.Equal(Root + "daily-heart-rate-variability/dataPoints:reconcile", request.RequestUri.AbsolutePath);
+            Assert.Equal("daily_heart_rate_variability.date >= \"2026-03-07\" AND daily_heart_rate_variability.date < \"2026-03-09\"", filter);
+            return """
+                {"dataPoints":[
+                  {"dailyHeartRateVariability":{"date":{"year":2026,"month":3,"day":8},"averageHeartRateVariabilityMilliseconds":42.75}},
+                  {"dailyHeartRateVariability":{"date":{"year":2026,"month":3,"day":7},"nonRemHeartRateBeatsPerMinute":"55"}}
+                ]}
+                """;
+        });
+
+        var days = await Read(http, GoogleScopes.Metrics, Start, Start.AddDays(1));
+
+        Assert.Equal([new HealthDay(Start, RestingBpm: 62), new HealthDay(Start.AddDays(1), HrvMs: 42.75)], days);
+    }
+
+    [Fact]
+    public async Task LongRangesSplitAtNinetyDaysWithoutDroppingOrRepeatingTheBoundary()
+    {
+        var ranges = new List<(DateOnly, DateOnly)>();
+        using var http = Fake((_, body) =>
+        {
+            ranges.Add((Boundary(body, "start"), Boundary(body, "end")));
+            return "{}";
+        });
+        var days = await Read(http, GoogleScopes.Activity, Start, Start.AddDays(90));
+        Assert.Equal(3, ranges.Count(r => r == (Start, Start.AddDays(90))));
+        Assert.Equal(3, ranges.Count(r => r == (Start.AddDays(90), Start.AddDays(91))));
+        Assert.Equal(91, days.Count);
+        Assert.Equal(new HealthDay(Start.AddDays(90)), days[^1]);
+    }
+
+    [Fact]
+    public async Task WriteOnlyGrantMakesNoRequests()
+    {
+        using var http = Fake((_, _) => throw new InvalidOperationException());
+        var days = await Read(http, "https://www.googleapis.com/auth/googlehealth.sleep.writeonly", Start, Start);
+        Assert.Equal(new HealthDay(Start), Assert.Single(days));
+    }
+
+    [Fact]
+    public async Task FailureRetainsStatusButNotThePayload()
+    {
+        using var http = Fake((_, _) => "private error", HttpStatusCode.TooManyRequests);
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => Read(http, GoogleScopes.Sleep, Start, Start));
+        Assert.Equal(HttpStatusCode.TooManyRequests, error.StatusCode);
+        Assert.DoesNotContain("private error", error.Message);
+    }
+
+    [Fact]
+    public async Task RepeatedPageTokenStopsTheRead()
+    {
+        var calls = 0;
+        using var http = Fake((_, _) => { calls++; return """{"nextPageToken":"again"}"""; });
+        await Assert.ThrowsAsync<InvalidDataException>(() => Read(http, GoogleScopes.Sleep, Start, Start));
+        Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData("""{"unexpected":[]}""")]
+    [InlineData("""{"rollupDataPoints":[{"civilStartTime":{"date":{"year":2026,"month":3,"day":7}},"steps":{"countSum":"unknown"}}]}""")]
+    public async Task MalformedResponsesAreNotReportedAsEmptyOrZero(string json)
+    {
+        using var http = Fake((_, _) => json);
+        await Assert.ThrowsAsync<JsonException>(() => Read(http, GoogleScopes.Activity, Start, Start));
+    }
+
+    [Theory]
+    [InlineData("""{"dataPoints":[{"sleep":{"interval":{"endTime":"2026-03-07T02:00:00Z"},"summary":{"minutesAsleep":"240"}}}]}""")]
+    [InlineData("""{"dataPoints":[{"sleep":{"interval":{"endTime":"2026-03-07T02:00:00Z","endUtcOffset":"0s"},"summary":{"minutesAsleep":"-1"}}}]}""")]
+    public async Task InvalidSessionsCannotInventAMeasurementOrAssumeTheServerTimeZone(string json)
+    {
+        using var http = Fake((_, _) => json);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Read(http, GoogleScopes.Sleep, Start, Start));
+    }
+
+    private static Task<IReadOnlyList<HealthDay>> Read(HttpClient http, string scope, DateOnly from, DateOnly through) =>
+        new GoogleHealthClient(http).ReadAsync("sample", new HashSet<string> { scope }, from, through, CancellationToken.None);
+
+    private static DateOnly Boundary(JsonElement body, string key)
+    {
+        var date = body.GetProperty("range").GetProperty(key).GetProperty("date");
+        return new DateOnly(date.GetProperty("year").GetInt32(), date.GetProperty("month").GetInt32(), date.GetProperty("day").GetInt32());
+    }
+
+    private static HttpClient Fake(Func<HttpRequestMessage, JsonElement, string> respond, HttpStatusCode status = HttpStatusCode.OK)
+        => new(new Handler(respond, status)) { BaseAddress = new Uri("https://health.googleapis.com/v4/") };
+
+    private sealed class Handler(Func<HttpRequestMessage, JsonElement, string> respond, HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal("Bearer sample", request.Headers.Authorization?.ToString());
+            Assert.DoesNotContain("sample", request.RequestUri!.AbsoluteUri);
+            using var body = request.Content == null ? null : JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
+            return new HttpResponseMessage(status)
+            {
+                Content = new StringContent(respond(request, body?.RootElement ?? default), Encoding.UTF8, "application/json")
+            };
+        }
+    }
+}

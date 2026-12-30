@@ -1,0 +1,16 @@
+**
+!Directory.Build.props
+!global.json
+!GoogleHealthDashboard.slnx
+!GoogleHealthDashboard.Service/
+!GoogleHealthDashboard.Tests/
+!client/
+**/bin
+**/obj
+**/node_modules
+**/.cache
+client/dist
+**/.env*
+**/*.sqlite*
+**/data
+**/TestResults

@@ -1,0 +1,72 @@
+import type { Dashboard } from './health.ts';
+
+export function createApi(basePath: string, send: typeof fetch = fetch) {
+  const base = basePath.replace(/\/+$/, '');
+
+  async function request(path: string, method: 'GET' | 'POST') {
+    const response = await send(`${base}/api/${path}`, {
+      method,
+      cache: 'no-store',
+      ...(method === 'POST' && {
+        headers: { 'Content-Type': 'application/json', 'X-Dashboard-Request': '1' },
+        body: '{}',
+      }),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error || `Request failed (${response.status}). Please try again.`);
+    }
+    return response;
+  }
+
+  async function load(path: string, method: 'GET' | 'POST'): Promise<Dashboard> {
+    const response = await request(path, method);
+    return response.json();
+  }
+
+  return {
+    connectAction: `${base}/api/google/connect`,
+    callbackPath: `${base}/oauth/google/callback`,
+    dashboard: () => load('dashboard', 'GET'),
+    sync: () => load('sync', 'POST'),
+    disconnect: () => load('google/disconnect', 'POST'),
+    logout: () => request('logout', 'POST'),
+  };
+}
+
+export type Api = ReturnType<typeof createApi>;
+
+export function consumeConnection(url: URL, replace: (url: URL) => void) {
+  const result = url.searchParams.get('connection');
+  if (result !== null) {
+    url.searchParams.delete('connection');
+    replace(url);
+  }
+  return result;
+}
+
+const connectionErrors: Record<string, string> = {
+  denied: 'Google access was declined. You can try again when you’re ready.',
+  failed: 'We couldn’t complete the Google connection. Please try again.',
+  expired: 'The Google sign-in request expired. Please start again.',
+  'no-scopes': 'No health permissions were granted. Choose at least one category when you connect.',
+  forbidden: 'This Google account isn’t allowed to sign in. Try another account or contact the dashboard owner.',
+};
+
+export function errorText(error: unknown) {
+  return error instanceof Error && !(error instanceof TypeError)
+    ? error.message
+    : 'Unable to reach the dashboard. Check your connection and try again.';
+}
+
+export async function initialDashboard(api: Api, connection: string | null) {
+  let error = connection && Object.hasOwn(connectionErrors, connection) ? connectionErrors[connection] : null;
+  if (connection === 'connected') {
+    try {
+      return { dashboard: await api.sync(), error: null };
+    } catch (cause) {
+      error = errorText(cause);
+    }
+  }
+  return { dashboard: await api.dashboard(), error };
+}

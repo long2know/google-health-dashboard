@@ -1,0 +1,54 @@
+using System.Text.RegularExpressions;
+
+namespace GoogleHealthDashboard;
+
+internal sealed class DashboardSettings
+{
+    internal const string DefaultOrigin = "https://apps.long2know.com";
+    internal const string DefaultPath = "/google-health-dashboard";
+    internal const string Callback = "/oauth/google/callback";
+
+    internal string Origin { get; }
+    internal string Mount { get; }
+    internal string RedirectUri => Origin + Mount + Callback;
+    internal string SqlitePath { get; }
+    internal HashSet<string> AllowedEmails { get; }
+    internal string? ClientId { get; }
+    internal string? ClientSecret { get; }
+    internal byte[]? EncryptionKey { get; }
+    internal int SyncMinutes { get; }
+    internal bool Configured => ClientId != null && ClientSecret != null && EncryptionKey != null && AllowedEmails.Count > 0;
+
+    internal bool Allows(string email) => AllowedEmails.Contains("*") || AllowedEmails.Contains(email);
+
+    internal DashboardSettings(IConfiguration config)
+    {
+        var section = config.GetSection("GoogleHealthDashboard");
+        string? Value(string name) => section[name]?.Trim() is { Length: > 0 } value ? value : null;
+        var address = Value("BaseUrl") ?? DefaultPath;
+        if (address.StartsWith('/'))
+            address = DefaultOrigin + address;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
+            !(uri.Scheme == "https" || (uri.Scheme == "http" && uri.IsLoopback)) ||
+            uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+            !Regex.IsMatch(uri.AbsolutePath, @"\A(?:/[a-zA-Z0-9_-]+)*/?\z") ||
+            address.Contains('\\') || address.Contains("/.") || address.Contains('%'))
+            throw new InvalidOperationException("BaseUrl must be a mount path or an absolute HTTPS URL (HTTP only for localhost).");
+        Origin = uri.GetLeftPart(UriPartial.Authority);
+        Mount = uri.AbsolutePath.TrimEnd('/');
+        SqlitePath = Path.GetFullPath(Value("SqlitePath") ?? "data/google-health-dashboard.sqlite");
+        AllowedEmails = (Value("Google:AllowedEmails") ?? "").Split(',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        ClientId = Value("Google:ClientId");
+        ClientSecret = Value("Google:ClientSecret");
+        if (Value("EncryptionKey") is { } encoded)
+        {
+            EncryptionKey = new byte[32];
+            if (!Convert.TryFromBase64String(encoded, EncryptionKey, out var size) || size != EncryptionKey.Length)
+                throw new InvalidOperationException("EncryptionKey must be 32 bytes encoded in base64.");
+        }
+        SyncMinutes = section.GetValue("SyncMinutes", 60);
+        if (SyncMinutes != 0 && SyncMinutes is < 15 or > 1440)
+            throw new InvalidOperationException("SyncMinutes must be 0 (manual only) or between 15 and 1440.");
+    }
+}

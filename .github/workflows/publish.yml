@@ -1,0 +1,71 @@
+name: Build and publish dashboard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashboard-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/long2know/google-health-dashboard
+      GOOGLE_HEALTH_DASHBOARD_PRODUCTION_IMAGE: google-health-dashboard:candidate
+      GOOGLE_HEALTH_DASHBOARD_PULL_POLICY: never
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and test the client and service
+        run: |
+          docker compose --env-file .env.example config --quiet
+          docker build --platform linux/amd64 --provenance=false --build-arg REVISION="$GITHUB_SHA" \
+            -t "$GOOGLE_HEALTH_DASHBOARD_PRODUCTION_IMAGE" .
+      - name: Smoke test the candidate through Compose
+        run: |
+          export DOCKER_DATA="$RUNNER_TEMP/dashboard"
+          export GOOGLE_HEALTH_DASHBOARD_UID="$(id -u)" GOOGLE_HEALTH_DASHBOARD_GID="$(id -g)"
+          mkdir -p "$DOCKER_DATA/google-health-dashboard/data"
+          compose=(docker compose --env-file .env.example)
+          trap '"${compose[@]}" down' EXIT
+          for mount in /google-health-dashboard /; do
+            export GOOGLE_HEALTH_DASHBOARD_BASE_URL="$mount"
+            "${compose[@]}" up -d --wait --wait-timeout 75
+            base="http://127.0.0.1:8940${mount%/}"
+            curl -fsS "$base/" | grep -F "data-base-path=\"${mount%/}\""
+            curl -fsS "$base/api/dashboard" | jq -e '.signedIn == false and .configured == false and .days == []'
+            curl -fsS "$base/app.js" -o /dev/null
+            curl -fsS "$base/app.css" -o /dev/null
+          done
+          test -s "$DOCKER_DATA/google-health-dashboard/data/google-health-dashboard.sqlite"
+      - name: Publish the tested image to GHCR
+        if: github.repository == 'long2know/google-health-dashboard' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          for tag in "sha-$GITHUB_SHA" latest; do
+            docker tag "$GOOGLE_HEALTH_DASHBOARD_PRODUCTION_IMAGE" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+          docker pull "$IMAGE:latest"
+          test "$(docker inspect -f '{{.Id}}' "$IMAGE:latest")" = "$(docker inspect -f '{{.Id}}' "$GOOGLE_HEALTH_DASHBOARD_PRODUCTION_IMAGE")"
+          docker inspect -f '{{index .RepoDigests 0}}' "$IMAGE:latest" >> "$GITHUB_STEP_SUMMARY"
+          public=$(mktemp -d)
+          if ! docker --config "$public" pull "$IMAGE:latest"; then
+            echo "::warning::Anonymous pull failed. Make the GHCR package public under Package settings, then retry."
+          fi

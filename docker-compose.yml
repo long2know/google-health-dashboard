@@ -1,0 +1,31 @@
+services:
+  google-health-dashboard:
+    image: ${GOOGLE_HEALTH_DASHBOARD_PRODUCTION_IMAGE:-ghcr.io/long2know/google-health-dashboard:latest}
+    container_name: google-health-dashboard
+    platform: linux/amd64
+    pull_policy: ${GOOGLE_HEALTH_DASHBOARD_PULL_POLICY:-always}
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    user: "${GOOGLE_HEALTH_DASHBOARD_UID:-1000}:${GOOGLE_HEALTH_DASHBOARD_GID:-1000}"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      GoogleHealthDashboard__BaseUrl: "${GOOGLE_HEALTH_DASHBOARD_BASE_URL:-${BASE_URL:-/google-health-dashboard}}"
+      GoogleHealthDashboard__Google__ClientId: "${GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_ID:-}"
+      GoogleHealthDashboard__Google__ClientSecret: "${GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET:-}"
+      GoogleHealthDashboard__Google__AllowedEmails: "${GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS:-}"
+      GoogleHealthDashboard__EncryptionKey: "${GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY:-}"
+      GoogleHealthDashboard__SyncMinutes: "${GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES:-60}"
+      GoogleHealthDashboard__SqlitePath: /data/google-health-dashboard.sqlite
+    ports:
+      - "${GOOGLE_HEALTH_DASHBOARD_BIND_ADDRESS:-127.0.0.1}:${GOOGLE_HEALTH_DASHBOARD_HOST_PORT:-8940}:3000"
+    volumes:
+      - "${DOCKER_DATA:?Set DOCKER_DATA in .env}/google-health-dashboard/data:/data"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "dotnet", "GoogleHealthDashboard.Service.dll", "--health-probe"]
+      interval: 10s
+      timeout: 4s
+      start_period: 30s
+      retries: 5

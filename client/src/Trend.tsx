@@ -1,0 +1,157 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import { DataArea20Regular } from '@fluentui/react-icons';
+import { dateLabel, metrics, reading, segments, seriesFor } from './health.ts';
+import type { HealthData, Metric, Range } from './health.ts';
+
+function axis(metric: Metric, values: number[]) {
+  const unit = metric === 'sleepMinutes' ? 60 : metric === 'distanceMeters' ? 1000 : 1;
+  const peak = Math.max(...values) / unit;
+  const low = metrics[metric].chart === 'line' ? Math.min(...values) : 0;
+  const rawStep = Math.max((peak - low) / 4, unit === 1 ? 1 : .01);
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const step = ([1, 1.5, 2, 2.5, 3, 4, 5, 6, 8].find(n => n * magnitude >= rawStep) ?? 10) * magnitude;
+  const min = Math.max(0, Math.floor(low / step) * step - (low > 0 ? step : 0));
+  const count = Math.max(4, Math.ceil((peak - min) / step));
+  const top = min + step * count;
+  const ticks = Array.from({ length: count + 1 }, (_, i) => {
+    const value = top - i * step;
+    const label = value >= 1000 ? `${+(value / 1000).toFixed(2)}k` : +value.toFixed(3);
+    return `${label}${unit === 60 ? 'h' : unit === 1000 ? ' km' : ''}`;
+  });
+  return { ticks, min: min * unit, max: top * unit };
+}
+
+type Series = ReturnType<typeof seriesFor>;
+
+function Plot({ metric, dates, values }: Series & { metric: Metric }) {
+  const [active, setActive] = useState<number | null>(null);
+  const [width, setWidth] = useState(640);
+  const container = useRef<HTMLDivElement>(null);
+  const fillId = useId();
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setWidth(entry.contentRect.width);
+    });
+    observer.observe(container.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  const height = 208;
+  const { min, max, ticks } = axis(metric, values.filter(value => value !== null));
+  const interval = width / dates.length;
+  const barWidth = Math.min(48, interval * .64);
+  const x = (i: number) => (i + .5) * interval;
+  const y = (v: number) => (max - v) / (max - min) * height;
+  const labels = dates.length === 7 ? 7 : width < 420 ? 4 : 7;
+  const focus = active ?? dates.length - 1;
+  const date = dateLabel(dates[focus]!, { weekday: 'short', month: 'short', day: 'numeric' });
+  const value = reading(metric, values[focus]!);
+
+  return (
+    <div className="graph">
+      <div className="y-axis" aria-hidden="true">
+        {ticks.map(tick => <span key={tick}>{tick}</span>)}
+      </div>
+      <div className="plot" ref={container}>
+        <svg aria-hidden="true" width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
+          {ticks.map((tick, i) => (
+            <line key={tick} x2={width} transform={`translate(0, ${i * height / (ticks.length - 1)})`}
+              stroke="#d9e2df" strokeDasharray={i < ticks.length - 1 ? '3 4' : ''} />
+          ))}
+          {metrics[metric].chart === 'bar' ? values.map((v, i) => v === null ? null : (
+            <rect key={i} x={x(i) - barWidth / 2} y={Math.min(y(v), height - 2)}
+              fill="currentColor" opacity={active === null || active === i ? 1 : .5}
+              width={barWidth} height={Math.max(2, height - y(v))} rx={Math.min(barWidth / 2, 6)} />
+          )) : (
+            <>
+              <linearGradient id={fillId} x2="0" y2="1">
+                <stop stopColor="currentColor" stopOpacity=".2" />
+                <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+              </linearGradient>
+              {segments(values).map(line => {
+                const start = line[0]!.index;
+                const end = line.at(-1)!.index;
+                const points = line.map(p => `${x(p.index)},${y(p.value)}`).join(' ');
+                return (
+                  <g key={start}>
+                    <polygon points={`${x(start)},${height} ${points} ${x(end)},${height}`} fill={`url(#${fillId})`} />
+                    <polyline points={points} fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round" />
+                    {line.map(p => (line.length < 8 || p.index === active) && (
+                      <circle key={p.index} cx={x(p.index)} cy={y(p.value)} r="4" fill="currentColor" stroke="white" strokeWidth="1.5" />
+                    ))}
+                  </g>
+                );
+              })}
+            </>
+          )}
+          {active !== null && <line transform={`translate(${x(active)},0)`} y2={height} stroke="currentColor" strokeDasharray="4 5" />}
+        </svg>
+        <div className="x-axis" aria-hidden="true">
+          {Array.from({ length: labels }, (_, i) => {
+            const index = Math.round(i * (dates.length - 1) / (labels - 1));
+            return (
+              <span key={index} style={{ left: `${100 * (index + .5) / dates.length}%` }}>
+                {dateLabel(dates[index]!, dates.length === 7 ? { weekday: 'short' } : undefined)}
+              </span>
+            );
+          })}
+        </div>
+        <input type="range" className="day-picker" aria-label={`Explore daily ${metrics[metric].label.toLowerCase()}`}
+          aria-valuetext={`${date}, ${value}`} min={0} max={dates.length - 1} value={focus}
+          onChange={event => setActive(event.currentTarget.valueAsNumber)}
+          onFocus={() => setActive(focus)} onBlur={() => setActive(null)}
+          onPointerLeave={() => setActive(null)}
+          onPointerMove={event => {
+            const left = event.currentTarget.getBoundingClientRect().left;
+            setActive(Math.min(dates.length - 1, Math.max(0, Math.floor((event.clientX - left) / interval))));
+          }} />
+        {active !== null && (
+          <span aria-hidden="true" className="chart-tooltip" style={{ left: `clamp(72px, ${x(active)}px, 100% - 72px)` }}>
+            {date}<strong>{value}</strong>
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function Trend({ data, metric }: { data: HealthData; metric: Metric }) {
+  const [range, setRange] = useState<Range>(7);
+  const series = seriesFor(data, range, metric);
+  return (
+    <section id="trend" className="trend" data-metric={metric} aria-labelledby="trend-title">
+      <div className="trend-head">
+        <div>
+          <h2 id="trend-title">{metrics[metric].label} trend</h2>
+          <p>{dateLabel(series.dates[0]!)} – {dateLabel(data.today, { month: 'short', day: 'numeric', year: 'numeric' })}</p>
+        </div>
+        <fieldset className="range-switch" aria-label="Chart range">
+          {([7, 30, 90] as const).map(days => (
+            <button type="button" key={days} aria-pressed={range === days} onClick={() => setRange(days)}>
+              {days} days
+            </button>
+          ))}
+        </fieldset>
+      </div>
+      {series.average === null ? (
+        <div className="no-data">
+          <DataArea20Regular />
+          <strong>No readings in these {range} days</strong>
+          <p>Try another period or sync after your device records data.</p>
+        </div>
+      ) : (
+        <>
+          <p className="trend-summary">
+            Daily average <strong>{reading(metric, series.average)}</strong>
+            <span>{series.count} of {range} days recorded</span>
+          </p>
+          <Plot key={`${metric}-${range}`} metric={metric} {...series} />
+          <div className="plot-caption">
+            <span>Explore daily values by touch, pointer or arrow keys.</span>
+            {series.count < range && <span>Gaps indicate missing readings.</span>}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
