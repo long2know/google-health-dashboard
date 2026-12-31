@@ -16,6 +16,8 @@ public sealed class GoogleHealthClientTests
         var calls = 0;
         using var http = Fake((request, body) =>
         {
+            if (request.RequestUri!.AbsolutePath is not (Root + "steps/dataPoints:dailyRollUp" or
+                Root + "distance/dataPoints:dailyRollUp" or Root + "active-zone-minutes/dataPoints:dailyRollUp")) return "{}";
             calls++;
             Assert.Equal(HttpMethod.Post, request.Method);
             Assert.Equal(1, body.GetProperty("windowSizeDays").GetInt32());
@@ -101,7 +103,9 @@ public sealed class GoogleHealthClientTests
 
         var days = await Read(http, GoogleScopes.Sleep, start, start.AddDays(1));
 
-        Assert.Equal([new HealthDay(start, SleepMinutes: 422), new HealthDay(start.AddDays(1), SleepMinutes: 303)], days);
+        Assert.Equal([start, start.AddDays(1)], days.Select(d => d.Date));
+        Assert.Equal([422d, 303d], days.Select(d => d.SleepMinutes));
+        Assert.Equal(407, days[0].MainSleepMinutes);
     }
 
     [Fact]
@@ -109,6 +113,8 @@ public sealed class GoogleHealthClientTests
     {
         using var http = Fake((request, _) =>
         {
+            if (request.RequestUri!.AbsolutePath is not (Root + "daily-resting-heart-rate/dataPoints:reconcile" or
+                Root + "daily-heart-rate-variability/dataPoints:reconcile")) return "{}";
             Assert.Equal(HttpMethod.Get, request.Method);
             var filter = HttpUtility.ParseQueryString(request.RequestUri!.Query)["filter"];
             if (request.RequestUri.AbsolutePath == Root + "daily-resting-heart-rate/dataPoints:reconcile")
@@ -135,8 +141,10 @@ public sealed class GoogleHealthClientTests
     public async Task LongRangesSplitAtNinetyDaysWithoutDroppingOrRepeatingTheBoundary()
     {
         var ranges = new List<(DateOnly, DateOnly)>();
-        using var http = Fake((_, body) =>
+        using var http = Fake((request, body) =>
         {
+            if (request.RequestUri!.AbsolutePath is not (Root + "steps/dataPoints:dailyRollUp" or
+                Root + "distance/dataPoints:dailyRollUp" or Root + "active-zone-minutes/dataPoints:dailyRollUp")) return "{}";
             ranges.Add((Boundary(body, "start"), Boundary(body, "end")));
             return "{}";
         });
@@ -156,6 +164,177 @@ public sealed class GoogleHealthClientTests
     }
 
     [Fact]
+    public async Task ExtendedRollupsRespectShortWindowsAndKeepMetricUnitsDistinct()
+    {
+        var pairs = new Dictionary<string, List<(DateOnly Start, DateOnly End)>>();
+        using var http = Fake((request, body) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            Assert.DoesNotContain("nutrition", path);
+            Assert.DoesNotContain("hydration", path);
+            Assert.DoesNotContain("mindfulness", path);
+            if (!path.EndsWith(":dailyRollUp", StringComparison.Ordinal))
+            {
+                return path switch
+                {
+                    Root + "daily-vo2-max/dataPoints:reconcile" =>
+                        """{"dataPoints":[{"dailyVo2Max":{"date":{"year":2026,"month":3,"day":7},"vo2Max":41.6,"cardioFitnessLevel":"GOOD"}}]}""",
+                    Root + "daily-sleep-temperature-derivations/dataPoints:reconcile" =>
+                        """{"dataPoints":[{"dailySleepTemperatureDerivations":{"date":{"year":2026,"month":3,"day":7},"nightlyTemperatureCelsius":33.3,"baselineTemperatureCelsius":33.8}}]}""",
+                    Root + "daily-respiratory-rate/dataPoints:reconcile" =>
+                        """{"dataPoints":[{"dailyRespiratoryRate":{"date":{"year":2026,"month":3,"day":7},"breathsPerMinute":15.2}}]}""",
+                    Root + "daily-oxygen-saturation/dataPoints:reconcile" =>
+                        """{"dataPoints":[{"dailyOxygenSaturation":{"date":{"year":2026,"month":3,"day":7},"averagePercentage":97.5}}]}""",
+                    _ => "{}"
+                };
+            }
+            var type = path.Split('/')[5];
+            if (type is "heart-rate" or "active-minutes" or "total-calories")
+            {
+                if (!pairs.TryGetValue(type, out var calls)) pairs[type] = calls = [];
+                Assert.InRange(body.GetProperty("pageSize").GetInt32(), 1, 14);
+                calls.Add((Boundary(body, "start"), Boundary(body, "end")));
+            }
+            if (Boundary(body, "start") != Start) return "{}";
+            string? value = type switch
+            {
+                "total-calories" => "\"totalCalories\":{\"kcalSum\":2026}",
+                "active-energy-burned" => "\"activeEnergyBurned\":{\"kcalSum\":451}",
+                "weight" => "\"weight\":{\"weightGramsAvg\":70600}",
+                "active-minutes" => """
+                   "activeMinutes":{"activeMinutesRollupByActivityLevel":[{"activityLevel":"MODERATE","activeMinutesSum":"20"},{"activityLevel":"VIGOROUS","activeMinutesSum":"15"},{"activityLevel":"LIGHT","activeMinutesSum":"70"}]}
+                   """,
+                "time-in-heart-rate-zone" => """
+                   "timeInHeartRateZone":{"timeInHeartRateZones":[{"heartRateZone":"VIGOROUS","duration":"930s"}]}
+                   """,
+                "heart-rate" => "\"heartRate\":{\"beatsPerMinuteMin\":45,\"beatsPerMinuteMax\":143,\"beatsPerMinuteAvg\":72}",
+                _ => null
+            };
+            return value == null ? "{}" : Rollup(value);
+        });
+        var result = await new GoogleHealthClient(http).ReadAsync("test-access-token",
+            new HashSet<string> { GoogleScopes.Activity, GoogleScopes.Metrics }, Start, Start.AddDays(29), CancellationToken.None);
+        Assert.Empty(result.Denied);
+        Assert.Equal(3, pairs.Count);
+        foreach (var ranges in pairs.Values)
+            Assert.Equal([(Start, Start.AddDays(14)), (Start.AddDays(14), Start.AddDays(28)), (Start.AddDays(28), Start.AddDays(30))], ranges);
+        var day = result.Days[0];
+        Assert.Equal(2026, day.TotalCalories);
+        Assert.Equal(451, day.ActiveCalories);
+        Assert.Equal(35, day.ActiveMinutes);
+        Assert.Equal(15.5, day.VigorousMinutes);
+        Assert.Null(day.PeakMinutes);
+        Assert.Equal(70.6, day.WeightKg);
+        Assert.Equal(72, day.AverageBpm);
+        Assert.Equal(97.5, day.OxygenPercent);
+        Assert.Equal(15.2, day.RespiratoryRate);
+        Assert.Equal(-.5, day.SkinTemperatureDelta);
+        Assert.Equal(41.6, day.Vo2Max);
+        Assert.Null(result.Days[1].TotalCalories);
+    }
+
+    [Fact]
+    public async Task HourlyActivityHandlesTheMissingSpringHourAndZeroSteps()
+    {
+        using var http = Fake((request, body) =>
+        {
+            if (request.RequestUri!.AbsolutePath != Root + "steps/dataPoints:rollUp") return "{}";
+            var range = body.GetProperty("range");
+            Assert.Equal("3600s", body.GetProperty("windowSize").GetString());
+            Assert.Equal(TimeSpan.FromHours(23), range.GetProperty("endTime").GetDateTimeOffset() -
+                range.GetProperty("startTime").GetDateTimeOffset());
+            return """
+                {"rollupDataPoints":[
+                  {"startTime":"2026-03-08T09:00:00Z","steps":{"countSum":"0"}},
+                  {"startTime":"2026-03-08T10:00:00Z","steps":{"countSum":"300"}}
+                ]}
+                """;
+        });
+        var day = Start.AddDays(1);
+        var result = await new GoogleHealthClient(http).ReadAsync("test-access-token",
+            new HashSet<string> { GoogleScopes.Activity }, day, day, CancellationToken.None,
+            zone: TimeZoneInfo.FindSystemTimeZoneById("America/Los_Angeles"));
+        var hours = Assert.Single(result.Days).HourlySteps!;
+        Assert.Equal(0, hours[1]);
+        Assert.Null(hours[2]);
+        Assert.Equal(300, hours[3]);
+    }
+
+    [Fact]
+    public async Task OptionalReadsRequestOnlyGrantedCategoriesAndExcludeOverlappingPauses()
+    {
+        using var http = Fake((request, _) => request.RequestUri!.AbsolutePath switch
+        {
+            Root + "nutrition-log/dataPoints:dailyRollUp" => Rollup("""
+                "nutritionLog":{"energy":{"kcalSum":1200},"totalFat":{"gramsSum":34},"nutrients":[{"nutrient":"PROTEIN","quantity":{"gramsSum":53}}]}
+                """),
+            Root + "nutrition-log/dataPoints:reconcile" => """
+                {"dataPoints":[
+                  {"nutritionLog":{"interval":{"civilStartTime":{"date":{"year":2026,"month":3,"day":7}}},"mealType":"LUNCH","energy":{"kcal":220}}},
+                  {"nutritionLog":{"interval":{"civilStartTime":{"date":{"year":2026,"month":3,"day":7}}},"mealType":"LUNCH","energy":{"kcal":180}}}
+                ]}
+                """,
+            Root + "hydration-log/dataPoints:dailyRollUp" => Rollup("\"hydrationLog\":{\"amountConsumed\":{\"millilitersSum\":1700}}"),
+            "/v4beta/users/me/dataTypes/mindfulness-session/dataPoints:reconcile" => """
+                {"dataPoints":[{"mindfulnessSession":{
+                  "interval":{"startTime":"2026-03-07T13:00:00Z","endTime":"2026-03-07T13:20:00Z","civilStartTime":{"date":{"year":2026,"month":3,"day":7}}},
+                  "pauseIntervals":[{"startTime":"2026-03-07T13:02:00Z","endTime":"2026-03-07T13:04:00Z"},
+                    {"startTime":"2026-03-07T13:03:00Z","endTime":"2026-03-07T13:05:00Z"},
+                    {"startTime":"2026-03-07T13:19:00Z"}]}}]}
+                """,
+            _ => throw new InvalidOperationException("Unexpected stream")
+        });
+        var result = await new GoogleHealthClient(http).ReadAsync("test-access-token",
+            new HashSet<string> { GoogleScopes.Nutrition, GoogleScopes.Mindfulness }, Start, Start, CancellationToken.None);
+        Assert.Empty(result.Denied);
+        var day = Assert.Single(result.Days);
+        Assert.Equal(1200, day.FoodCalories);
+        Assert.Equal(400, day.MealCalories!["Lunch"]);
+        Assert.Equal(53, day.ProteinGrams);
+        Assert.Equal(34, day.FatGrams);
+        Assert.Null(day.CarbsGrams);
+        Assert.Equal(1700, day.WaterMl);
+        Assert.Equal(16, day.MindfulMinutes);
+    }
+
+    [Fact]
+    public async Task UnavailableBetaStreamDoesNotBlockReadOnlyEventDates()
+    {
+        using var http = FakeResponse((request, _) =>
+        {
+            var url = request.RequestUri!;
+            if (url.AbsolutePath.StartsWith("/v4beta/"))
+                return Reply(HttpStatusCode.Forbidden, """{"error":{"details":[{"reason":"API_PRIVATE_PREVIEW_ACCESS_DENIED"}]}}""");
+            var fields = HttpUtility.ParseQueryString(url.Query)["fields"]!;
+            Assert.DoesNotContain("waveform", fields);
+            Assert.DoesNotContain("resultClassification", fields);
+            Assert.DoesNotContain("alertWindows", fields);
+            return url.AbsolutePath switch
+            {
+                Root + "electrocardiogram/dataPoints" => Reply(HttpStatusCode.OK, """
+                    {"dataPoints":[{"electrocardiogram":{"interval":{"startTime":"2026-03-08T06:00:00Z"}}},
+                                   {"electrocardiogram":{"interval":{"startTime":"2026-03-09T06:00:00Z"}}}]}
+                    """),
+                Root + "irregular-rhythm-notification/dataPoints" => Reply(HttpStatusCode.OK, """
+                    {"dataPoints":[{"irregularRhythmNotification":{"interval":{"startTime":"2026-03-07T03:00:00Z",
+                      "civilStartTime":{"date":{"year":2026,"month":3,"day":7}}}}}]}
+                    """),
+                _ => throw new InvalidOperationException("Unexpected stream")
+            };
+        });
+        var result = await new GoogleHealthClient(http).ReadAsync("test-access-token",
+            new HashSet<string> { GoogleScopes.Mindfulness, GoogleScopes.Ecg, GoogleScopes.Rhythm },
+            Start, Start, CancellationToken.None, zone: TimeZoneInfo.FindSystemTimeZoneById("America/Los_Angeles"));
+        var day = Assert.Single(result.Days);
+        Assert.Equal(1, day.EcgCount);
+        Assert.Equal(1, day.IrregularRhythmCount);
+        Assert.Equal("mindfulness-session", Assert.Single(result.Denied).Operation);
+    }
+
+    private static string Rollup(string field) =>
+        "{\"rollupDataPoints\":[{\"civilStartTime\":{\"date\":{\"year\":2026,\"month\":3,\"day\":7}}," + field + "}]}";
+
+    [Fact]
     public async Task FailureRetainsStatusButNotThePayload()
     {
         using var http = Fake((_, _) => "private error", HttpStatusCode.TooManyRequests);
@@ -169,7 +348,7 @@ public sealed class GoogleHealthClientTests
     {
         using var http = FakeResponse((request, body) =>
         {
-            if (body.TryGetProperty("pageToken", out _))
+            if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("pageToken", out _))
                 return Reply(HttpStatusCode.Forbidden, """{"error":{"details":[{"reason":"DATA_ACCESS_DENIED"}]}}""");
             return Reply(HttpStatusCode.OK, request.RequestUri!.AbsolutePath == Root + "steps/dataPoints:dailyRollUp"
                 ? """
@@ -178,7 +357,7 @@ public sealed class GoogleHealthClientTests
                   """
                 : "{}");
         });
-        var result = await new GoogleHealthClient(http).ReadAsync("sample", new HashSet<string> { GoogleScopes.Activity },
+        var result = await new GoogleHealthClient(http).ReadAsync("test-access-token", new HashSet<string> { GoogleScopes.Activity },
             Start, Start, CancellationToken.None, [new HealthDay(Start, Steps: 1000, DistanceMeters: 345)]);
         Assert.Equal("steps", Assert.Single(result.Denied).Operation);
         Assert.Equal(new HealthDay(Start, Steps: 1000), Assert.Single(result.Days));
@@ -225,7 +404,7 @@ public sealed class GoogleHealthClientTests
     }
 
     private static async Task<IReadOnlyList<HealthDay>> Read(HttpClient http, string scope, DateOnly from, DateOnly through) =>
-        (await new GoogleHealthClient(http).ReadAsync("sample", new HashSet<string> { scope }, from, through, CancellationToken.None)).Days;
+        (await new GoogleHealthClient(http).ReadAsync("test-access-token", new HashSet<string> { scope }, from, through, CancellationToken.None)).Days;
 
     private static DateOnly Boundary(JsonElement body, string key)
     {
@@ -246,8 +425,8 @@ public sealed class GoogleHealthClientTests
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            Assert.Equal("Bearer sample", request.Headers.Authorization?.ToString());
-            Assert.DoesNotContain("sample", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("Bearer test-access-token", request.Headers.Authorization?.ToString());
+            Assert.DoesNotContain("test-access-token", request.RequestUri!.AbsoluteUri);
             using var body = request.Content == null ? null : JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
             return respond(request, body?.RootElement ?? default);
         }

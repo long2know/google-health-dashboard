@@ -221,6 +221,72 @@ public sealed class SignInTests : IAsyncLifetime
         Assert.Empty(app.Services.GetRequiredService<AccountStore>().Owners());
     }
 
+    [Fact]
+    public async Task OptionalPermissionsAreExplicitAndCannotRequestArbitraryGoogleScopes()
+    {
+        using var form = new FormUrlEncodedContent([
+            new("timeZone", "UTC"), new("category", "nutrition"), new("category", "ecg"),
+            new("category", "nutrition"), new("category", "https://www.googleapis.com/auth/cloud-platform")
+        ]);
+        using var challenge = await Send("api/google/connect", HttpMethod.Post, content: form);
+        var scopes = QueryHelpers.ParseQuery(challenge.Headers.Location!.Query)["scope"].ToString().Split(' ');
+        Assert.Equal(7, scopes.Length);
+        Assert.All(GoogleScopes.Standard, scope => Assert.Contains(scope, scopes));
+        Assert.Contains(GoogleScopes.Nutrition, scopes);
+        Assert.Contains(GoogleScopes.Ecg, scopes);
+        Assert.DoesNotContain(GoogleScopes.Mindfulness, scopes);
+        Assert.DoesNotContain(GoogleScopes.Rhythm, scopes);
+        Assert.DoesNotContain(scopes, s => s.Contains("cloud-platform"));
+    }
+
+    [Fact]
+    public async Task LayoutSurvivesSyncAndIsPrivateToItsOwner()
+    {
+        var layout = new DashboardLayout(new() { ["today"] = ["mainSleepMinutes", "sleepEfficiency"] },
+            "mainSleepMinutes", 450, 8, 17, 450, null, null);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send("api/layout", HttpMethod.Post, content: JsonContent.Create(layout))).StatusCode);
+        Assert.Equal("?connection=connected", await SignIn("alice"));
+        Assert.Equal(HttpStatusCode.NoContent, (await Send("api/layout", HttpMethod.Post, content: JsonContent.Create(layout))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send("api/layout", HttpMethod.Post,
+            content: JsonContent.Create(layout with { LastHour = 8 }))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send("api/layout", HttpMethod.Post, "https://wrong.example",
+            JsonContent.Create(layout))).StatusCode);
+        var preferences = (await Dashboard(sync: true)).GetProperty("layout");
+        Assert.Equal(450, preferences.GetProperty("target").GetInt32());
+        Assert.Equal("sleepEfficiency", preferences.GetProperty("panels").GetProperty("today")[1].GetString());
+        await Send("api/logout", HttpMethod.Post);
+        Assert.Equal("?connection=connected", await SignIn("bob"));
+        Assert.Equal(JsonValueKind.Null, (await Dashboard()).GetProperty("layout").ValueKind);
+    }
+
+    [Fact]
+    public async Task AndroidValuesAreDatedPrivateAndCannotOverrideGoogleStreams()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        async Task<HttpStatusCode> Save(DateOnly date, Dictionary<string, double> values)
+        {
+            using var response = await Send("api/android-readings", HttpMethod.Post,
+                content: JsonContent.Create(new AndroidReadings(date, values)));
+            return response.StatusCode;
+        }
+        Assert.Equal(HttpStatusCode.Unauthorized, await Save(today, new() { ["readiness"] = 50 }));
+        await SignIn("alice");
+        Assert.Equal(HttpStatusCode.BadRequest, await Save(today, new() { ["sleepScore"] = 101 }));
+        Assert.Equal(HttpStatusCode.BadRequest, await Save(today, new() { ["sleepMinutes"] = 440 }));
+        Assert.Equal(HttpStatusCode.BadRequest, await Save(today.AddDays(-91), new() { ["cardioLoad"] = 12 }));
+        Assert.Equal(HttpStatusCode.NoContent, await Save(today, new() { ["sleepScore"] = 78, ["readiness"] = 64 }));
+        var day = Assert.Single((await Dashboard(sync: true)).GetProperty("androidDays").EnumerateArray());
+        Assert.Equal(78, day.GetProperty("values").GetProperty("sleepScore").GetInt32());
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("bob");
+        Assert.Empty((await Dashboard()).GetProperty("androidDays").EnumerateArray());
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("alice");
+        Assert.Single((await Dashboard()).GetProperty("androidDays").EnumerateArray());
+        Assert.Equal(HttpStatusCode.NoContent, await Save(today, []));
+        Assert.Empty((await Dashboard()).GetProperty("androidDays").EnumerateArray());
+    }
+
     private async Task<JsonElement> Dashboard(bool sync = false)
     {
         using var response = sync ? await Send("api/sync", HttpMethod.Post) : await Send("api/dashboard");
@@ -270,7 +336,7 @@ public sealed class SignInTests : IAsyncLifetime
         Assert.Equal("S256", values["code_challenge_method"].ToString());
         var scopes = values["scope"].ToString().Split(' ');
         Assert.Equal(5, scopes.Length);
-        Assert.All(GoogleScopes.Names.Keys, scope => Assert.Contains(scope, scopes));
+        Assert.All(GoogleScopes.Standard, scope => Assert.Contains(scope, scopes));
         google.Nonce = values["nonce"].ToString();
         google.Account = account;
         var callback = await Send(QueryHelpers.AddQueryString("oauth/google/callback?code=example", "state", values["state"].ToString()));
@@ -278,17 +344,18 @@ public sealed class SignInTests : IAsyncLifetime
         return new Uri(browser.BaseAddress!, callback.Headers.Location!).Query;
     }
 
-    private async Task<HttpResponseMessage> Send(string path, HttpMethod? method = null, string origin = Origin)
+    private async Task<HttpResponseMessage> Send(string path, HttpMethod? method = null, string origin = Origin,
+        HttpContent? content = null)
     {
         var uri = new Uri(browser.BaseAddress!, path);
-        using var request = new HttpRequestMessage(method ?? HttpMethod.Get, uri);
+        using var request = new HttpRequestMessage(method ?? HttpMethod.Get, uri) { Content = content };
         if (cookies.GetCookieHeader(uri) is { Length: > 0 } cookie)
             request.Headers.Add("Cookie", cookie);
         if (method == HttpMethod.Post)
         {
             request.Headers.Add("Origin", origin);
             if (path == "api/google/connect")
-                request.Content = new FormUrlEncodedContent([new("timeZone", "UTC")]);
+                request.Content ??= new FormUrlEncodedContent([new("timeZone", "UTC")]);
             else
                 request.Headers.Add("X-Dashboard-Request", "1");
         }
@@ -379,8 +446,10 @@ public sealed class SignInTests : IAsyncLifetime
                     scope = "openid email " + GoogleScopes.Sleep + (IncludeMetrics ? " " + GoogleScopes.Metrics : "")
                 });
             }
-            Assert.Equal(HttpMethod.Get, request.Method);
             var path = request.RequestUri.AbsolutePath;
+            if (IncludeMetrics && path != Reconcile("sleep") && path != Reconcile("daily-resting-heart-rate")
+                && path != Reconcile("daily-heart-rate-variability")) return Json(new { });
+            Assert.Equal(HttpMethod.Get, request.Method);
             if (Denied is { } denied && path == Reconcile(denied.Operation))
                 return Denial(denied.Reason);
             if (Unavailable)

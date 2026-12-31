@@ -67,7 +67,7 @@ internal static class GoogleSignIn
             options.Scope.Clear();
             options.Scope.Add("openid");
             options.Scope.Add("email");
-            foreach (var scope in GoogleScopes.Names.Keys)
+            foreach (var scope in GoogleScopes.Standard)
                 options.Scope.Add(scope);
             options.CorrelationCookie.SameSite = options.NonceCookie.SameSite = SameSiteMode.Lax;
             options.CorrelationCookie.SecurePolicy = options.NonceCookie.SecurePolicy = secure;
@@ -75,6 +75,8 @@ internal static class GoogleSignIn
             {
                 context.ProtocolMessage.RedirectUri = settings.RedirectUri;
                 context.ProtocolMessage.SetParameter("access_type", "offline");
+                if (context.Properties.Items.TryGetValue("optionalScopes", out var extra))
+                    context.ProtocolMessage.Scope += " " + extra;
                 context.ProtocolMessage.Prompt = context.Properties.Items.ContainsKey(Owner) ? "consent" : "select_account";
                 return Task.CompletedTask;
             };
@@ -133,6 +135,11 @@ internal static class GoogleSignIn
             zone = "UTC";
         var properties = new AuthenticationProperties();
         properties.Items[Zone] = zone;
+        var optional = GoogleScopes.Names.Where(pair => !GoogleScopes.Standard.Contains(pair.Key)
+            && form["category"].Contains(pair.Value)).Select(pair => pair.Key);
+        var extra = string.Join(' ', optional);
+        if (extra.Length > 0)
+            properties.Items["optionalScopes"] = extra;
         if (DashboardUser.From(context.User, settings) is { } user)
             properties.Items[Owner] = user.Owner;
         return Results.Challenge(properties, [Scheme]);

@@ -1,15 +1,15 @@
-import type { Dashboard } from './health.ts';
+import type { AndroidReadings, Dashboard, Layout } from './health.ts';
 
 export function createApi(basePath: string, send: typeof fetch = fetch) {
   const base = basePath.replace(/\/+$/, '');
 
-  async function request(path: string, method: 'GET' | 'POST') {
+  async function request(path: string, method: 'GET' | 'POST', payload?: Layout | AndroidReadings) {
     const response = await send(`${base}/api/${path}`, {
       method,
       cache: 'no-store',
       ...(method === 'POST' && {
         headers: { 'Content-Type': 'application/json', 'X-Dashboard-Request': '1' },
-        body: '{}',
+        body: JSON.stringify(payload ?? {}),
       }),
     });
     if (!response.ok) {
@@ -28,6 +28,8 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     connectAction: `${base}/api/google/connect`,
     callbackPath: `${base}/oauth/google/callback`,
     dashboard: () => load('dashboard', 'GET'),
+    saveLayout: (layout: Layout) => request('layout', 'POST', layout),
+    saveAndroid: (readings: AndroidReadings) => request('android-readings', 'POST', readings),
     sync: () => load('sync', 'POST'),
     disconnect: () => load('google/disconnect', 'POST'),
     logout: () => request('logout', 'POST'),

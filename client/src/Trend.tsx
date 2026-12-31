@@ -1,16 +1,20 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { DataArea20Regular } from '@fluentui/react-icons';
 import { dateLabel, metrics, reading, segments, seriesFor } from './health.ts';
+import { metricNotes } from './dashboard.ts';
 import type { HealthData, Metric, Range } from './health.ts';
 
 function axis(metric: Metric, values: number[]) {
-  const unit = metric === 'sleepMinutes' ? 60 : metric === 'distanceMeters' ? 1000 : 1;
+  const scale = metrics[metric].unit;
+  const unit = scale === 'time' ? 60 : scale === 'distance' ? 1000 : 1;
   const peak = Math.max(...values) / unit;
-  const low = metrics[metric].chart === 'line' ? Math.min(...values) : 0;
-  const rawStep = Math.max((peak - low) / 4, unit === 1 ? 1 : .01);
+  const low = metrics[metric].chart === 'line' ? Math.min(...values) / unit : 0;
+  const rawStep = Math.max((peak - low) / 4, unit !== 1 || scale === 'delta' ? .01 :
+    metrics[metric].chart === 'line' ? .1 : 1);
   const magnitude = 10 ** Math.floor(Math.log10(rawStep));
   const step = ([1, 1.5, 2, 2.5, 3, 4, 5, 6, 8].find(n => n * magnitude >= rawStep) ?? 10) * magnitude;
-  const min = Math.max(0, Math.floor(low / step) * step - (low > 0 ? step : 0));
+  const start = Math.floor(low / step) * step - (low !== 0 ? step : 0);
+  const min = low < 0 ? start : Math.max(0, start);
   const count = Math.max(4, Math.ceil((peak - min) / step));
   const top = min + step * count;
   const ticks = Array.from({ length: count + 1 }, (_, i) => {
@@ -119,7 +123,7 @@ export function Trend({ data, metric }: { data: HealthData; metric: Metric }) {
   const [range, setRange] = useState<Range>(7);
   const series = seriesFor(data, range, metric);
   return (
-    <section id="trend" className="trend" data-metric={metric} aria-labelledby="trend-title">
+    <section id="trend" className="trend" data-metric={metric} data-category={metrics[metric].grant} aria-labelledby="trend-title">
       <div className="trend-head">
         <div>
           <h2 id="trend-title">{metrics[metric].label} trend</h2>
@@ -133,11 +137,14 @@ export function Trend({ data, metric }: { data: HealthData; metric: Metric }) {
           ))}
         </fieldset>
       </div>
+      {metricNotes[metric] && <p className="metric-note">{metricNotes[metric]}</p>}
+      {metrics[metric].grant === 'android' && <p className="metric-note">Manual values from Today → From Android. Not calculated or synced by this app.</p>}
       {series.average === null ? (
         <div className="no-data">
           <DataArea20Regular />
           <strong>No readings in these {range} days</strong>
-          <p>Try another period or sync after your device records data.</p>
+          <p>{metrics[metric].grant === 'android' ? 'Enter a value under Today → From Android.'
+            : 'Try another period or sync after your device records data.'}</p>
         </div>
       ) : (
         <>

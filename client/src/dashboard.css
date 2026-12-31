@@ -1,0 +1,213 @@
+.dashboard-bar, .dashboard-bar nav, .date-picker, .metric-head,
+.goal-card, .goal-text > span:first-child, .widget-order li, .widget-list label, .optional-grants label {
+  display: flex;
+  align-items: center;
+}
+.dashboard-bar, .metric-head { justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.dashboard-bar { margin-bottom: 24px; }
+.dashboard-bar nav { gap: 6px; border-radius: 16px; padding: 4px; background: var(--control); }
+.dashboard-bar nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 42px;
+  padding: 6px clamp(10px, 1.7vw, 32px);
+  font-weight: 700;
+  color: var(--control-ink);
+  background: none;
+  border: 0;
+  border-radius: 12px;
+}
+.dashboard-bar nav button:hover, .widget-list label:hover, .optional-grants label:hover { background: var(--surface); }
+.dashboard-bar nav button[aria-current] {
+  color: var(--highlight);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.date-picker { min-width: 0; gap: 6px; }
+.date-picker input, .widget-editor input:not([type=checkbox]), .widget-editor select {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  height: 40px;
+  min-width: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.date-picker input { font-weight: 700; max-width: 164px; }
+.date-picker input:focus-visible, .widget-editor :is(input,select):focus-visible, summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.metric-head { margin-bottom: 10px; }
+.metric-head h2 { font-size: 18px; }
+.metric-head .fui-Button, .coverage a { color: var(--teal); }
+.metric-library { padding: 12px; margin-bottom: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
+.metric-library input {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font: inherit;
+  background: var(--paper);
+  color: var(--ink);
+  padding: 10px 14px;
+  width: 100%;
+}
+.metric-library > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 6px 18px;
+  max-height: 42vh;
+  overflow: auto;
+  margin-top: 12px;
+  padding: 4px;
+}
+.metric-library button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 14px;
+  text-align: left;
+  gap: 10px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 10px 6px;
+}
+.metric-library button:hover { background: var(--control); }
+.metric-library button strong { text-align: right; color: var(--teal); }
+.focus-group {
+  display: grid;
+  grid-template-columns: minmax(275px, 1fr) minmax(0, 3fr);
+  gap: clamp(12px, 1vw, 20px);
+}
+.focus-group .metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(210px, 27%)), 1fr)); }
+.metrics-only .metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(211px, 14%)), 1fr)); }
+.metrics-only .metrics:has(> :nth-child(6):last-child) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.goal-card {
+  min-width: 0;
+  background: linear-gradient(140deg, color-mix(in srgb, var(--accent) 10%, var(--surface)), var(--surface) 75%);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 20px;
+  justify-content: center;
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 16px;
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+.goal-card:hover { border-color: var(--accent); }
+.goal-ring { display: grid; width: clamp(110px, 8vw, 158px); place-items: center; }
+.goal-ring svg, .goal-ring strong { grid-area: 1 / 1; }
+.goal-ring svg { width: 100%; }
+.goal-ring strong { max-width: 88%; font-size: clamp(19px, 1.4vw, 28px); letter-spacing: -.04em; overflow-wrap: anywhere; }
+.goal-text { display: grid; gap: 4px; }
+.goal-text > span { color: var(--muted); font-size: 14px; }
+.goal-text > strong { font-size: 21px; letter-spacing: -.035em; }
+.goal-text > span:first-child, .goal-text .achieved { color: var(--teal); gap: 6px; font-size: 13px; font-weight: 700; }
+.goal-text svg { width: 18px; }
+[data-category='nutrition'] { --accent: var(--zone); }
+[data-category='mindfulness'] { --accent: var(--activity); }
+[data-category='ecg'], [data-category='rhythm'] { --accent: var(--heart); }
+[data-category='android'] { --accent: var(--distance); }
+.phone-values { background: var(--surface); padding: clamp(14px, 2vw, 28px); border-radius: 22px; border: 1px solid var(--border); }
+.phone-values h2 { display: flex; align-items: center; gap: 8px; }
+.phone-values p { font-size: 13px; }
+.phone-cards { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0; }
+.phone-cards button {
+  flex: 1 1 134px;
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: 12px;
+  color: var(--muted);
+  background: var(--control);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font-size: 13px;
+}
+.phone-cards button:hover { border-color: var(--teal); }
+.phone-cards strong { color: var(--ink); font-size: 20px; }
+.connection-panel .widget-fields input {
+  min-width: 0; width: 100%; color: var(--ink); background: var(--surface); border: 1px solid var(--border);
+  border-radius: 9px; height: 40px; padding-inline: 8px; font: inherit;
+}
+.dashboard-sections .exercise-panel { margin-block: 0; }
+.metrics .metric-card { container-type: inline-size; }
+.metrics .metric-name { min-width: 0; overflow-wrap: anywhere; }
+.metrics .metric-card .tile { flex: none; }
+.metrics .metric-value strong { font-size: clamp(18px, 12cqi, 31px); }
+.metric-value { flex-wrap: wrap; }
+@container (max-width: 193px) {
+  .metric-card .mini-chart { display: none; }
+  .metric-card .metric-name { font-size: 13px; }
+}
+.dashboard-sections:not(:empty) { display: grid; gap: 20px; margin-top: 22px; grid-template-columns: minmax(0, 1fr); }
+.trend-head { flex-wrap: wrap; }
+.trend-head .range-switch { flex-shrink: 0; }
+.range-switch button { white-space: nowrap; }
+.metric-note { margin-top: 10px; font-size: 13px; max-width: 86ch; }
+.coverage { margin-top: 22px; font-size: 14px; color: var(--muted); }
+.coverage summary, .widget-settings summary { cursor: pointer; font-weight: 700; color: var(--teal); }
+.coverage p { max-width: 92ch; margin-block: 8px; }
+.widget-editor.fui-DialogSurface { max-width: 830px; }
+.widget-editor form, .widget-editor .fui-DialogContent { min-width: 0; }
+.widget-editor h3 { font-size: 15px; margin: 8px 0 12px; }
+.widget-columns, .widget-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.widget-settings { background: var(--control); padding: 14px; border-radius: 14px; }
+.widget-fields { margin-top: 14px; gap: 12px; }
+.widget-fields label { display: grid; gap: 6px; min-width: 0; }
+.widget-editor input[type=search] { width: 100%; }
+.widget-order, .widget-list { list-style: none; margin: 0; padding: 0 4px; max-height: 36vh; overflow: auto; }
+.widget-list { margin-top: 10px; }
+.widget-list label, .optional-grants label, .widget-order li {
+  min-height: 40px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.widget-order li span { flex: 1; }
+.widget-list label, .optional-grants label { gap: 10px; padding: 7px 0; cursor: pointer; }
+.widget-list input, .optional-grants input { accent-color: var(--teal); width: 18px; height: 18px; flex: none; }
+.widget-list small { display: block; color: var(--muted); }
+.optional-grants { margin-bottom: 16px; }
+.optional-grants legend { font-weight: 700; }
+.optional-grants p { margin-block: 10px; font-size: 13px; }
+@media (max-width: 1500px) {
+  .metrics-only .metrics:has(> :nth-child(6):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 1100px) {
+  .focus-group { grid-template-columns: minmax(0, 1fr); }
+  .goal-card { justify-content: flex-start; gap: 22px; padding: 12px 18px; }
+  .goal-ring { width: 98px; }
+}
+@media (max-width: 850px) {
+  .dashboard-bar nav { width: 100%; gap: 2px; }
+  .dashboard-bar nav button { flex: 1; padding-inline: 4px; }
+  .focus-group .metrics, .metrics-only .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .focus-group .metrics, .metrics-only .metrics, .metrics-only .metrics:has(> :nth-child(6):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dashboard-bar { margin-bottom: 16px; }
+  .date-picker { width: 100%; justify-content: space-between; gap: 4px; }
+  .date-picker input { flex: 1; }
+  .dashboard-sections:not(:empty) { gap: 14px; margin-top: 16px; }
+  .widget-columns, .widget-fields { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .widget-list, .widget-order { max-height: 27vh; }
+  .goal-card { gap: 12px; border-radius: 16px; padding: 12px; }
+  .goal-ring { width: 82px; }
+  .goal-ring strong { font-size: 17px; }
+  .goal-text { flex: 1; }
+  .goal-text > strong { font-size: 17px; }
+  .goal-text > span { font-size: 13px; }
+}
+@media (max-width: 540px) {
+  .dashboard-bar nav button { font-size: 13px; flex-direction: column; gap: 3px; }
+  .metrics .metric-value strong { font-size: clamp(17px, 15cqi, 23px); }
+  .metric-card .tile { display: none; }
+  .widget-editor .fui-DialogActions { gap: 6px; }
+}

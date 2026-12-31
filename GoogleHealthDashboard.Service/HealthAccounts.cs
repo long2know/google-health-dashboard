@@ -38,6 +38,8 @@ internal sealed class HealthAccounts(
             syncAction = account?.SyncAction,
             partialSync = account?.SyncHistory?.FirstOrDefault()?.Outcome == "partial",
             syncHistory = account?.SyncHistory ?? [],
+            layout = account?.Layout,
+            androidDays = account?.AndroidDays?.Where(row => row.Date > today.AddDays(-90) && row.Date <= today) ?? [],
             today,
             timeZone = zone,
             days = account?.Days.Where(day => day.Date > today.AddDays(-90) && day.Date <= today) ?? []
@@ -59,11 +61,34 @@ internal sealed class HealthAccounts(
             var grant = tokens.FromSignIn(message, previous is { ReconnectRequired: false } ? previous.Grant : null);
             if (grant == null)
                 return "expired";
-            var account = previous != null && previous.TimeZone == zone && previous.Grant.Scopes.SequenceEqual(grant.Scopes)
+            var account = previous != null && previous.TimeZone == zone && previous.Grant.Scopes.All(grant.Scopes.Contains)
                 ? previous with { Grant = grant, Email = user.Email, ReconnectRequired = false, SyncError = null, SyncAction = null }
-                : new HealthAccount(grant, user.Email, zone, [], SyncHistory: previous?.SyncHistory);
+                : new HealthAccount(grant, user.Email, zone, [], SyncHistory: previous?.SyncHistory,
+                    Layout: previous?.Layout, AndroidDays: previous?.AndroidDays);
             store.Save(user.Owner, account);
             return "connected";
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<bool> UpdateDashboardAsync(string owner, DashboardLayout? layout, AndroidReadings? readings, CancellationToken ct)
+    {
+        var gate = Gate(owner);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var account = store.Read(owner);
+            if (account == null) return false;
+            if (readings != null)
+            {
+                var today = Today(account.TimeZone);
+                if (readings.Date <= today.AddDays(-90) || readings.Date > today) return false;
+                var entries = (account.AndroidDays ?? []).Where(row => row.Date != readings.Date && row.Date > today.AddDays(-90)).ToList();
+                if (readings.Values.Count > 0) entries.Add(readings);
+                account = account with { AndroidDays = entries };
+            }
+            store.Save(owner, account with { Layout = layout ?? account.Layout });
+            return true;
         }
         finally { gate.Release(); }
     }
@@ -169,10 +194,12 @@ internal sealed class HealthAccounts(
             foreach (var issue in issues)
                 logger.LogWarning("Health sync {Trigger} {Outcome}: {Operation}, HTTP {Status}, {Reason} ({DurationMs} ms)",
                     attempt.Trigger, outcome, issue.Operation, issue.Status, issue.Reason, attempt.DurationMs);
+            var oldest = Today(account.TimeZone).AddDays(-89);
             store.Save(owner, account with
             {
                 LastAttempt = now,
-                SyncHistory = [attempt, .. (account.SyncHistory ?? []).Take(HistoryLimit - 1)]
+                SyncHistory = [attempt, .. (account.SyncHistory ?? []).Take(HistoryLimit - 1)],
+                AndroidDays = account.AndroidDays?.Where(row => row.Date >= oldest).ToArray()
             });
 
             async Task RenewAsync()
@@ -191,7 +218,7 @@ internal sealed class HealthAccounts(
         issues.AddRange(errors.Select(e => new SyncIssue(e.Operation, (int?)e.StatusCode, e.Reason)));
         var primary = errors.FirstOrDefault(e => e.Action != null) ?? errors[0];
         var operations = string.Join(", ", errors.Select(e => e.Operation.Replace('-', ' ')));
-        var prefix = partial ? "Partial sync. Google denied access to" : "Google Health could not update";
+        var prefix = partial ? "Partial sync. Could not update" : "Google Health could not update";
         var detail = errors.All(e => e.Reason == primary.Reason) ? primary.Reason : "see Sync history";
         var message = $"{prefix} {operations} (HTTP {(int)primary.StatusCode!}, {detail}). {primary.Guidance}";
         return account with { SyncError = message, SyncAction = primary.Action };
@@ -202,7 +229,8 @@ internal sealed class HealthAccounts(
         var grant = await tokens.RefreshAsync(account.Grant, ct);
         var updated = account.Grant.Scopes.SequenceEqual(grant.Scopes)
             ? account with { Grant = grant }
-            : new HealthAccount(grant, account.Email, account.TimeZone, [], SyncHistory: account.SyncHistory);
+            : new HealthAccount(grant, account.Email, account.TimeZone, [], SyncHistory: account.SyncHistory,
+                Layout: account.Layout, AndroidDays: account.AndroidDays);
         // A rotated refresh token must survive even if the following data read fails.
         store.Save(owner, updated);
         return updated;
@@ -215,7 +243,7 @@ internal sealed class HealthAccounts(
         var from = scheduled && account.SyncError == null && account.LastSyncedAt > clock.GetUtcNow().AddDays(-6)
             ? today.AddDays(-6) : start;
         var fresh = await reader.ReadAsync(account.Grant.AccessToken, account.Grant.Scopes.ToHashSet(StringComparer.Ordinal),
-            from, today, ct, account.Days);
+            from, today, ct, account.Days, TimeZoneInfo.FindSystemTimeZoneById(account.TimeZone));
         fresh.Days.InsertRange(0, account.Days.Where(d => d.Date >= start && d.Date < from));
         return fresh;
     }

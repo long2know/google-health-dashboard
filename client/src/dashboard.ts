@@ -1,0 +1,104 @@
+import {
+  datesEndingOn, metricKeys, metrics, type Day, type Grant, type HealthData, type Layout, type Metric, type Section,
+} from './health.ts';
+import { activeHours } from './activity.ts';
+
+export const sections = { today: 'Today', fitness: 'Fitness', sleep: 'Sleep', health: 'Health' } as const;
+
+export const defaultPanels: Record<Section, Metric[]> = {
+  today: ['steps', 'distanceMeters', 'activeZoneMinutes', 'mainSleepMinutes', 'restingBpm', 'hrvMs'],
+  fitness: ['steps', 'totalCalories', 'activeZoneMinutes', 'distanceMeters', 'floors', 'vo2Max'],
+  sleep: ['mainSleepMinutes', 'timeInBedMinutes', 'sleepEfficiency', 'remMinutes', 'lightMinutes', 'deepMinutes'],
+  health: ['restingBpm', 'hrvMs', 'respiratoryRate', 'oxygenPercent', 'skinTemperatureDelta', 'weightKg'],
+};
+
+export const goals: { metric: Metric; value: number; unit: string }[] = [
+  { metric: 'steps', value: 10000, unit: 'steps' },
+  { metric: 'activeZoneMinutes', value: 22, unit: 'minutes' },
+  { metric: 'distanceMeters', value: 5000, unit: 'meters' },
+  { metric: 'floors', value: 10, unit: 'floors' },
+  { metric: 'activeMinutes', value: 30, unit: 'minutes' },
+  { metric: 'activeCalories', value: 350, unit: 'kcal' },
+  { metric: 'mainSleepMinutes', value: 480, unit: 'minutes' },
+  { metric: 'workoutMinutes', value: 30, unit: 'minutes' },
+  { metric: 'waterMl', value: 2000, unit: 'mL' },
+];
+
+export function initialLayout(grants: Grant[]): Layout {
+  const goal = goals.find(g => grants.includes(metrics[g.metric].grant)) ?? goals[0]!;
+  return {
+    panels: {}, primary: goal.metric, target: goal.value, firstHour: 9, lastHour: 18,
+    sleepTarget: 480, foodTarget: null, heightCm: null,
+  };
+}
+
+export function panelKeys(section: Section, data: HealthData): Metric[] {
+  const saved = data.layout?.panels[section]?.filter(k => Object.hasOwn(metrics, k));
+  if (saved?.length) return saved;
+  if (section !== 'today') return defaultPanels[section];
+  const shared = (key: Metric) => data.grants.includes(metrics[key].grant);
+  const candidates = [...new Set([...defaultPanels.today, ...metricKeys])];
+  return candidates.filter(shared).slice(0, 6);
+}
+
+export function offsetDate(date: string, days: number) {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+}
+
+export function chartDays(data: HealthData, layout: Layout): Day[] {
+  let height = layout.heightCm;
+  const byDate = new Map(data.days.map(day => [day.date, day]));
+  const manual = new Map(data.androidDays?.map(entry => [entry.date, entry.values]));
+  return datesEndingOn(data.today, 90).map(date => {
+    const day: Day = { date, ...byDate.get(date), ...manual.get(date) };
+    if (layout.heightCm == null && day.heightCm != null && day.heightCm > 0) height = day.heightCm;
+    const kg = day.weightKg;
+    const fat = day.bodyFatPercent;
+    return {
+      ...day,
+      activeHours: activeHours(day.hourlySteps, layout.firstHour, layout.lastHour).count,
+      bmi: kg && height && height > 0 ? kg / (height / 100) ** 2 : null,
+      leanMassKg: kg && fat != null && fat >= 0 && fat <= 100 ? kg * (1 - fat / 100) : null,
+      sleepShortfall: day.mainSleepMinutes != null ? Math.max(0, layout.sleepTarget - day.mainSleepMinutes) : null,
+    };
+  });
+}
+
+export function matchingMetrics(query: string) {
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  return metricKeys.filter(key => {
+    const meta = metrics[key];
+    const aliases = key === 'oxygenPercent' ? 'spo2 blood oxygen' : key === 'respiratoryRate' ? 'respiration' :
+      key === 'totalCalories' ? 'calories burned' : key === 'vo2Max' ? 'vo2 max' : key === 'activeZoneMinutes' ? 'azm' : '';
+    const text = `${key} ${meta.label} ${meta.grant} ${meta.unit} ${aliases}`.toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+}
+
+export function goalProgress(amount: number | null | undefined, target: number) {
+  return amount != null && Number.isFinite(amount) && target > 0 ? Math.round(amount * 100 / target) : null;
+}
+
+export function scoreBand(metric: Metric, value: number) {
+  if (metric === 'readiness') return value < 30 ? 'Low' : value < 65 ? 'Moderate' : 'High';
+  if (metric === 'sleepScore') return value < 60 ? 'Poor' : value < 80 ? 'Fair' : value < 90 ? 'Good' : 'Excellent';
+  return null;
+}
+
+export const metricNotes: Partial<Record<Metric, string>> = {
+  activeZoneMinutes: 'Google’s earned minutes already count vigorous and peak minutes twice. Actual time in zones is shown separately.',
+  activeMinutes: 'Moderate and vigorous activity minutes, without zone weighting.',
+  activeHours: 'Hours in your activity window with at least 250 steps. Missing hours are not assumed to be inactive.',
+  totalCalories: 'Google’s daily energy estimate already includes active and resting energy.',
+  activeCalories: 'Activity energy only. This is part of total energy burned.',
+  skinTemperatureDelta: 'Nightly skin temperature minus Google’s baseline, not core body temperature.',
+  sleepMinutes: 'Total time asleep across sessions ending on this date, including naps.',
+  sleepEfficiency: 'Main sleep minutes divided by the sleep period. This local percentage is not Sleep Score.',
+  sleepShortfall: 'Minutes short of your personal nightly target. Not Google’s adaptive sleep debt.',
+  bmi: 'Weight in kilograms divided by height in meters squared. Set height in Customize if no recent height was synced.',
+  leanMassKg: 'Same-day weight multiplied by one minus your body fat fraction.',
+  glucoseMgDl: 'Average of available blood glucose readings for the day.',
+  weightKg: 'Mean of the day’s weight measurements. Days without a measurement stay blank.',
+  vo2Max: 'Google’s daily cardio fitness estimate, in milliliters of oxygen per kilogram per minute.',
+  mindfulMinutes: 'Duration of reconciled mindfulness sessions, excluding pauses.',
+};

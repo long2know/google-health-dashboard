@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -13,7 +13,7 @@ internal sealed class HealthRead
     internal int Completed { get; set; }
 }
 
-internal sealed class GoogleHealthClient(HttpClient http)
+internal sealed partial class GoogleHealthClient(HttpClient http)
 {
     private const int WindowDays = 90;
     private const int MaxPages = 100;
@@ -28,7 +28,7 @@ internal sealed class GoogleHealthClient(HttpClient http)
     internal string Operation { get; private set; } = "Google Health";
 
     internal async Task<HealthRead> ReadAsync(string accessToken, IReadOnlySet<string> scopes,
-        DateOnly from, DateOnly through, CancellationToken ct, IReadOnlyList<HealthDay>? cached = null)
+        DateOnly from, DateOnly through, CancellationToken ct, IReadOnlyList<HealthDay>? cached = null, TimeZoneInfo? zone = null)
     {
         ct.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfLessThan(through, from);
@@ -38,97 +38,135 @@ internal sealed class GoogleHealthClient(HttpClient http)
         while (from < end)
         {
             var until = DateOnly.FromDayNumber(Math.Min(from.DayNumber + WindowDays, end.DayNumber));
-            await ReadWindowAsync(accessToken, scopes, from, until, result, previous, ct);
+            await ReadWindowAsync(accessToken, scopes, from, until, result, previous, zone ?? TimeZoneInfo.Utc, ct);
             from = until;
         }
         return result;
     }
 
     private async Task ReadWindowAsync(string accessToken, IReadOnlySet<string> scopes, DateOnly start, DateOnly end,
-        HealthRead result, IReadOnlyDictionary<DateOnly, HealthDay>? previous, CancellationToken ct)
+        HealthRead result, IReadOnlyDictionary<DateOnly, HealthDay>? previous, TimeZoneInfo zone, CancellationToken ct)
     {
         var days = Enumerable.Range(0, end.DayNumber - start.DayNumber)
             .Select(i => start.AddDays(i)).Select(date => previous?.GetValueOrDefault(date) ?? new HealthDay(date)).ToArray();
 
-        // Commit a metric only after its last page. A denied page keeps the previous
-        // readings, while a successful response with no readings clears stale values.
-        async Task ReadMetric<T>(string type, Func<string?, HttpRequestMessage> request,
-            Func<T, (DateOnly Date, double? Value)?> project, Func<HealthDay, double?, HealthDay> set) where T : class
+        // Publish a stream only after all its windows and pages have succeeded.
+        async Task Stream(string type, Func<HealthDay[], Task> read, bool supplemental = false)
         {
             Operation = type;
-            var values = new double?[days.Length];
+            var staged = days.ToArray();
             try
             {
-                await ReadPagesAsync<T>(accessToken, request, point =>
-                {
-                    if (project(point) is not { } sample || sample.Date < start || sample.Date >= end) return;
-                    var i = sample.Date.DayNumber - start.DayNumber;
-                    values[i] = type == "sleep" ? (values[i] ?? 0) + sample.Value : sample.Value;
-                }, ct);
-                for (var i = 0; i < days.Length; i++)
-                    days[i] = set(days[i], values[i]);
+                await read(staged);
+                days = staged;
                 result.Completed++;
             }
-            catch (GoogleHealthAccessException e) when (!e.Global)
+            catch (GoogleHealthAccessException e) when (!e.Global || supplemental && e.Reason == "API_PRIVATE_PREVIEW_ACCESS_DENIED")
             {
                 result.Denied.Add(e);
+            }
+            catch (HttpRequestException e) when (supplemental && e is not GoogleHealthAccessException &&
+                e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound)
+            {
+                result.Denied.Add(new GoogleHealthAccessException(e.StatusCode.Value, type, "UNAVAILABLE_STREAM"));
+            }
+            catch (Exception e) when (supplemental && e is JsonException or InvalidDataException)
+            {
+                result.Denied.Add(new GoogleHealthAccessException(HttpStatusCode.OK, type, "INVALID_RESPONSE"));
             }
         }
 
         if (scopes.Contains(GoogleScopes.Activity))
         {
-            await RollUp("steps", p => Value(p.Steps?.CountSum), (day, n) => day with { Steps = n });
-            await RollUp("distance", p => Value(p.Distance?.MillimetersSum) / 1000, (day, n) => day with { DistanceMeters = n });
-            await RollUp("active-zone-minutes", p => p.ActiveZoneMinutes?.Total(), (day, n) => day with { ActiveZoneMinutes = n });
+            await RollUp("steps", (day, p) => day with { Steps = Value(p?.Steps?.CountSum) });
+            await RollUp("distance", (day, p) => day with { DistanceMeters = Value(p?.Distance?.MillimetersSum) / 1000 });
+            await RollUp("active-zone-minutes", (day, p) => day with { ActiveZoneMinutes = p?.ActiveZoneMinutes?.Total() });
+            await RollUp("floors", (d, p) => d with { Floors = Value(p?.Floors?.CountSum) });
+            await RollUp("altitude", (d, p) => d with { ElevationMeters = p?.Altitude?.GainMillimetersSum / 1000 });
+            await RollUp("total-calories", (d, p) => d with { TotalCalories = Value(p?.TotalCalories?.KcalSum) }, 14);
+            await RollUp("active-energy-burned", (d, p) => d with { ActiveCalories = Value(p?.ActiveEnergyBurned?.KcalSum) });
+            await RollUp("active-minutes", SetActiveMinutes, 14);
+            await RollUp("sedentary-period", (d, p) => d with { SedentaryMinutes = DurationMinutes(p?.SedentaryPeriod?.DurationSum) });
+            await RollUp("time-in-heart-rate-zone", SetZones);
+            await Daily("daily-vo2-max", p => p.DailyVo2Max?.Date, (d, p) => d with
+            {
+                Vo2Max = Value(p?.DailyVo2Max?.Vo2Max),
+                CardioFitnessLevel = p?.DailyVo2Max?.CardioFitnessLevel
+            });
+            await Stream("exercise", rows => ReadExerciseAsync(accessToken, start, end, rows, ct), true);
+            await Stream("hourly steps", rows => ReadHoursAsync(accessToken, "steps", start, end, zone, rows, ct), true);
         }
         if (scopes.Contains(GoogleScopes.Sleep))
-        {
-            var sessions = new HashSet<string>(StringComparer.Ordinal);
-            await Reconcile("sleep", p =>
-            {
-                var sleep = p.Sleep ?? throw InvalidResponse();
-                if (sleep.Summary?.MinutesAsleep is not { } minutes) return null;
-                if (p.DataPointName is { Length: > 0 } name && !sessions.Add(name)) return null;
-                return (sleep.Interval.WakeDate(), Value(minutes));
-            }, (day, n) => day with { SleepMinutes = n });
-        }
+            await Stream("sleep", rows => ReadSleepAsync(accessToken, start, end, rows, ct));
         if (scopes.Contains(GoogleScopes.Metrics))
         {
-            await Reconcile("daily-resting-heart-rate", p =>
+            await Daily("daily-resting-heart-rate", p => p.DailyRestingHeartRate?.Date,
+                (d, p) => d with { RestingBpm = Value(p?.DailyRestingHeartRate?.BeatsPerMinute) });
+            await Daily("daily-heart-rate-variability", p => p.DailyHeartRateVariability?.Date,
+                (d, p) => d with { HrvMs = Value(p?.DailyHeartRateVariability?.AverageHeartRateVariabilityMilliseconds) });
+            await Daily("daily-respiratory-rate", p => p.DailyRespiratoryRate?.Date,
+                (d, p) => d with { RespiratoryRate = Value(p?.DailyRespiratoryRate?.BreathsPerMinute) });
+            await Daily("daily-oxygen-saturation", p => p.DailyOxygenSaturation?.Date,
+                (d, p) => d with { OxygenPercent = Value(p?.DailyOxygenSaturation?.AveragePercentage) });
+            await Daily("daily-sleep-temperature-derivations", p => p.DailySleepTemperatureDerivations?.Date, (d, p) =>
             {
-                var rate = p.DailyRestingHeartRate ?? throw InvalidResponse();
-                return (rate.Date.ToDateOnly(), Value(rate.BeatsPerMinute));
-            }, (day, n) => day with { RestingBpm = n });
-            await Reconcile("daily-heart-rate-variability", p =>
+                var t = p?.DailySleepTemperatureDerivations;
+                return d with { SkinTemperatureDelta = t?.NightlyTemperatureCelsius - t?.BaselineTemperatureCelsius };
+            });
+            await Daily("daily-heart-rate-zones", p => p.DailyHeartRateZones?.Date,
+                (d, p) => d with { HeartZones = p?.DailyHeartRateZones?.HeartRateZones });
+            await RollUp("heart-rate", (d, p) => d with
             {
-                var hrv = p.DailyHeartRateVariability ?? throw InvalidResponse();
-                return (hrv.Date.ToDateOnly(), Value(hrv.AverageHeartRateVariabilityMilliseconds));
-            }, (day, n) => day with { HrvMs = n });
+                MinBpm = Value(p?.HeartRate?.BeatsPerMinuteMin),
+                MaxBpm = Value(p?.HeartRate?.BeatsPerMinuteMax),
+                AverageBpm = Value(p?.HeartRate?.BeatsPerMinuteAvg)
+            }, 14);
+            await RollUp("weight", (d, p) => d with { WeightKg = Value(p?.Weight?.WeightGramsAvg) / 1000 });
+            await RollUp("body-fat", (d, p) => d with { BodyFatPercent = Value(p?.BodyFat?.BodyFatPercentageAvg) });
+            await RollUp("blood-glucose", (d, p) => d with { GlucoseMgDl = Value(p?.BloodGlucose?.BloodGlucoseMilligramsPerDeciliterAvg) });
+            await RollUp("core-body-temperature", (d, p) => d with { TemperatureCelsius = p?.CoreBodyTemperature?.TemperatureCelsiusAvg });
+            await Stream("height", rows => ReadHeightAsync(accessToken, start, end, rows, ct), true);
+            await Stream("hourly heart rate", rows => ReadHoursAsync(accessToken, "heart-rate", start, end, zone, rows, ct), true);
         }
+        if (scopes.Contains(GoogleScopes.Nutrition))
+        {
+            await RollUp("nutrition-log", SetNutrition);
+            await RollUp("hydration-log", (d, p) => d with { WaterMl = Value(p?.HydrationLog?.AmountConsumed?.MillilitersSum) });
+            await Stream("meal totals", rows => ReadMealsAsync(accessToken, start, end, rows, ct), true);
+        }
+        if (scopes.Contains(GoogleScopes.Mindfulness))
+            await Stream("mindfulness-session", rows => ReadMindfulnessAsync(accessToken, start, end, rows, ct), true);
+        if (scopes.Contains(GoogleScopes.Ecg))
+            await Stream("electrocardiogram", rows => ReadEventsAsync(accessToken, true, start, end, zone, rows, ct), true);
+        if (scopes.Contains(GoogleScopes.Rhythm))
+            await Stream("irregular-rhythm-notification", rows => ReadEventsAsync(accessToken, false, start, end, zone, rows, ct), true);
         result.Days.AddRange(days);
 
-        Task RollUp(string type, Func<Rollup, double?> value, Func<HealthDay, double?, HealthDay> set)
+        Task RollUp(string type, Func<HealthDay, Rollup?, HealthDay> set, int limit = WindowDays) => Stream(type, async rows =>
         {
-            // CivilDateTime without a time is local midnight, including on DST change days.
-            var range = new { start = CivilTime.Midnight(start), end = CivilTime.Midnight(end) };
-            return ReadMetric<Rollup>(type, pageToken =>
-                new HttpRequestMessage(HttpMethod.Post, $"users/me/dataTypes/{type}/dataPoints:dailyRollUp")
-                {
-                    Content = JsonContent.Create(new { range, windowSizeDays = 1, pageSize = WindowDays, pageToken }, options: Json)
-                }, p => (p.CivilStartTime.Date.ToDateOnly(), value(p)), set);
-        }
+            var values = new Dictionary<DateOnly, Rollup>();
+            foreach (var (first, until) in Windows(start, end, limit))
+            {
+                var range = new { start = CivilTime.Midnight(first), end = CivilTime.Midnight(until) };
+                await ReadPagesAsync<Rollup>(accessToken, pageToken =>
+                    new HttpRequestMessage(HttpMethod.Post, $"users/me/dataTypes/{type}/dataPoints:dailyRollUp")
+                    {
+                        Content = JsonContent.Create(new { range, windowSizeDays = 1, pageSize = limit, pageToken }, options: Json)
+                    }, p => values[p.CivilStartTime.Date.ToDateOnly()] = p, ct);
+            }
+            for (var i = 0; i < rows.Length; i++)
+                rows[i] = set(rows[i], values.GetValueOrDefault(rows[i].Date));
+        }, type is not ("steps" or "distance" or "active-zone-minutes"));
 
-        Task Reconcile(string type, Func<Point, (DateOnly, double?)?> project, Func<HealthDay, double?, HealthDay> set)
+        Task Daily(string type, Func<Point, CivilDate?> date, Func<HealthDay, Point?, HealthDay> set) => Stream(type, async rows =>
         {
-            var sleep = type == "sleep";
-            var field = sleep ? "sleep.interval.civil_end_time" : type.Replace('-', '_') + ".date";
-            var filter = FormattableString.Invariant($"{field} >= \"{start:yyyy-MM-dd}\" AND {field} < \"{end:yyyy-MM-dd}\"");
-            var url = $"users/me/dataTypes/{type}/dataPoints:reconcile?filter={Uri.EscapeDataString(filter)}&pageSize={(sleep ? 25 : WindowDays)}";
-            if (sleep)
-                url += "&fields=nextPageToken,dataPoints(dataPointName,sleep(interval(civilEndTime,endTime,endUtcOffset),summary(minutesAsleep)))";
-            return ReadMetric<Point>(type, token => new HttpRequestMessage(HttpMethod.Get,
-                token == null ? url : url + "&pageToken=" + Uri.EscapeDataString(token)), project, set);
-        }
+            var values = new Dictionary<DateOnly, Point>();
+            var url = ReconciledUrl(type, type.Replace('-', '_') + ".date", start, end);
+            await ReadPagesAsync<Point>(accessToken, token => GetPage(url, token),
+                p => values[(date(p) ?? throw InvalidResponse()).ToDateOnly()] = p, ct);
+            for (var i = 0; i < rows.Length; i++)
+                rows[i] = set(rows[i], values.GetValueOrDefault(rows[i].Date));
+        }, type is not ("daily-resting-heart-rate" or "daily-heart-rate-variability"));
     }
 
     private async Task ReadPagesAsync<T>(string accessToken, Func<string?, HttpRequestMessage> create,
@@ -184,7 +222,11 @@ internal sealed class GoogleHealthClient(HttpClient http)
     }
 
     private sealed record Rollup(CivilTime CivilStartTime, StepSum? Steps = null,
-        DistanceSum? Distance = null, ZoneSums? ActiveZoneMinutes = null);
+        DistanceSum? Distance = null, ZoneSums? ActiveZoneMinutes = null, StepSum? Floors = null,
+        Elevation? Altitude = null, Energy? TotalCalories = null, Energy? ActiveEnergyBurned = null,
+        Active? ActiveMinutes = null, Inactive? SedentaryPeriod = null, ZoneSummary? TimeInHeartRateZone = null,
+        Pulse? HeartRate = null, Weight? Weight = null, Fat? BodyFat = null, Glucose? BloodGlucose = null,
+        CoreTemp? CoreBodyTemperature = null, Food? NutritionLog = null, Hydration? HydrationLog = null);
     private sealed record StepSum(long? CountSum = null);
     private sealed record DistanceSum(long? MillimetersSum = null);
     private sealed record ZoneSums(long? SumInFatBurnHeartZone = null, long? SumInCardioHeartZone = null,
@@ -200,24 +242,10 @@ internal sealed class GoogleHealthClient(HttpClient http)
         }
     }
 
-    private sealed record Point(string? DataPointName = null, SleepSession? Sleep = null,
-        Resting? DailyRestingHeartRate = null, Hrv? DailyHeartRateVariability = null);
+    private sealed record Point(Resting? DailyRestingHeartRate = null, Hrv? DailyHeartRateVariability = null,
+        Breathing? DailyRespiratoryRate = null, Oxygen? DailyOxygenSaturation = null,
+        SkinTemperature? DailySleepTemperatureDerivations = null, Fitness? DailyVo2Max = null,
+        HeartZones? DailyHeartRateZones = null);
     private sealed record Resting(CivilDate Date, long BeatsPerMinute);
     private sealed record Hrv(CivilDate Date, double? AverageHeartRateVariabilityMilliseconds = null);
-    private sealed record SleepSession(SleepInterval Interval, SleepSummary? Summary = null);
-    private sealed record SleepSummary(long? MinutesAsleep = null);
-    private sealed record SleepInterval(CivilTime? CivilEndTime = null, DateTimeOffset? EndTime = null,
-        string? EndUtcOffset = null)
-    {
-        internal DateOnly WakeDate()
-        {
-            if (CivilEndTime != null) return CivilEndTime.Date.ToDateOnly();
-            if (EndTime == null || EndUtcOffset == null || !EndUtcOffset.EndsWith('s') ||
-                !int.TryParse(EndUtcOffset.AsSpan(..^1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var seconds)
-                || Math.Abs((long)seconds) > 18 * 3600)
-                throw InvalidResponse();
-            try { return DateOnly.FromDateTime(EndTime.Value.UtcDateTime.AddSeconds(seconds)); }
-            catch (ArgumentOutOfRangeException) { throw InvalidResponse(); }
-        }
-    }
 }

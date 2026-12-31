@@ -1,0 +1,149 @@
+.wellness-panels, .wellness-pair, .wellness-stack {
+  min-width: 0;
+  display: grid;
+  gap: clamp(14px, 1.4vw, 20px);
+}
+.wellness-pair, .wellness-stack:only-child { grid-template-columns: repeat(auto-fit, minmax(min(100%, 470px), 1fr)); }
+.wellness-stack > :only-child { align-self: start; }
+.wellness-card {
+  container: wellness / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: clamp(16px, 1.9vw, 28px);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.wellness-recovery { --accent: var(--sleep); }
+.wellness-vitals, .wellness-records { --accent: var(--heart); }
+.wellness-body { --accent: var(--distance); }
+.wellness-food { --accent: var(--zone); }
+.wellness-mind { --accent: var(--activity); }
+.wellness-heading { display: flex; align-items: center; gap: 12px; }
+.wellness-heading h2 { font-size: clamp(19px, 4cqi, 23px); }
+.wellness-heading p, .wellness-card p + p { margin-top: 4px; }
+.wellness-card p, .wellness-card dt, .wellness-card .wellness-caption, .wellness-access p {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: normal;
+}
+.wellness-card dl { margin: 0; }
+.wellness-card dd {
+  margin: 3px 0 0;
+  font-weight: 800;
+  font-size: clamp(17px, 3.9cqi, 24px);
+  line-height: 1.3;
+  letter-spacing: -.035em;
+}
+.wellness-caption strong, .wellness-access strong { color: var(--ink); }
+.wellness-missing { color: var(--muted); font-weight: 500; }
+.wellness-change {
+  display: inline-block;
+  border-radius: 10px;
+  padding: 3px 8px;
+  color: var(--control-ink);
+  background: var(--control);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: normal;
+}
+
+.wellness-signals, .wellness-facts { display: flex; flex-wrap: wrap; gap: 12px; }
+.wellness-signals > div, .wellness-facts {
+  padding: clamp(12px, 2cqi, 18px);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border-radius: 16px;
+}
+.wellness-signals > div { flex: 1 1 210px; }
+.wellness-signals dd:first-of-type { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.wellness-facts > div { flex: 1; min-width: 0; }
+
+.wellness-table { border-collapse: collapse; width: 100%; font-size: 14px; text-align: right; overflow-wrap: normal; }
+.wellness-table :is(th, td) { padding-block: 9px; }
+.wellness-table :is(th, td):not(:first-child) { padding-left: 10px; }
+.wellness-table th:first-child { text-align: left; }
+.wellness-table thead th, .wellness-table small { color: var(--muted); font-size: 12px; }
+.wellness-table small { display: block; font-weight: 500; }
+.wellness-table tbody tr { border-top: 1px solid var(--border); }
+.wellness-table tbody strong { font-size: 17px; font-weight: 800; white-space: nowrap; }
+.wellness-table tbody td { white-space: nowrap; }
+.wellness-table tbody small { white-space: normal; }
+.wellness-measures {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.wellness-measures > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: clamp(10px, 2.5cqi, 18px);
+  background: var(--paper);
+  border-radius: 14px;
+}
+.wellness-measures dt { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 6px; }
+.wellness-measures time { font-size: 12px; }
+
+.wellness-energy { display: grid; gap: 8px; }
+.meal-totals summary { cursor: pointer; color: var(--teal); font-weight: 700; }
+.meal-totals[open] summary { margin-bottom: 10px; }
+.wellness-energy > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.wellness-energy dd { font-size: 15px; margin: 0; flex-shrink: 0; }
+.wellness-macros { display: grid; gap: 14px; border-top: 1px solid var(--border); padding-top: 16px; }
+.wellness-macros h3 { margin: 0; font-size: 16px; letter-spacing: -.02em; }
+.wellness-macros [data-nutrient='carbsGrams'] { --nutrient: var(--zone); }
+.wellness-macros [data-nutrient='proteinGrams'] { --nutrient: var(--distance); }
+.wellness-macros [data-nutrient='fatGrams'] { --nutrient: var(--sleep); }
+.wellness-split { height: 12px; display: flex; border-radius: 8px; overflow: hidden; }
+.wellness-split span { background: var(--nutrient); }
+.wellness-macros dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.wellness-macros [data-nutrient] dt { display: flex; align-items: center; gap: 6px; }
+.wellness-macros [data-nutrient] dt::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  background: var(--nutrient);
+  border-radius: 50%;
+}
+.wellness-access {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: var(--control);
+  color: var(--control-ink);
+}
+.wellness-access p { flex: 1 1 190px; }
+
+@container wellness (max-width: 380px) {
+  .wellness-table th { overflow-wrap: anywhere; }
+  .wellness-table, .wellness-measures dt, .wellness-measures .wellness-caption { font-size: 12px; }
+  .wellness-table :is(th, td):not(:first-child) { padding-left: 5px; }
+  .wellness-table tbody strong { font-size: 14px; }
+  .wellness-table .wellness-change { font-size: 12px; padding: 2px 4px; }
+  .wellness-facts { flex-direction: column; }
+  .wellness-facts > div { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; }
+  .wellness-facts dd { margin: 0; text-align: right; }
+  .wellness-facts .wellness-caption { grid-column: 1 / -1; }
+  .wellness-macros dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container wellness (max-width: 305px) {
+  .wellness-vitals .wellness-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .wellness-vitals .wellness-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wellness-vitals .wellness-table tbody th { grid-column: 1 / -1; padding-bottom: 0; }
+  .wellness-vitals .wellness-table tbody th small { display: inline; margin-left: 6px; }
+  .wellness-vitals .wellness-table td { text-align: left; padding-inline: 0; }
+  .wellness-vitals .wellness-table td::before { content: attr(data-label); display: block; color: var(--muted); margin-bottom: 3px; }
+}

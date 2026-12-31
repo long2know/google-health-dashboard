@@ -19,7 +19,9 @@ internal sealed record HealthAccount(
     string? SyncError = null,
     bool ReconnectRequired = false,
     string? SyncAction = null,
-    IReadOnlyList<SyncAttempt>? SyncHistory = null);
+    IReadOnlyList<SyncAttempt>? SyncHistory = null,
+    DashboardLayout? Layout = null,
+    IReadOnlyList<AndroidReadings>? AndroidDays = null);
 
 internal sealed class AccountStore
 {

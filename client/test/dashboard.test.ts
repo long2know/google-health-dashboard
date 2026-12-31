@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chartDays, goalProgress, initialLayout, matchingMetrics, offsetDate, panelKeys, scoreBand } from '../src/dashboard.ts';
+import { sleepInterruptions } from '../src/sleep.ts';
+import type { HealthData } from '../src/health.ts';
+
+const data: HealthData = {
+  today: '2026-03-02', timeZone: 'America/Los_Angeles', grants: ['sleep', 'activity', 'metrics'],
+  days: [
+    { date: '2026-02-28', weightKg: 70, mainSleepMinutes: 420, hourlySteps: Array(24).fill(null) },
+    { date: '2026-03-01', heightCm: 200, mainSleepMinutes: 510, hourlySteps: Array(24).fill(0) },
+    { date: '2026-03-02', weightKg: 80, bodyFatPercent: 25, hourlySteps: Array(24).fill(250) },
+  ],
+};
+
+test('daily derivations use only past height, matched body readings and recorded goal hours', () => {
+  const layout = initialLayout(data.grants);
+  const days = chartDays(data, layout);
+  assert.equal(days.at(-3)?.bmi, null);
+  assert.equal(days.at(-3)?.activeHours, null);
+  assert.equal(days.at(-3)?.sleepShortfall, 60);
+  assert.equal(days.at(-2)?.activeHours, 0);
+  assert.equal(days.at(-2)?.sleepShortfall, 0);
+  assert.equal(days.at(-1)?.sleepShortfall, null);
+  assert.equal(days.at(-1)?.activeHours, 9);
+  assert.equal(days.at(-1)?.bmi, 20);
+  assert.equal(days.at(-1)?.leanMassKg, 60);
+  assert.equal(chartDays(data, { ...layout, heightCm: 100 }).at(-3)?.bmi, 70);
+});
+
+test('custom cards keep their order and search recognizes Android metric vocabulary', () => {
+  const layout = initialLayout(['sleep']);
+  assert.equal(layout.primary, 'mainSleepMinutes');
+  layout.panels.today = ['sleepEfficiency', 'sleepMinutes'];
+  assert.deepEqual(panelKeys('today', { ...data, layout }), layout.panels.today);
+  assert.ok(matchingMetrics('SpO2').includes('oxygenPercent'));
+  assert.ok(matchingMetrics('Vo2 max').includes('vo2Max'));
+  assert.ok(matchingMetrics('calories burned').includes('totalCalories'));
+});
+
+test('a goal can be exceeded, missed, or unknown, and date paging crosses year boundaries', () => {
+  assert.equal(goalProgress(13200, 10000), 132);
+  assert.equal(goalProgress(0, 10000), 0);
+  assert.equal(goalProgress(null, 10000), null);
+  assert.equal(goalProgress(10000, 0), null);
+  assert.equal(offsetDate('2026-01-01', -1), '2025-12-31');
+});
+
+test('reported score bands honor their boundaries, and missing scores are never computed', () => {
+  assert.deepEqual([29, 30, 64, 65].map(n => scoreBand('readiness', n)), ['Low', 'Moderate', 'Moderate', 'High']);
+  assert.deepEqual([59, 60, 79, 80, 89, 90].map(n => scoreBand('sleepScore', n)),
+    ['Poor', 'Fair', 'Fair', 'Good', 'Good', 'Excellent']);
+  const logs = { ...data, androidDays: [{ date: data.today, values: { readiness: 0 } }] };
+  const days = chartDays(logs, initialLayout(data.grants));
+  assert.equal(days.at(-1)?.readiness, 0);
+  assert.equal(days.at(-1)?.sleepScore, undefined);
+  assert.equal(days.at(-2)?.readiness, undefined);
+});
+
+test('only interior wake episodes longer than five minutes count as interruptions', () => {
+  assert.deepEqual(sleepInterruptions([
+    { type: 'AWAKE', start: 0, end: 9 }, { type: 'LIGHT', start: 9, end: 15 },
+    { type: 'AWAKE', start: 15, end: 20 }, { type: 'DEEP', start: 20, end: 41 },
+    { type: 'AWAKE', start: 41, end: 50 }, { type: 'REM', start: 50, end: 70 },
+    { type: 'AWAKE', start: 70, end: 77 },
+  ]), { count: 1, minutes: 9 });
+  assert.equal(sleepInterruptions(null), null);
+});

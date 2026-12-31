@@ -1,6 +1,6 @@
 # Google Health Dashboard
 
-A self-hosted, read-only dashboard for the [Google Health API](https://developers.google.com/health/). View 7, 30 or 90 days of steps, distance, active zone minutes, sleep, resting heart rate and heart rate variability. Missing readings stay blank. **Preview sample data** works before Google is configured and uses fictional data in the browser.
+A self-hosted dashboard for the [Google Health API](https://developers.google.com/health/). Explore **Today**, **Fitness**, **Sleep** and **Health**, with a primary goal, customizable focus cards and 7-, 30- and 90-day trends. Google access is **read-only**. You can save goals, layouts and optional values from Android on your server. **Preview sample data** uses fictional data in the browser and saves nothing to the server.
 
 One Linux/amd64 container runs ASP.NET Core 11 and serves a TypeScript/React client built with Fluent UI. SQLite lives under `/data`. There is no separate database server, JavaScript runtime, Authentik dependency or AI provider. This is an independent project, not a Google product.
 
@@ -77,11 +77,67 @@ For a shared Compose stack using `8932:3000`, set `GOOGLE_HEALTH_DASHBOARD_HOST_
 
 Google's [Testing status expires Health refresh tokens after seven days](https://developers.google.com/identity/protocols/oauth2#expiration). Plan for reconnection during testing. For public distribution, follow Google's [launch and verification guidance](https://developers.google.com/health/developer-checklist), including the requirements for restricted scopes and your deployment's privacy policy.
 
+### Optional Google data
+
+The original three permissions still cover activity, workouts, sleep, heart rate, vitals, weight and body measurements. **Upgrading from 0.2.0:** keep the same `.env`, encryption key and volume. Choose **Sync now** once for the full 90-day backfill. No new Google permission is needed for these features.
+
+For additional widgets, the operator first adds the desired scopes in **Data Access** in the same project. Then the user opens the account menu → **Reconnect Google Health**, checks only the additional categories they want and approves Google's prompt. Keep the categories you still want selected when reconnecting. If Google rejects an optional scope in your project, leave that category unchecked. Existing Google grants can be revoked under [Google Account connections](https://myaccount.google.com/connections).
+
+| Optional category | Scope under `https://www.googleapis.com/auth/` | What is read |
+| --- | --- | --- |
+| Food & water | `googlehealth.nutrition.readonly` | Daily and meal-category energy, carbohydrate, protein, fat, fiber and water totals. No food names or notes. Availability varies by Google project and account. |
+| Mindfulness | `googlehealth.mindfulness.readonly` | Recorded sessions and pauses. This stream alone uses [v4beta](https://developers.google.com/health/data-types/mindfulness); its availability and format may change. |
+| ECG | `googlehealth.ecg.readonly` | Recording dates for counts, not waveforms or interpretations. |
+| Irregular rhythm | `googlehealth.irn.readonly` | Notification dates for counts, not alert windows or medical device details. |
+
 ## Using the dashboard
 
 Choose **System**, **Light** or **Dark** in the header. System follows live changes to the device theme. Light and Dark are remembered in this browser when local storage is available. On small screens the three choices use monitor, sun and moon icons. Cards reflow as the window changes size; select one to see its trend, choose a date range, and explore individual days with touch, the pointer or arrow keys.
 
-The server requests Google Health v4 daily rollups for activity and reconciled sleep and heart measurements. Sleep includes naps and is assigned to the day the session ends. The browser's time zone at sign-in determines today's date. An on-demand sync refreshes up to 90 days. A scheduled sync normally revisits the most recent seven days to catch corrections. Set `GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES` to 15–1440 (default `60`) or `0` to disable scheduled sync.
+Use the arrows or calendar to select a day. Each tab uses that date, including its trailing charts. **All metrics** searches the complete catalog and opens a trend without changing the pinned cards. **Customize** adds, removes and reorders cards independently for each tab. Expand **Primary goal, activity hours & measurements** to adjust the daily target, active-hour window, sleep goal, optional height and food target. These are dashboard preferences, not imported Android goals.
+
+The server requests Google Health v4 daily rollups and reconciled streams. The time zone at sign-in determines today's date and the hourly charts. Daily rollups use Google's civil dates. An on-demand sync refreshes up to 90 days, splitting heart rate, total energy and active minutes into at most 14 days per daily request. A scheduled sync normally revisits the most recent seven days to catch corrections. Set `GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES` to 15–1440 (default `60`) or `0` to disable scheduled sync.
+
+## Android dashboard coverage
+
+The web app is an independent implementation. The reference was [Google Health (Fitbit) Android 5.14.1](https://www.apkmirror.com/apk/google-inc/google-health-fitbit/google-health-fitbit-5-14-1-health-mobile-1104154608-1038138226-release/), package `com.fitbit.FitbitMobile`, version code `1104154608`, together with the [Play Store screenshots](https://play.google.com/store/apps/details?id=com.fitbit.FitbitMobile) and [Google Health help](https://support.google.com/googlehealth/answer/14237011). See also the [public data-type matrix](https://developers.google.com/health/data-types) and [aggregation rules](https://developers.google.com/health/aggregate-data).
+
+| View | Widgets and calculations |
+| --- | --- |
+| Today | The two Android home-screen concepts, **Primary Goal** and **Focus Metrics**, are web widgets here. Progress = recorded value ÷ personal target. The ring fills at 100%; the number can exceed it. Recovery signals compare sleep, resting HR and HRV with the previous 30 calendar days, excluding the selected day and missing readings. This is not a Google Readiness estimate. |
+| Fitness | Daily activity, energy, floors, elevation gain, VO₂ max, hourly steps, personal heart zones, weekly progress, exercise calendar, workout filters, splits and running details. Workouts use the local start date; a day counts once even with multiple workouts. Prefer active time and reported pace, otherwise derive pace from speed or time/distance. No routes, free-text notes or GPS scope. |
+| Sleep | Main session, naps, sleep stages with a scrubbable timeline, seven-day schedule, time in bed, latency, 30-day comparisons and time below a local sleep goal. Sleep belongs to its local wake date. Google’s main-session flag takes precedence; without it, prefer a non-nap, staged, longer session. **Sleep including naps** sums reported minutes asleep, not time in bed. |
+| Health | Hourly and daily heart rate, HRV, respiratory rate, SpO₂, skin temperature change, weight and body trends, glucose, energy intake, macro shares, hydration, mindful days/minutes and heart event counts. Local baseline = mean of available readings in the preceding 30 calendar days, not a clinical range. |
+
+### Reading the numbers
+
+- **Activity:** [Active Zone Minutes](https://support.google.com/googlehealth/answer/14236509) are already weighted by Google (one per moderate minute and two per vigorous or peak minute). Actual zone durations are separate. The weekly progress card uses 150 zone minutes over seven days. Hourly activity counts [at least 250 steps](https://support.google.com/googlehealth/answer/14225534) in each selected clock hour; default 09:00 through 17:59. Active calories are part of total burn, not added to it.
+- **Sleep:** [Sleep efficiency](https://developers.google.com/health/data-types/sleep) is approximated from main-session minutes asleep ÷ sleep period × 100. Stage shares use the sleep period; overlapping short awakenings are not extra stage time. The local interruption count includes interior awake intervals longer than five minutes, not initial or final wakefulness. It does not infer gaps across separate sessions. Classic sleep lacks REM, light and deep stages. Personal averages are not Google's population benchmarks.
+- **Health:** Skin change = nightly temperature − Google's baseline. BMI uses kg ÷ height in meters squared with the latest available height as of that day or your override. Lean mass = weight × (1 − body fat % ÷ 100) on days with both. Daily weight, glucose and core temperature use rollup averages. Energy split uses 4 kcal/g each for carbohydrate and protein, 9 kcal/g for fat; all three must be present. Remaining food energy uses your target, not estimated burn. Mindfulness excludes overlapping pauses once.
+- **Missing data:** Gaps mean no returned measurement, not zero. Charts and averages exclude gaps. A real zero still counts. Device support, regions, permissions and Google's data reconciliation affect availability.
+
+### Android-only values and limitations
+
+Of the 70 selectable metrics, 55 are Google readings or derived from them, and 15 are labeled **Manual**. Use **Today → From Android → Add values** to record scores or measurements for the selected date. Clear a field and save to remove it. These entries are stored locally, never sent to Google and never substituted for a Google stream. Preview edits are temporary.
+
+The public API doesn't return the app's [Readiness](https://support.google.com/googlehealth/answer/14236710), [Sleep Score](https://support.google.com/googlehealth/answer/14236513) or [Cardio Load](https://support.google.com/googlehealth/answer/15402655). The dashboard only classifies scores you enter: Readiness is low below 30, moderate at 30–64 and high at 65 or above. Sleep Score is poor below 60, fair at 60–79, good at 80–89 and excellent at 90 or above. Weekly load sums your entries since Monday. Outside-workout load is total minus workout load. It is not estimated from zone minutes. Other manual fields include weekly target limits, sleep need and debt, body responses, cycling cadence, blood pressure, waist, bone mass and body water.
+
+No exact device or server scoring formula was recovered. The app doesn't replicate native Android launcher installation, Google Coach, device management, clinical interpretations, population benchmarks, friends' leaderboards, medical records, cycle prediction, mood history or proprietary Resilience status. The public read API and this web app do not provide all Android features. Charts are limited to the rolling 90 days stored by this service.
+
+<details>
+<summary>Android evidence and boundaries</summary>
+
+Static inspection, not a logged-in device session. The APKMirror universal bundle SHA-256 was `72e6f4363ff7d82989c102d89e1e28f0be887930ed6d67428456ebc09c9e9f3f`; the base APK SHA-256 was `142791a06d738d0e71fa799a1e5ab646d258a7f7424b01051ad56a9ce9819ac7`. These identify the artifacts; they are not a third-party authenticity attestation. No APK, source, images or Android resources are shipped with the dashboard.
+
+| Static observation | REA evidence ID |
+| --- | --- |
+| Manifest, package and SDK; 61,836 classes. Component projection was partial. | `ev_eb307c4bf13a64e71d230e6242d84742da222a8baedcc02b2f65e3c416ed8bde` |
+| Resource table: 12,412 parsed entries and 345 unparsed. Includes goal, sleep efficiency, zone weighting, and score labels. | `ev_e1788fd95471076ef5d31437bfe03014d006bbfa659f26672438f358adf695aa` |
+| `FocusMetricsWidgetReceiver.onUpdate` and `PrimaryGoalWidgetProvider.onUpdate` distinguish quick access and step widgets. | `ev_da1d15ce78a26fa78b889a1fe7a17c39bbf3665b89d270f6e5e69ed91380a41c`, `ev_07b33cee1caef818129770af4de4b0598e61bffc66d753758fb9187c9f43de79` |
+| DEX initializers `yfn` and `ccwh`: 43 key-metric and 90 data-hub identifiers, including non-widget, unspecified and gated entries. Enumeration is not proof of runtime availability. | `ev_e24e0ccc889b0bf28143c685a922d652fd870c898f845190c898292868d76556`, `ev_28c1e52d30fecbd2b9d5f919f354c8ad28a07e9bd253faa10e8e51fea7149116` |
+| `bjss.t` applies readiness bands to an existing value. `ysj.O` consumes an overall sleep score; `CardioLoad` receives combined, active and passive values. These observations do not establish upstream algorithms. | `ev_df5ad06b4801e88a418be7a873a71baa81ef49162fe887e9dbc2b4db2bece44c`, `ev_7961482e89b03b5e8682dd394fcd5eca1534af39e147a5b6b9162d6bf3499079`, `ev_c63a6cf018ba3875ec1d4dbb6ffd8f668b7af1404a1edf72f7e22251e18a7a22` |
+
+</details>
 
 ## Sync history and troubleshooting
 
@@ -109,7 +165,7 @@ Sync warnings identify the trigger, outcome, operation, status, reason and durat
 
 ## Sync and data handling
 
-The service stores each user's email, Google tokens, time zone, recent sync history and daily chart values in an encrypted record in `/data/google-health-dashboard.sqlite`. The record is bound to a hash of Google's stable account identifier. The key comes from the environment, not the SQLite database. `/data/keys` stores ASP.NET session-protection keys. Protect the volume and backups, and keep operator secrets out of source control. No Google token is sent to the React client.
+The service stores each user's email, Google tokens, time zone, recent sync history, dashboard layout, targets, dated Android entries, daily chart values, hourly summaries, sleep timelines and workout summaries in an encrypted record in `/data/google-health-dashboard.sqlite`. The record is bound to a hash of Google's stable account identifier. The key comes from the environment, not the SQLite database. `/data/keys` stores ASP.NET session-protection keys. Protect the volume and backups, and keep operator secrets out of source control. No Google token is sent to the React client.
 
 **Sign out** ends the dashboard session, not the user's Google session or background sync. **Disconnect and delete data** removes the local record and requests revocation of Google's grant. It never modifies the source health history. If revocation fails, remove the dashboard from [Google Account connections](https://myaccount.google.com/connections). Removing someone from the allowlist stops access and sync but does not erase their record. Disconnect before removing an account if deletion is desired.
 

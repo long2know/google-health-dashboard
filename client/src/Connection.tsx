@@ -3,11 +3,11 @@ import {
   DialogTitle, Link, Spinner,
 } from '@fluentui/react-components';
 import {
-  ArrowRight20Regular, Dismiss20Regular, Eye20Regular, HeartPulse24Regular,
-  PersonWalking24Regular, Settings20Regular, ShieldCheckmark20Regular, WeatherMoon24Regular,
+  ArrowRight20Regular, Dismiss20Regular, Eye20Regular, Food24Regular, HeartPulse24Regular,
+  LeafTwo24Regular, PersonWalking24Regular, Settings20Regular, ShieldCheckmark20Regular, WeatherMoon24Regular,
 } from '@fluentui/react-icons';
 import type { Api } from './api.ts';
-import { connectionState, grants, permissions, type Dashboard } from './health.ts';
+import { connectionState, grants, permissions, optionalGrants, standardGrants, type Dashboard } from './health.ts';
 import { Landscape } from './Landscape.tsx';
 import { SyncHistory } from './SyncHistory.tsx';
 
@@ -21,12 +21,24 @@ const titles = {
   history: 'Sync history',
 };
 
-function ConnectForm({ api, dashboard }: { api: Api; dashboard: Dashboard }) {
+function ConnectForm({ api, dashboard, optional = false }: { api: Api; dashboard: Dashboard; optional?: boolean }) {
   const action = !dashboard.signedIn ? 'Continue with Google'
     : connectionState(dashboard).linked ? 'Reconnect Google Health' : 'Connect Google Health';
   return (
     <form method="post" action={api.connectAction}>
       <input type="hidden" name="timeZone" value={Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'} />
+      {optional && (
+        <fieldset className="optional-grants">
+          <legend>Additional read permissions</legend>
+          {optionalGrants.map(grant => (
+            <label key={grant}>
+              <input name="category" type="checkbox" value={grant} defaultChecked={dashboard.grants.includes(grant)} />
+              <span><strong>{permissions[grant].name}</strong> · {permissions[grant].detail}</span>
+            </label>
+          ))}
+          <p>Only select categories enabled for this installation. Manage existing grants in your Google Account.</p>
+        </fieldset>
+      )}
       <Button type="submit" appearance="primary" size="large" icon={<ArrowRight20Regular />} iconPosition="after">
         {action}
       </Button>
@@ -38,12 +50,17 @@ const permissionIcons = {
   activity: PersonWalking24Regular,
   sleep: WeatherMoon24Regular,
   metrics: HeartPulse24Regular,
+  nutrition: Food24Regular,
+  mindfulness: LeafTwo24Regular,
+  ecg: HeartPulse24Regular,
+  rhythm: HeartPulse24Regular,
+  android: HeartPulse24Regular,
 };
 
 function Permissions({ dashboard }: { dashboard?: Dashboard }) {
   return (
     <ul className="permissions">
-      {grants.map(grant => {
+      {(dashboard ? grants.filter(g => standardGrants.includes(g) || dashboard.grants.includes(g)) : standardGrants).map(grant => {
         const Icon = permissionIcons[grant];
         return (
           <li key={grant} data-category={grant}>
@@ -74,7 +91,7 @@ export function Setup({ api, dashboard, preview, openSetup }: SetupProps) {
         <div className="hero-copy">
           <h1>Your health,<br /><span>in one view.</span></h1>
           <p className="lede">
-            Follow your activity, sleep and heart trends with 7, 30 and 90-day views of your Google Health data.
+            Explore your day, fitness, sleep and health with personal goals and 7, 30 and 90-day trends.
           </p>
           <div className="disclosure">
             <ShieldCheckmark20Regular />
@@ -138,6 +155,7 @@ function SetupGuide({ redirectUri }: { redirectUri: string }) {
           <code>GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY</code>
           Keep the same key on upgrades. Existing 32-byte Base64 keys also work.
         </li>
+        <li>For optional food and hydration, mindfulness, ECG or rhythm widgets, enable the matching read scopes in Data Access. Select them in Reconnect Google Health after sign-in.</li>
         <li>Recreate the service and open the public address.
           <code>docker compose up -d --force-recreate --wait google-health-dashboard</code>
         </li>
@@ -175,7 +193,7 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
               <SetupGuide redirectUri={dashboard.redirectUri ?? window.location.origin + api.callbackPath} />
             ) : confirmDelete ? (
               <>
-                <p>Syncing will stop and you’ll be signed out. This deletes your Google tokens, sync history and up to 90 days of encrypted chart data from this server.</p>
+                <p>Syncing will stop and you’ll be signed out. This deletes your Google tokens, sync history, dashboard layout, goals, manual Android values and synced chart data from this server.</p>
                 <p>Your original Google Health data won’t change. If you only sign out, the server keeps syncing.</p>
                 {deleteError && <p className="error-text" role="alert">{deleteError}</p>}
               </>
@@ -183,8 +201,9 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
               <>
                 <p>Google identifies your account for sign-in. This dashboard requests <strong>read-only access</strong> to show your personal trends. Choose at least one data category on Google’s consent screen.</p>
                 <Permissions dashboard={linked ? dashboard : undefined} />
-                <p>This server encrypts your Google tokens, up to 90 days of chart data and your last 20 sync attempts. Signing out leaves scheduled syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
+                <p>This server encrypts your Google tokens, personal layout and goals, up to 90 days of readings (including any Android values you enter), workout summaries and sleep stages, and the last 20 sync attempts. Signing out leaves scheduled syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
                 <p>Server logs include failed operations and safe error codes, not account names, tokens or readings. Only the appearance setting is saved in browser local storage.</p>
+                {panel === 'reconnect' && dashboard.configured && <ConnectForm api={api} dashboard={dashboard} optional />}
                 <p>This dashboard’s use of Google Health data adheres to the <Link
                   href="https://developers.google.com/health/policies/health-api-developer-user-data-policy"
                   target="_blank" rel="noopener noreferrer"
@@ -200,7 +219,6 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
                 {deleting ? 'Deleting…' : 'Disconnect and delete'}
               </Button>
             )}
-            {panel === 'reconnect' && dashboard.configured && <ConnectForm api={api} dashboard={dashboard} />}
           </DialogActions>
         </DialogBody>
       </DialogSurface>

@@ -12,9 +12,10 @@ import {
 import { consumeConnection, createApi, errorText, initialDashboard } from './api.ts';
 import { AppearanceSwitch, useAppearance } from './Appearance.tsx';
 import { ConnectionPanel, Setup, type Panel } from './Connection.tsx';
-import { connectionState, sampleData, syncLabel, type Dashboard, type HealthData } from './health.ts';
+import { connectionState, sampleData, syncLabel, type AndroidReadings, type Dashboard, type HealthData, type Layout } from './health.ts';
 import { Overview } from './Overview.tsx';
 import './app.css';
+import './dashboard.css';
 
 const root = document.getElementById('root')!;
 const api = createApi(root.dataset.basePath ?? '');
@@ -79,6 +80,28 @@ function App() {
   function closePanel() {
     setDialog(current => ({ ...current, open: false }));
     setDeleteError(null);
+  }
+
+  async function saveLayout(layout: Layout) {
+    if (sample) {
+      setSample({ ...sample, layout });
+    } else {
+      await api.saveLayout(layout);
+      setDashboard(current => current && { ...current, layout });
+    }
+  }
+
+  async function saveAndroid(entry: AndroidReadings) {
+    function update<T extends HealthData>(data: T): T {
+      const androidDays = (data.androidDays ?? []).filter(row => row.date !== entry.date);
+      if (Object.keys(entry.values).length) androidDays.push(entry);
+      return { ...data, androidDays };
+    }
+    if (sample) setSample(update(sample));
+    else {
+      await api.saveAndroid(entry);
+      setDashboard(current => current && update(current));
+    }
   }
 
   async function run(action: Action) {
@@ -197,7 +220,7 @@ function App() {
             <Notice tone="sample" action={<Button onClick={() => setSample(null)}>Exit preview</Button>}>
               <strong>Sample preview</strong> Fictional readings only. Nothing is synced or saved.
             </Notice>
-            <Overview data={sample} />
+            <Overview key="preview" data={sample} saveLayout={saveLayout} saveAndroid={saveAndroid} />
           </>
         ) : (
           <>
@@ -219,7 +242,8 @@ function App() {
                 ) : access.reconnectHint && (
                   <Notice tone="info" action={reconnect}>{access.reconnectHint}</Notice>
                 )}
-                <Overview data={dashboard} controls={status} />
+                <Overview key={dashboard.userName} data={dashboard} controls={status} saveLayout={saveLayout} saveAndroid={saveAndroid}
+                  connect={() => openPanel('reconnect')} />
               </>
             ) : (
               <Setup api={api} dashboard={dashboard} openSetup={() => openPanel('setup')}

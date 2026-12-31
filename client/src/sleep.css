@@ -1,0 +1,105 @@
+.sleep-panel {
+  container-type: inline-size;
+  min-width: 0;
+  padding: clamp(16px, 2.5vw, 32px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  box-shadow: var(--shadow);
+  font-variant-numeric: tabular-nums;
+}
+
+.sleep-panel [data-sleep-stage='AWAKE'] { --stage-color: var(--zone); }
+.sleep-panel [data-sleep-stage='REM'],
+.sleep-panel [data-sleep-stage='RESTLESS'] { --stage-color: var(--hrv); }
+.sleep-panel [data-sleep-stage='LIGHT'] { --stage-color: var(--distance); }
+.sleep-panel [data-sleep-stage='DEEP'],
+.sleep-panel [data-sleep-stage='ASLEEP'] { --stage-color: var(--sleep); }
+
+.sleep-panel h3 { margin: 0; font-size: 17px; letter-spacing: -.025em; }
+.sleep-panel p { font-size: 13px; margin-top: 5px; }
+.sleep-panel dt { color: var(--muted); font-size: 13px; }
+.sleep-panel dd { margin: 3px 0 0; font-weight: 700; letter-spacing: -.02em; }
+.sleep-heading, .sleep-others li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 18px; }
+.sleep-duration { font-size: 14px; color: var(--muted); }
+.sleep-duration strong { font-size: clamp(25px, 4cqi, 34px); letter-spacing: -.045em; color: var(--ink); }
+.sleep-facts {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 14px;
+  padding: 16px clamp(12px, 2cqi, 24px);
+  margin: 22px 0 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--sleep) 8%, var(--surface));
+  font-size: 18px;
+}
+
+.sleep-layout { display: grid; gap: clamp(20px, 3cqi, 40px); margin-top: 22px; }
+.sleep-layout:has(.sleep-schedule) { grid-template-columns: minmax(0, 1.8fr) minmax(285px, 1fr); }
+.sleep-graph {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sleep-labels { display: grid; align-items: center; }
+.sleep-axis { grid-column: 2; display: flex; justify-content: space-between; }
+.sleep-plot { position: relative; }
+.sleep-plot svg { display: block; }
+.sleep-plot input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: crosshair; }
+.sleep-plot:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
+.sleep-tooltip {
+  position: absolute;
+  pointer-events: none;
+  top: 0;
+  width: 136px;
+  transform: translateX(-50%);
+  padding: 8px 4px;
+  border-radius: 12px;
+  text-align: center;
+  color: var(--tooltip-ink);
+  background: var(--tooltip);
+}
+.sleep-tooltip strong { display: block; font-size: 13px; }
+.sleep-breakdown { margin: 18px 0 8px; display: flex; flex-wrap: wrap; gap: 12px; }
+.sleep-breakdown > div { flex: 1 1 90px; }
+.sleep-breakdown dt { display: flex; align-items: center; gap: 6px; }
+.sleep-breakdown dt::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--stage-color); }
+.sleep-breakdown dd span { font-size: 12px; font-weight: 500; margin-left: 6px; color: var(--muted); }
+.sleep-breakdown .stage-baseline { font-size: 12px; font-weight: 500; color: var(--muted); }
+
+.sleep-schedule ol, .sleep-others ul { list-style: none; padding: 0; margin-top: 12px; }
+.sleep-schedule li {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 3.5ch 8ch minmax(0, 1fr) 8ch;
+  gap: 7px;
+  min-height: 31px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sleep-schedule li[aria-current] { color: var(--ink); font-weight: 800; }
+.sleep-schedule li > span:first-of-type { text-align: right; }
+.sleep-track { position: relative; background: var(--control); }
+.sleep-track, .sleep-track i { height: 8px; border-radius: 8px; }
+.sleep-track i { position: absolute; background: var(--sleep); opacity: .6; }
+.sleep-schedule li[aria-current] i { opacity: 1; }
+.sleep-others { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 18px; }
+.sleep-others li { padding-block: 6px; font-size: 14px; }
+.sleep-others li span { margin-right: auto; color: var(--muted); }
+.sleep-others p strong { color: var(--ink); }
+
+@container (max-width: 765px) {
+  .sleep-layout:has(.sleep-schedule) { grid-template-columns: minmax(0, 1fr); }
+  .sleep-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); font-size: 16px; }
+}
+
+@container (max-width: 440px) {
+  .sleep-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sleep-breakdown > div { flex-basis: calc(50% - 6px); }
+  .sleep-graph { column-gap: 8px; }
+  .sleep-schedule li { gap: 4px; }
+}

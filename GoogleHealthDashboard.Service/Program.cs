@@ -114,6 +114,23 @@ internal static class Program
         app.MapGet("/api/dashboard", (HttpContext context, HealthAccounts accounts) =>
             accounts.View(DashboardUser.From(context.User, settings)));
         app.MapPost("/api/google/connect", GoogleSignIn.Start);
+        app.MapPost("/api/layout", async Task<IResult> (HttpContext context, HealthAccounts accounts, DashboardLayout layout) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            if (user == null) return SignInRequired();
+            if (!layout.IsValid()) return Results.BadRequest(new { error = "Check the selected metrics and goals." });
+            if (!await accounts.UpdateDashboardAsync(user.Owner, layout, null, context.RequestAborted))
+                return Results.Conflict(new { error = "Connect Google Health before saving a dashboard." });
+            return Results.NoContent();
+        });
+        app.MapPost("/api/android-readings", async Task<IResult> (HttpContext context, HealthAccounts accounts, AndroidReadings readings) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            if (user == null) return SignInRequired();
+            if (!readings.IsValid() || !await accounts.UpdateDashboardAsync(user.Owner, null, readings, context.RequestAborted))
+                return Results.BadRequest(new { error = "Check the date, values, and your Google Health connection." });
+            return Results.NoContent();
+        });
         app.MapPost("/api/logout", async (HttpContext context) =>
         {
             await context.SignOutAsync();
