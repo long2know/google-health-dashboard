@@ -9,9 +9,14 @@ internal sealed class GoogleTokens(IHttpClientFactory http, DashboardSettings se
     internal sealed class ReconnectException(HttpStatusCode? status = null)
         : HttpRequestException("Google authorization needs to be renewed.", null, status);
 
-    internal static string[] ReadScopes(string? granted) => (granted ?? "")
-        .Split(' ', StringSplitOptions.RemoveEmptyEntries)
-        .Where(GoogleScopes.Names.ContainsKey).Distinct(StringComparer.Ordinal).Order().ToArray();
+    internal static string[] ReadScopes(string? granted)
+    {
+        var scopes = (granted ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(GoogleScopes.Names.ContainsKey).ToHashSet(StringComparer.Ordinal);
+        if (!scopes.Contains(GoogleScopes.Activity))
+            scopes.Remove(GoogleScopes.Location);
+        return scopes.Order().ToArray();
+    }
 
     internal GoogleGrant? FromSignIn(OpenIdConnectMessage tokens, GoogleGrant? previous)
     {

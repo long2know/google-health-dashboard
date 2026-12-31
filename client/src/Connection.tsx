@@ -4,7 +4,7 @@ import {
 } from '@fluentui/react-components';
 import {
   ArrowRight20Regular, Dismiss20Regular, Eye20Regular, Food24Regular, HeartPulse24Regular,
-  LeafTwo24Regular, PersonWalking24Regular, Settings20Regular, ShieldCheckmark20Regular, WeatherMoon24Regular,
+  LeafTwo24Regular, Map24Regular, PersonWalking24Regular, Settings20Regular, ShieldCheckmark20Regular, WeatherMoon24Regular,
 } from '@fluentui/react-icons';
 import type { Api } from './api.ts';
 import { connectionState, grants, permissions, optionalGrants, standardGrants, type Dashboard } from './health.ts';
@@ -36,7 +36,11 @@ function ConnectForm({ api, dashboard, optional = false }: { api: Api; dashboard
               <span><strong>{permissions[grant].name}</strong> · {permissions[grant].detail}</span>
             </label>
           ))}
-          <p>Only select categories enabled for this installation. Manage existing grants in your Google Account.</p>
+          <p>Only select categories enabled for this installation. Manage existing grants in your Google Account.{' '}
+            <Link href="https://github.com/long2know/google-health-dashboard#enable-gps-tracks" target="_blank" rel="noopener noreferrer">
+              GPS setup guide
+            </Link>
+          </p>
         </fieldset>
       )}
       <Button type="submit" appearance="primary" size="large" icon={<ArrowRight20Regular />} iconPosition="after">
@@ -48,6 +52,7 @@ function ConnectForm({ api, dashboard, optional = false }: { api: Api; dashboard
 
 const permissionIcons = {
   activity: PersonWalking24Regular,
+  location: Map24Regular,
   sleep: WeatherMoon24Regular,
   metrics: HeartPulse24Regular,
   nutrition: Food24Regular,
@@ -155,7 +160,7 @@ function SetupGuide({ redirectUri }: { redirectUri: string }) {
           <code>GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY</code>
           Keep the same key on upgrades. Existing 32-byte Base64 keys also work.
         </li>
-        <li>For optional food and hydration, mindfulness, ECG or rhythm widgets, enable the matching read scopes in Data Access. Select them in Reconnect Google Health after sign-in.</li>
+        <li>For optional workout routes, food and hydration, mindfulness, ECG or rhythm widgets, enable the matching read scopes in Data Access. Select them in Reconnect Google Health after sign-in. GPS routes require Activity and <code>https://www.googleapis.com/auth/googlehealth.location.readonly</code></li>
         <li>Recreate the service and open the public address.
           <code>docker compose up -d --force-recreate --wait google-health-dashboard</code>
         </li>
@@ -193,7 +198,7 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
               <SetupGuide redirectUri={dashboard.redirectUri ?? window.location.origin + api.callbackPath} />
             ) : confirmDelete ? (
               <>
-                <p>Syncing will stop and you’ll be signed out. This deletes your Google tokens, sync history, dashboard layout, goals, manual Android values and synced chart data from this server.</p>
+                <p>Syncing will stop and you’ll be signed out. This deletes your Google tokens, sync history, dashboard layout, goals, workout links, manual Android values and synced chart data from this server.</p>
                 <p>Your original Google Health data won’t change. If you only sign out, the server keeps syncing.</p>
                 {deleteError && <p className="error-text" role="alert">{deleteError}</p>}
               </>
@@ -202,6 +207,8 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
                 <p>Google identifies your account for sign-in. This dashboard requests <strong>read-only access</strong> to show your personal trends. Choose at least one data category on Google’s consent screen.</p>
                 <Permissions dashboard={linked ? dashboard : undefined} />
                 <p>This server encrypts your Google tokens, personal layout and goals, up to 90 days of readings (including any Android values you enter), workout summaries and sleep stages, and the last 20 sync attempts. Signing out leaves scheduled syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
+                <p>Enabling Workout routes lets this server read a GPS track from Google when you open its map. Coordinates aren’t saved. Only Show streets requests map tiles from OpenStreetMap, revealing the displayed area, your IP address and this site’s origin. Your browser may cache tiles.</p>
+                <p>Strava and Endurain links you add are encrypted on this server. They open in a new tab without uploading a workout. Choosing Find on Endurain sends the selected workout date to your configured Endurain server.</p>
                 <p>Server logs include failed operations and safe error codes, not account names, tokens or readings. Only the appearance setting is saved in browser local storage.</p>
                 {panel === 'reconnect' && dashboard.configured && <ConnectForm api={api} dashboard={dashboard} optional />}
                 <p>This dashboard’s use of Google Health data adheres to the <Link

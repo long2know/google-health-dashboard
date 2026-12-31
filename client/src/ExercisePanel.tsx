@@ -1,9 +1,10 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  ChevronDown20Regular, ChevronLeft20Regular, ChevronRight20Regular, Dumbbell24Regular,
+  ChevronDown20Regular, ChevronLeft20Regular, ChevronRight20Regular, Dumbbell24Regular, Map16Regular,
   Run24Regular, Sport24Regular, Steps24Regular, SwimmingPool24Regular, VehicleBicycle24Regular,
 } from '@fluentui/react-icons';
 import { dateLabel, datesEndingOn, reading, type Day } from './health.ts';
+import { recentWorkouts } from './dashboard.ts';
 import {
   calendarMonth, clockLabel, exerciseWeek, workoutPace, workoutsThrough,
   type Workout, type WorkoutEntry, type WorkoutSplit,
@@ -191,7 +192,10 @@ function Measurements({ workout: w }: { workout: Workout }) {
   );
 }
 
-function WorkoutRow({ workout: w }: { workout: WorkoutEntry }) {
+type WorkoutExtras = { workoutExtras?: (w: WorkoutEntry) => ReactNode };
+type ExerciseProps = WorkoutExtras & { days: Day[]; date: string };
+
+function WorkoutRow({ workout: w, workoutExtras }: WorkoutExtras & { workout: WorkoutEntry }) {
   const [open, setOpen] = useState(false);
   const Icon = w.isRun ? Run24Regular : w.type.includes('WALK') ? Steps24Regular
     : /BIK|CYCL/.test(w.type) ? VehicleBicycle24Regular : w.type.includes('SWIM') ? SwimmingPool24Regular
@@ -202,7 +206,7 @@ function WorkoutRow({ workout: w }: { workout: WorkoutEntry }) {
       <summary>
         <span className="exercise-icon" data-run={w.isRun}><Icon /></span>
         <span className="exercise-activity">
-          <strong>{activityName(w.type)}</strong>
+          <strong>{activityName(w.type)}{w.hasGps && <span className="exercise-gps"><Map16Regular /> GPS</span>}</strong>
           <time dateTime={`${w.date}T${time}`}>{dateLabel(w.date)} · {time}</time>
         </span>
         <span className="exercise-brief">
@@ -211,21 +215,65 @@ function WorkoutRow({ workout: w }: { workout: WorkoutEntry }) {
         </span>
         <ChevronDown20Regular className="exercise-chevron" />
       </summary>
-      {open && <Measurements workout={w} />}
+      {open && (
+        <>
+          {workoutExtras?.(w)}
+          <Measurements workout={w} />
+        </>
+      )}
     </details>
+  );
+}
+
+function WorkoutRows({ workouts, date, workoutExtras }: WorkoutExtras & { workouts: WorkoutEntry[]; date: string }) {
+  if (!workouts.length) return <p>No workouts recorded through {dateLabel(date)}.</p>;
+  return workouts.map((w, i) => (
+    <WorkoutRow key={w.id ?? `${w.date}-${w.startMinute}-${w.type}-${i}`} workout={w} workoutExtras={workoutExtras} />
+  ));
+}
+
+export function RecentWorkouts({ days, date, workoutExtras, openLog }: ExerciseProps & { openLog: () => void }) {
+  const { latest, week } = recentWorkouts(days, date);
+  const summary = week.workoutCount
+    ? [`7 days through ${dateLabel(date)}`, countLabel(week.workoutCount), weekTime(week.workoutMinutes),
+      distance(week.workoutDistanceMeters)].filter(Boolean).join(' · ')
+    : `Latest sessions through ${dateLabel(date)}`;
+  return (
+    <div className="exercise-panel">
+      <section className="exercise-card exercise-log exercise-widget" aria-label="Recent workouts">
+        <div className="exercise-heading">
+          <div>
+            <h2>Recent workouts</h2>
+            {latest.length > 0 && <p>{summary}</p>}
+          </div>
+          <div className="exercise-controls">
+            <button type="button" onClick={openLog}>View all in Fitness <ChevronRight20Regular /></button>
+          </div>
+        </div>
+        <WorkoutRows workouts={latest} date={date} workoutExtras={workoutExtras} />
+      </section>
+    </div>
   );
 }
 
 const group = (workout: Workout) => workout.isRun ? 'RUNNING' : workout.type;
 
-export function ExercisePanel({ days, date }: { days: Day[]; date: string }) {
+function focusLog(heading: HTMLHeadingElement | null) {
+  heading?.focus({ preventScroll: true });
+  heading?.scrollIntoView({ block: 'start' });
+}
+
+export function ExercisePanel({ days, date, workoutExtras, jumpToLog = false }: ExerciseProps & { jumpToLog?: boolean }) {
   const history = workoutsThrough(days, date);
   const months = [...new Set([date.slice(0, 7), ...days.filter(d => d.date <= date).map(d => d.date.slice(0, 7))])].sort();
   const [month, setMonth] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useState(jumpToLog);
   const [activity, setActivity] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (jumpToLog) focusLog(heading.current);
+  }, [jumpToLog]);
   const types = [...new Set(history.map(group))].sort();
   const active = selected && history.some(w => w.date === selected) ? selected : null;
   const filter = types.includes(activity) ? activity : '';
@@ -235,8 +283,7 @@ export function ExercisePanel({ days, date }: { days: Day[]; date: string }) {
     setMonth(day.slice(0, 7));
     setSelected(active === day ? null : day);
     if (heading.current && heading.current.getBoundingClientRect().top > window.innerHeight - 150) {
-      heading.current.focus({ preventScroll: true });
-      heading.current.scrollIntoView({ block: 'start' });
+      focusLog(heading.current);
     }
   }
   return (
@@ -265,8 +312,7 @@ export function ExercisePanel({ days, date }: { days: Day[]; date: string }) {
             </div>
           )}
         </div>
-        {visible.map((w, i) => <WorkoutRow key={`${w.date}-${w.startMinute}-${w.type}-${i}`} workout={w} />)}
-        {!visible.length && <p>No workouts recorded through {dateLabel(date)}.</p>}
+        <WorkoutRows workouts={visible} date={date} workoutExtras={workoutExtras} />
       </section>
     </section>
   );

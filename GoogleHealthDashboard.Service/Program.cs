@@ -63,7 +63,7 @@ internal static class Program
             headers.CacheControl = "private, no-store";
             headers.XContentTypeOptions = "nosniff";
             headers["Referrer-Policy"] = "same-origin";
-            headers.ContentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; " +
+            headers.ContentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; font-src 'self' data:; " +
                 "base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://accounts.google.com; object-src 'none'";
             var request = context.Request;
             if (HttpMethods.IsPost(request.Method) && (request.Headers.Origin.ToString() != settings.Origin ||
@@ -114,6 +114,17 @@ internal static class Program
         app.MapGet("/api/dashboard", (HttpContext context, HealthAccounts accounts) =>
             accounts.View(DashboardUser.From(context.User, settings)));
         app.MapPost("/api/google/connect", GoogleSignIn.Start);
+        app.MapPost("/api/workouts/route", WorkoutRouteAsync);
+        app.MapPost("/api/workouts/links", async Task<IResult> (HttpContext context, HealthAccounts accounts, LinkRequest request) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            if (user == null) return SignInRequired();
+            if (request.Links == null || !request.Links.IsValid())
+                return Results.BadRequest(new { error = "Use the full Strava or Endurain activity URL." });
+            if (!await accounts.SaveWorkoutLinksAsync(user.Owner, request.Id, request.Links, context.RequestAborted))
+                return Results.NotFound(new { error = "Workout not found. Sync now to refresh your workouts." });
+            return Results.NoContent();
+        });
         app.MapPost("/api/layout", async Task<IResult> (HttpContext context, HealthAccounts accounts, DashboardLayout layout) =>
         {
             var user = DashboardUser.From(context.User, settings);
@@ -159,6 +170,38 @@ internal static class Program
 
     private static IResult SignInRequired() =>
         Results.Json(new { error = "Please sign in again." }, statusCode: 401);
+
+    private sealed record WorkoutRequest(string Id);
+    private sealed record LinkRequest(string Id, WorkoutLinks Links);
+
+    private static async Task<IResult> WorkoutRouteAsync(HttpContext context, HealthAccounts accounts,
+        DashboardSettings settings, WorkoutRequest request)
+    {
+        var user = DashboardUser.From(context.User, settings);
+        if (user == null) return SignInRequired();
+        try
+        {
+            var route = await accounts.ReadRouteAsync(user.Owner, request.Id, context.RequestAborted);
+            return route == null
+                ? Results.NotFound(new { error = "Workout not found. Sync now to refresh your workouts." })
+                : Results.Json(route);
+        }
+        catch (HttpRequestException e) when (e is GoogleTokens.ReconnectException ||
+            e.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
+        {
+            return Results.Json(new { error = "Reconnect Google Health and allow Activity and Workout routes." }, statusCode: 403);
+        }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            return Results.Json(new { error = "Google’s request limit was reached. Try again later." }, statusCode: 429);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException or System.Xml.XmlException
+            or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            context.RequestAborted.ThrowIfCancellationRequested();
+            return Results.Json(new { error = "Could not load this route from Google Health. Try again later." }, statusCode: 502);
+        }
+    }
 
     private static void RegisterClient(IServiceCollection services, string name, string address) =>
         services.AddHttpClient(name, client =>

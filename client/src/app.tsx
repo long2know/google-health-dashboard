@@ -14,6 +14,9 @@ import { AppearanceSwitch, useAppearance } from './Appearance.tsx';
 import { ConnectionPanel, Setup, type Panel } from './Connection.tsx';
 import { connectionState, sampleData, syncLabel, type AndroidReadings, type Dashboard, type HealthData, type Layout } from './health.ts';
 import { Overview } from './Overview.tsx';
+import { RoutePanel } from './WorkoutRoute.tsx';
+import { ActivityLinks } from './ActivityLinks.tsx';
+import type { WorkoutEntry, WorkoutLinks } from './exercise.ts';
 import './app.css';
 import './dashboard.css';
 
@@ -102,6 +105,32 @@ function App() {
       await api.saveAndroid(entry);
       setDashboard(current => current && update(current));
     }
+  }
+
+  async function saveLinks(id: string, links: WorkoutLinks) {
+    function update<T extends HealthData>(data: T): T {
+      const workoutLinks = { ...data.workoutLinks };
+      if (links.strava || links.endurain) workoutLinks[id] = links;
+      else delete workoutLinks[id];
+      return { ...data, workoutLinks };
+    }
+    if (sample) setSample(current => current && update(current));
+    else {
+      await api.saveWorkoutLinks(id, links);
+      setDashboard(current => current && current.userName === dashboard?.userName ? update(current) : current);
+    }
+  }
+
+  function workoutExtras(workout: WorkoutEntry) {
+    const data = sample ?? dashboard!;
+    return (
+      <div className="workout-tools">
+        <RoutePanel workout={workout} shared={data.grants.includes('location')} api={sample ? undefined : api}
+          reconnect={() => openPanel('reconnect')} />
+        <ActivityLinks workout={workout} links={workout.id ? data.workoutLinks?.[workout.id] : undefined}
+          endurainBase={data.layout?.endurainBaseUrl} preview={!!sample} save={saveLinks} />
+      </div>
+    );
   }
 
   async function run(action: Action) {
@@ -220,7 +249,7 @@ function App() {
             <Notice tone="sample" action={<Button onClick={() => setSample(null)}>Exit preview</Button>}>
               <strong>Sample preview</strong> Fictional readings only. Nothing is synced or saved.
             </Notice>
-            <Overview key="preview" data={sample} saveLayout={saveLayout} saveAndroid={saveAndroid} />
+            <Overview key="preview" data={sample} saveLayout={saveLayout} saveAndroid={saveAndroid} workoutExtras={workoutExtras} />
           </>
         ) : (
           <>
@@ -243,6 +272,7 @@ function App() {
                   <Notice tone="info" action={reconnect}>{access.reconnectHint}</Notice>
                 )}
                 <Overview key={dashboard.userName} data={dashboard} controls={status} saveLayout={saveLayout} saveAndroid={saveAndroid}
+                  workoutExtras={workoutExtras}
                   connect={() => openPanel('reconnect')} />
               </>
             ) : (

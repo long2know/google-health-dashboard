@@ -53,6 +53,7 @@ internal static class GoogleScopes
 {
     private const string Prefix = "https://www.googleapis.com/auth/googlehealth.";
     internal const string Activity = Prefix + "activity_and_fitness.readonly";
+    internal const string Location = Prefix + "location.readonly";
     internal const string Sleep = Prefix + "sleep.readonly";
     internal const string Metrics = Prefix + "health_metrics_and_measurements.readonly";
     internal const string Nutrition = Prefix + "nutrition.readonly";
@@ -64,6 +65,7 @@ internal static class GoogleScopes
     internal static readonly Dictionary<string, string> Names = new(StringComparer.Ordinal)
     {
         [Activity] = "activity",
+        [Location] = "location",
         [Sleep] = "sleep",
         [Metrics] = "metrics",
         [Nutrition] = "nutrition",

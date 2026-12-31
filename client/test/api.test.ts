@@ -54,6 +54,21 @@ test('a failed first sync keeps the server’s error and loads cached data', asy
   assert.equal(result.dashboard.reconnectRequired, true);
 });
 
+test('a selected route uses a cancellable no-store POST without putting workout IDs in URLs', async () => {
+  const id = '2026443605080188808';
+  const controller = new AbortController();
+  const api = createApi('/health/', async (url, request) => {
+    assert.equal(url, '/health/api/workouts/route');
+    assert.equal(request?.method, 'POST');
+    assert.equal(request.cache, 'no-store');
+    assert.equal(request.signal, controller.signal);
+    assert.equal(new Headers(request.headers).get('X-Dashboard-Request'), '1');
+    assert.equal(request.body, JSON.stringify({ id }));
+    return Response.json({ segments: [[[1, 2], [3, 4]]] });
+  });
+  assert.deepEqual((await api.workoutRoute(id, controller.signal)).segments, [[[1, 2], [3, 4]]]);
+});
+
 test('OAuth failures display a reason without starting a sync', async () => {
   const api = createApi('', async url => {
     assert.equal(url, '/api/dashboard');

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chartDays, goalProgress, initialLayout, matchingMetrics, offsetDate, panelKeys, scoreBand } from '../src/dashboard.ts';
+import {
+  chartDays, goalProgress, hasWorkoutWidget, initialLayout, matchingMetrics, offsetDate, panelKeys, recentWorkouts,
+  scoreBand, setWorkoutWidget,
+} from '../src/dashboard.ts';
 import { sleepInterruptions } from '../src/sleep.ts';
 import type { HealthData } from '../src/health.ts';
 
@@ -36,6 +39,43 @@ test('custom cards keep their order and search recognizes Android metric vocabul
   assert.ok(matchingMetrics('SpO2').includes('oxygenPercent'));
   assert.ok(matchingMetrics('Vo2 max').includes('vo2Max'));
   assert.ok(matchingMetrics('calories burned').includes('totalCalories'));
+  assert.ok(matchingMetrics('workouts').includes('workoutCount'));
+});
+
+test('recent workouts default to Today on old layouts and pin independently of Workout count', () => {
+  const layout = initialLayout(data.grants);
+  layout.panels.today = ['workoutCount'];
+  assert.ok(hasWorkoutWidget('today', layout));
+  delete layout.workoutViews;
+  assert.ok(hasWorkoutWidget('today', { ...layout, workoutViews: null }));
+  const sleep = setWorkoutWidget(layout, 'sleep', true);
+  assert.deepEqual(sleep.workoutViews, ['today', 'sleep']);
+  const health = setWorkoutWidget(setWorkoutWidget(sleep, 'health', true), 'today', false);
+  assert.deepEqual(health.workoutViews, ['sleep', 'health']);
+  assert.equal(hasWorkoutWidget('fitness', health), false);
+  assert.deepEqual(panelKeys('today', { ...data, layout: health }), ['workoutCount']);
+  const hidden = setWorkoutWidget(layout, 'today', false);
+  assert.deepEqual(hidden.workoutViews, []);
+  assert.equal(hasWorkoutWidget('today', hidden), false);
+});
+
+test('recent workouts list the latest three through the anchor, but summarize the whole trailing week', () => {
+  const run = { type: 'RUNNING', isRun: true, startMinute: 400, activeSeconds: 300 };
+  const days = [
+    { date: '2026-02-28', workouts: [run, { ...run, startMinute: 900 }] },
+    { date: '2026-03-02', workouts: [run] },
+    { date: '2026-02-22', workouts: [run] },
+    { date: '2026-02-23', workouts: [run] },
+    { date: '2026-03-01', workouts: [run] },
+  ];
+  const { latest, week } = recentWorkouts(days, '2026-03-01');
+  assert.deepEqual(latest.map(w => [w.date, w.startMinute]), [
+    ['2026-03-01', 400], ['2026-02-28', 900], ['2026-02-28', 400],
+  ]);
+  assert.equal(week.workoutCount, 4);
+  assert.equal(week.workoutMinutes, 20);
+  assert.equal(recentWorkouts(days, '2026-03-15').latest[0]?.date, '2026-03-02');
+  assert.deepEqual(recentWorkouts(days, '2026-02-21').latest, []);
 });
 
 test('a goal can be exceeded, missed, or unknown, and date paging crosses year boundaries', () => {

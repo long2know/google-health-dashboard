@@ -1,10 +1,33 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  calendarMonth, clockLabel, exerciseWeek, sampleExercise, workoutPace, workoutsThrough, type Workout,
+  activityLinks, calendarMonth, clockLabel, endurainBaseUrl, exerciseWeek, sampleExercise, workoutPace, workoutsThrough, type Workout,
 } from '../src/exercise.ts';
 
 const run: Workout = { type: 'RUNNING', isRun: true, startMinute: 400 };
+
+test('activity shortcuts preserve long IDs and self-hosted paths but drop sharing parameters', () => {
+  const strava = 'https://www.strava.com/activities/2026443605080188808';
+  const endurain = 'https://apps.example.org/endurain/activity/e2b8Db71-4e76-44d5-8a42-030169b4e519';
+  assert.deepEqual(activityLinks(`${strava}?share=secret`, `${endurain}/#map`), { strava, endurain });
+  assert.equal(activityLinks('', 'https://fitness.example.org/activity/25/').endurain, 'https://fitness.example.org/activity/25');
+  assert.deepEqual(activityLinks(' 2026443605080188808 ', ' '), { strava, endurain: null });
+  assert.deepEqual(activityLinks('', ''), { strava: null, endurain: null });
+  assert.throws(() => activityLinks('https://www.strava.com.example.org/activities/1', ''));
+  for (const bad of ['javascript:alert(1)', 'https://user:pass@example.org/activity/1', 'https://example.org/settings', endurain.slice(0, -1)]) {
+    assert.throws(() => activityLinks('', bad));
+  }
+});
+
+test('Endurain day lookup keeps the installation prefix, but not credentials, query state or activity paths', () => {
+  assert.equal(endurainBaseUrl(' https://apps.example.org/endurain/ '), 'https://apps.example.org/endurain');
+  assert.equal(endurainBaseUrl('https://fitness.example.org/'), 'https://fitness.example.org');
+  assert.equal(endurainBaseUrl(' '), null);
+  for (const bad of ['https://user:pass@example.org', 'http://example.org', 'https://example.org?key=1',
+    'https://example.org/activities', 'https://example.org/activity/1', 'javascript:alert(1)']) {
+    assert.throws(() => endurainBaseUrl(bad));
+  }
+});
 
 test('the calendar includes leap days and history stops at the selected civil date, newest first', () => {
   const february = calendarMonth('2024-02');

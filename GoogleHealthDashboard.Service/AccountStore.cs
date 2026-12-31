@@ -21,7 +21,8 @@ internal sealed record HealthAccount(
     string? SyncAction = null,
     IReadOnlyList<SyncAttempt>? SyncHistory = null,
     DashboardLayout? Layout = null,
-    IReadOnlyList<AndroidReadings>? AndroidDays = null);
+    IReadOnlyList<AndroidReadings>? AndroidDays = null,
+    IReadOnlyDictionary<string, WorkoutLinks>? WorkoutLinks = null);
 
 internal sealed class AccountStore
 {

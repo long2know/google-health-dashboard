@@ -225,13 +225,15 @@ public sealed class SignInTests : IAsyncLifetime
     public async Task OptionalPermissionsAreExplicitAndCannotRequestArbitraryGoogleScopes()
     {
         using var form = new FormUrlEncodedContent([
-            new("timeZone", "UTC"), new("category", "nutrition"), new("category", "ecg"),
+            new("timeZone", "UTC"), new("category", "nutrition"), new("category", "ecg"), new("category", "location"),
             new("category", "nutrition"), new("category", "https://www.googleapis.com/auth/cloud-platform")
         ]);
         using var challenge = await Send("api/google/connect", HttpMethod.Post, content: form);
         var scopes = QueryHelpers.ParseQuery(challenge.Headers.Location!.Query)["scope"].ToString().Split(' ');
-        Assert.Equal(7, scopes.Length);
+        Assert.Equal(8, scopes.Length);
         Assert.All(GoogleScopes.Standard, scope => Assert.Contains(scope, scopes));
+        Assert.Contains(GoogleScopes.Location, scopes);
+        Assert.Empty(GoogleTokens.ReadScopes(GoogleScopes.Location));
         Assert.Contains(GoogleScopes.Nutrition, scopes);
         Assert.Contains(GoogleScopes.Ecg, scopes);
         Assert.DoesNotContain(GoogleScopes.Mindfulness, scopes);
@@ -240,18 +242,138 @@ public sealed class SignInTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task GpsRequiresBothGrantsAndAnOwnedWorkoutAndIsNeverSyncedOrStored()
+    {
+        Task<HttpResponseMessage> Route(string id = FakeGoogle.RunId, string origin = Origin) =>
+            Send("api/workouts/route", HttpMethod.Post, origin, JsonContent.Create(new { id }));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Route()).StatusCode);
+        google.IncludeActivity = true;
+        await SignIn("alice");
+        await Dashboard(sync: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Route()).StatusCode);
+        google.IncludeLocation = true;
+        await SignIn("alice");
+        var view = await Dashboard(sync: true);
+        Assert.Contains(FakeGoogle.RunId, view.GetRawText());
+        Assert.Equal(HttpStatusCode.NotFound, (await Route("../42")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Route("123456789")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Route(origin: "https://other.example")).StatusCode);
+        var indoor = await (await Route("378")).Content.ReadFromJsonAsync<WorkoutRoute>();
+        Assert.Empty(indoor!.Segments);
+        Assert.Equal(0, google.RouteCount);
+
+        google.RejectFirstExport = true;
+        var response = await Route();
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl!.NoStore);
+        var result = await response.Content.ReadFromJsonAsync<WorkoutRoute>();
+        var segment = Assert.Single(result!.Segments);
+        Assert.Equal([47.12345, -122.98765], segment[0]);
+        Assert.Equal(1, google.RefreshCount);
+        Assert.Equal(2, google.RouteCount);
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var account = store.Read(Assert.Single(store.Owners()))!;
+        Assert.Equal("rotated", account.Grant.RefreshToken);
+        Assert.DoesNotContain("47.12345", JsonSerializer.Serialize(account));
+        Assert.DoesNotContain("47.12345", (await Dashboard()).GetRawText());
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("bob");
+        Assert.Equal(HttpStatusCode.NotFound, (await Route()).StatusCode);
+        Assert.Equal(2, google.RouteCount);
+    }
+
+    [Fact]
+    public async Task InvalidOrUnavailableGpsDoesNotAffectTheWorkoutOrExposeTheExport()
+    {
+        google.IncludeActivity = google.IncludeLocation = true;
+        await SignIn("alice");
+        var before = await Dashboard(sync: true);
+        google.Tcx = "<TrainingCenterDatabase>private, incomplete TCX";
+        var response = await Send("api/workouts/route", HttpMethod.Post, content: JsonContent.Create(new { id = FakeGoogle.RunId }));
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.DoesNotContain("private", await response.Content.ReadAsStringAsync());
+        Assert.Equal(before.GetProperty("days").ToString(), (await Dashboard()).GetProperty("days").ToString());
+    }
+
+    [Fact]
+    public async Task ExpiringGrantThatLosesLocationStopsBeforeExportAndKeepsWorkoutSummaries()
+    {
+        google.IncludeActivity = google.IncludeLocation = true;
+        await SignIn("alice");
+        var before = await Dashboard(sync: true);
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var account = store.Read(owner)!;
+        store.Save(owner, account with { Grant = account.Grant with { ExpiresAt = DateTimeOffset.UnixEpoch } });
+        google.DropLocationOnRefresh = true;
+        var response = await Send("api/workouts/route", HttpMethod.Post, content: JsonContent.Create(new { id = FakeGoogle.RunId }));
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(0, google.RouteCount);
+        var after = await Dashboard();
+        Assert.DoesNotContain("location", after.GetProperty("grants").ToString());
+        Assert.Equal(before.GetProperty("days").ToString(), after.GetProperty("days").ToString());
+    }
+
+    [Fact]
+    public async Task LinksFollowTheSelectedWorkoutThroughSyncAndAreEncryptedAndPrivate()
+    {
+        const string strava = "https://www.strava.com/activities/976543210987";
+        const string endurain = "https://apps.example.org/endurain/activity/e2b8Db71-4e76-44d5-8a42-030169b4e519";
+        Task<HttpResponseMessage> Save(string? strava, string? endurain, string id = FakeGoogle.RunId) =>
+            Send("api/workouts/links", HttpMethod.Post, content: JsonContent.Create(new { id, links = new { strava, endurain } }));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Save(strava, endurain)).StatusCode);
+        google.IncludeActivity = true;
+        await SignIn("alice");
+        Assert.Equal(HttpStatusCode.NotFound, (await Save(strava, endurain)).StatusCode);
+        await Dashboard(sync: true);
+        Assert.Equal(HttpStatusCode.NotFound, (await Save(strava, null, "999")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Save("https://www.strava.com.example.org/activities/1", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Save(null, endurain + "?access_token=private")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Save(null, endurain[..^1])).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Save(null, "https://alice@example.org/activity/1")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Save(null, "javascript:alert(1)")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Save(null, "https://fitness.example.org/activity/485")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Save(strava, endurain)).StatusCode);
+        var linked = (await Dashboard(sync: true)).GetProperty("workoutLinks").GetProperty(FakeGoogle.RunId);
+        Assert.Equal(strava, linked.GetProperty("strava").GetString());
+        Assert.Equal(endurain, linked.GetProperty("endurain").GetString());
+        Assert.Equal(0, google.RouteCount);
+        var disk = Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Database));
+        Assert.DoesNotContain(strava, disk);
+        Assert.DoesNotContain(endurain, disk);
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("bob");
+        Assert.Empty((await Dashboard(sync: true)).GetProperty("workoutLinks").EnumerateObject());
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("alice");
+        Assert.Equal(HttpStatusCode.NoContent, (await Save(null, null)).StatusCode);
+        Assert.Empty((await Dashboard()).GetProperty("workoutLinks").EnumerateObject());
+        Assert.Equal(HttpStatusCode.NoContent, (await Save(strava, null)).StatusCode);
+        google.HideWorkouts = true;
+        Assert.Empty((await Dashboard(sync: true)).GetProperty("workoutLinks").EnumerateObject());
+        google.HideWorkouts = false;
+        Assert.Empty((await Dashboard(sync: true)).GetProperty("workoutLinks").EnumerateObject());
+    }
+
+    [Fact]
     public async Task LayoutSurvivesSyncAndIsPrivateToItsOwner()
     {
         var layout = new DashboardLayout(new() { ["today"] = ["mainSleepMinutes", "sleepEfficiency"] },
-            "mainSleepMinutes", 450, 8, 17, 450, null, null);
+            "mainSleepMinutes", 450, 8, 17, 450, null, null, ["health", "sleep"], "https://apps.example.org/endurain");
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send("api/layout", HttpMethod.Post, content: JsonContent.Create(layout))).StatusCode);
         Assert.Equal("?connection=connected", await SignIn("alice"));
         Assert.Equal(HttpStatusCode.NoContent, (await Send("api/layout", HttpMethod.Post, content: JsonContent.Create(layout))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Send("api/layout", HttpMethod.Post,
             content: JsonContent.Create(layout with { LastHour = 8 }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send("api/layout", HttpMethod.Post,
+            content: JsonContent.Create(layout with { WorkoutViews = ["today", "today"] }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send("api/layout", HttpMethod.Post,
+            content: JsonContent.Create(layout with { EndurainBaseUrl = "https://example.org/?key=private" }))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Send("api/layout", HttpMethod.Post, "https://wrong.example",
             JsonContent.Create(layout))).StatusCode);
         var preferences = (await Dashboard(sync: true)).GetProperty("layout");
+        Assert.Equal(["health", "sleep"], preferences.GetProperty("workoutViews").Deserialize<string[]>()!);
+        Assert.Equal(layout.EndurainBaseUrl, preferences.GetProperty("endurainBaseUrl").GetString());
         Assert.Equal(450, preferences.GetProperty("target").GetInt32());
         Assert.Equal("sleepEfficiency", preferences.GetProperty("panels").GetProperty("today")[1].GetString());
         await Send("api/logout", HttpMethod.Post);
@@ -385,6 +507,21 @@ public sealed class SignInTests : IAsyncLifetime
         internal bool Revoked { get; private set; }
         internal bool Unavailable { get; set; }
         internal bool IncludeMetrics { get; set; }
+        internal bool IncludeActivity { get; set; }
+        internal bool HideWorkouts { get; set; }
+        internal bool IncludeLocation { get; set; }
+        internal bool DropLocationOnRefresh { get; set; }
+        internal bool RejectFirstExport { get; set; }
+        internal int RouteCount { get; private set; }
+        internal const string RunId = "2026443605080188808";
+        internal string Tcx { get; set; } = """
+            <TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+              <Activities><Activity Sport="Running"><Lap><Track>
+                <Trackpoint><Position><LatitudeDegrees>47.12345</LatitudeDegrees><LongitudeDegrees>-122.98765</LongitudeDegrees></Position></Trackpoint>
+                <Trackpoint><Position><LatitudeDegrees>47.124</LatitudeDegrees><LongitudeDegrees>-122.989</LongitudeDegrees></Position></Trackpoint>
+              </Track></Lap></Activity></Activities>
+            </TrainingCenterDatabase>
+            """;
         internal int Change { get; set; }
         internal (string Operation, string Reason)? Denied { get; set; }
         internal bool ShortLived { get; set; }
@@ -426,6 +563,9 @@ public sealed class SignInTests : IAsyncLifetime
                             Content = JsonContent.Create(new { error = "invalid_grant" })
                         };
                     Assert.Equal("private-refresh", form["refresh_token"].ToString());
+                    if (DropLocationOnRefresh)
+                        return Json(new { access_token = "renewed", refresh_token = "rotated", expires_in = 3600,
+                            scope = GoogleScopes.Activity + " " + GoogleScopes.Sleep });
                     return Json(new { access_token = "renewed", refresh_token = "rotated", expires_in = 3600 });
                 }
                 Assert.Equal(Callback, form["redirect_uri"].ToString());
@@ -444,9 +584,34 @@ public sealed class SignInTests : IAsyncLifetime
                     refresh_token = "private-refresh",
                     expires_in = ShortLived ? 5 : 3600,
                     scope = "openid email " + GoogleScopes.Sleep + (IncludeMetrics ? " " + GoogleScopes.Metrics : "")
+                        + (IncludeActivity ? " " + GoogleScopes.Activity : "") + (IncludeLocation ? " " + GoogleScopes.Location : "")
                 });
             }
             var path = request.RequestUri.AbsolutePath;
+            if (path.EndsWith(":exportExerciseTcx"))
+            {
+                RouteCount++;
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Equal($"/v4/users/me/dataTypes/exercise/dataPoints/{RunId}:exportExerciseTcx?alt=media", request.RequestUri.PathAndQuery);
+                Assert.Equal(RefreshCount > 0 ? "Bearer renewed" : "Bearer example-access", request.Headers.Authorization?.ToString());
+                if (RejectFirstExport && RouteCount == 1) return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Tcx, Encoding.UTF8, "application/tcx+xml") };
+            }
+            var date = new { yesterday.Year, yesterday.Month, yesterday.Day };
+            if (IncludeActivity && !HideWorkouts && path == Reconcile("exercise"))
+            {
+                object Workout(string id, string type, int hours, bool hasGps) => new
+                {
+                    dataPointName = $"users/987654321000/dataTypes/exercise/dataPoints/{id}",
+                    exercise = new
+                    {
+                        exerciseType = type, exerciseMetadata = new { hasGps },
+                        interval = new { civilStartTime = new { date, time = new { hours } } }
+                    }
+                };
+                return Json(new { dataPoints = new[] { Workout(RunId, "RUNNING", 8, true), Workout("378", "YOGA", 14, false) } });
+            }
+            if (IncludeActivity && path != Reconcile("sleep")) return Json(new { });
             if (IncludeMetrics && path != Reconcile("sleep") && path != Reconcile("daily-resting-heart-rate")
                 && path != Reconcile("daily-heart-rate-variability")) return Json(new { });
             Assert.Equal(HttpMethod.Get, request.Method);
@@ -454,7 +619,6 @@ public sealed class SignInTests : IAsyncLifetime
                 return Denial(denied.Reason);
             if (Unavailable)
                 return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
-            var date = new { yesterday.Year, yesterday.Month, yesterday.Day };
             if (path == Reconcile("daily-resting-heart-rate"))
                 return Point(new { dailyRestingHeartRate = new { date, beatsPerMinute = 62 + Change } });
             if (path == Reconcile("daily-heart-rate-variability"))

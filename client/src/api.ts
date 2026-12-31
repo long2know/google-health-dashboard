@@ -1,12 +1,14 @@
 import type { AndroidReadings, Dashboard, Layout } from './health.ts';
+import type { WorkoutLinks, WorkoutRoute } from './exercise.ts';
 
 export function createApi(basePath: string, send: typeof fetch = fetch) {
   const base = basePath.replace(/\/+$/, '');
 
-  async function request(path: string, method: 'GET' | 'POST', payload?: Layout | AndroidReadings) {
+  async function request(path: string, method: 'GET' | 'POST', payload?: object, signal?: AbortSignal) {
     const response = await send(`${base}/api/${path}`, {
       method,
       cache: 'no-store',
+      signal,
       ...(method === 'POST' && {
         headers: { 'Content-Type': 'application/json', 'X-Dashboard-Request': '1' },
         body: JSON.stringify(payload ?? {}),
@@ -30,6 +32,10 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     dashboard: () => load('dashboard', 'GET'),
     saveLayout: (layout: Layout) => request('layout', 'POST', layout),
     saveAndroid: (readings: AndroidReadings) => request('android-readings', 'POST', readings),
+    saveWorkoutLinks: (id: string, links: WorkoutLinks) => request('workouts/links', 'POST', { id, links }),
+    async workoutRoute(id: string, signal?: AbortSignal): Promise<WorkoutRoute> {
+      return (await request('workouts/route', 'POST', { id }, signal)).json();
+    },
     sync: () => load('sync', 'POST'),
     disconnect: () => load('google/disconnect', 'POST'),
     logout: () => request('logout', 'POST'),

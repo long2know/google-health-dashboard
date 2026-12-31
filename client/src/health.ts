@@ -1,10 +1,11 @@
-import { sampleExercise, type ExerciseDetails } from './exercise.ts';
+import { sampleExercise, type ExerciseDetails, type WorkoutLinks } from './exercise.ts';
 import { sampleSleep, type SleepDetails } from './sleep.ts';
 
 export const permissions = {
   activity: { name: 'Activity', detail: 'Steps, calories, zones and workout summaries' },
   sleep: { name: 'Sleep', detail: 'Nightly stages, sleep schedule and naps' },
   metrics: { name: 'Heart metrics', detail: 'Heart rate, oxygen, breathing, temperature, body and glucose' },
+  location: { name: 'Workout routes', detail: 'Read recorded GPS tracks only when you choose Show route. Requires Activity.' },
   nutrition: { name: 'Food & water', detail: 'Daily energy, macronutrients and hydration' },
   mindfulness: { name: 'Mindfulness', detail: 'Session minutes and mindful days (Google Health API beta)' },
   ecg: { name: 'ECG', detail: 'Number of ECG recordings, without waveforms or results' },
@@ -59,7 +60,7 @@ export const metrics = {
   moderateMinutes: metric('Moderate heart zone', 'activity', 'min'),
   vigorousMinutes: metric('Vigorous heart zone', 'activity', 'min'),
   peakMinutes: metric('Peak heart zone', 'activity', 'min'),
-  workoutCount: metric('Workouts', 'activity', 'count'),
+  workoutCount: metric('Workout count', 'activity', 'count'),
   workoutMinutes: metric('Workout duration', 'activity', 'time'),
   workoutDistanceMeters: metric('Workout distance', 'activity', 'distance'),
   workoutCalories: metric('Workout energy', 'activity', 'kcal'),
@@ -113,8 +114,11 @@ export type Day = SleepDetails & ExerciseDetails & Partial<Record<Metric, number
   heartZones?: { heartRateZoneType: string; minBeatsPerMinute: number; maxBeatsPerMinute: number }[] | null;
 };
 export type Section = 'today' | 'fitness' | 'sleep' | 'health';
+export type WorkoutView = Exclude<Section, 'fitness'>;
 export interface Layout {
   panels: Partial<Record<Section, Metric[]>>;
+  workoutViews?: WorkoutView[] | null;
+  endurainBaseUrl?: string | null;
   primary: Metric;
   target: number;
   firstHour: number;
@@ -131,6 +135,7 @@ export interface HealthData {
   timeZone: string;
   days: Day[];
   layout?: Layout | null;
+  workoutLinks?: Record<string, WorkoutLinks>;
   androidDays?: AndroidReadings[];
 }
 

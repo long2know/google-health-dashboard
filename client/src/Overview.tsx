@@ -8,11 +8,12 @@ import {
 } from '@fluentui/react-icons';
 import { dateLabel, metrics, permissions, reading, segments, seriesFor } from './health.ts';
 import type { AndroidReadings, Day, HealthData, Layout, Metric, Section } from './health.ts';
-import { chartDays, goalProgress, initialLayout, matchingMetrics, offsetDate, panelKeys, sections } from './dashboard.ts';
+import { chartDays, goalProgress, hasWorkoutWidget, initialLayout, matchingMetrics, offsetDate, panelKeys, sections } from './dashboard.ts';
+import type { WorkoutEntry } from './exercise.ts';
 import { WidgetEditor } from './WidgetEditor.tsx';
 import { Trend } from './Trend.tsx';
 import { SleepPanel } from './SleepPanel.tsx';
-import { ExercisePanel } from './ExercisePanel.tsx';
+import { ExercisePanel, RecentWorkouts } from './ExercisePanel.tsx';
 import { HealthPanel, RecoveryPanel } from './HealthPanel.tsx';
 import { ActivityPanel, HeartPanel } from './ActivityPanel.tsx';
 import { PhoneReadings } from './AndroidReadings.tsx';
@@ -28,7 +29,7 @@ const icons: Partial<Record<Metric, typeof Steps24Regular>> = {
 const categoryIcons = {
   activity: DataTrending24Regular, sleep: WeatherMoon24Regular, metrics: HeartPulse24Regular,
   nutrition: Food24Regular, mindfulness: LeafTwo24Regular, ecg: Pulse24Regular, rhythm: HeartPulse24Regular,
-  android: DataTrending24Regular,
+  android: DataTrending24Regular, location: Map24Regular,
 };
 const sectionIcons = { today: Home20Regular, fitness: PersonRunning20Regular, sleep: WeatherMoon20Regular, health: HeartPulse20Regular };
 
@@ -102,13 +103,15 @@ function Availability({ section }: { section: Section }) {
 interface OverviewProps {
   data: HealthData;
   controls?: ReactNode;
+  workoutExtras?: (w: WorkoutEntry) => ReactNode;
   connect?: () => void;
   saveLayout: (value: Layout) => Promise<void>;
   saveAndroid: (value: AndroidReadings) => Promise<void>;
 }
 
-export function Overview({ data, controls, connect, saveLayout, saveAndroid }: OverviewProps) {
+export function Overview({ data, controls, workoutExtras, connect, saveLayout, saveAndroid }: OverviewProps) {
   const [section, setSection] = useState<Section>('today');
+  const [jumpToLog, setJumpToLog] = useState(false);
   const [anchor, setAnchor] = useState<string | null>(null);
   const [selection, select] = useState<Metric | null>(null);
   const [editing, setEditing] = useState(false);
@@ -128,8 +131,9 @@ export function Overview({ data, controls, connect, saveLayout, saveAndroid }: O
   const activityProps = { days, date, firstHour: layout.firstHour, lastHour: layout.lastHour };
   const edit = () => setEditing(true);
   const matches = exploring ? matchingMetrics(search) : [];
-  function changeView(tab: Section) {
+  function changeView(tab: Section, openLog = false) {
     setSection(tab);
+    setJumpToLog(openLog);
     select(null);
     setExploring(false);
     setSearch('');
@@ -233,9 +237,14 @@ export function Overview({ data, controls, connect, saveLayout, saveAndroid }: O
         {focus}
       </div>
       <div className="dashboard-sections">
+        {has('workoutCount') && hasWorkoutWidget(section, layout) && (
+          <RecentWorkouts days={days} date={date} workoutExtras={workoutExtras} openLog={() => changeView('fitness', true)} />
+        )}
         {section === 'today' && <RecoveryPanel days={days} date={date} grants={data.grants} />}
         {section === 'today' && <PhoneReadings key={date} date={date} days={days} save={saveAndroid} preview={!connect} explore={explore} />}
-        {section === 'fitness' && has('steps') && <ExercisePanel days={days} date={date} />}
+        {section === 'fitness' && has('workoutCount') && (
+          <ExercisePanel days={days} date={date} workoutExtras={workoutExtras} jumpToLog={jumpToLog} />
+        )}
         {section === 'sleep' && has('sleepMinutes') && <SleepPanel days={days} date={date} />}
         {section === 'health' && <HealthPanel days={days} date={date} grants={data.grants} foodTarget={layout.foodTarget} connect={connect ?? edit} />}
         {section === 'fitness' && has('steps') && <ActivityPanel {...activityProps} />}

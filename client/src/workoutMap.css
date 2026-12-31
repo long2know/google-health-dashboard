@@ -1,0 +1,68 @@
+.workout-map {
+  margin: 20px 0 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.workout-map figcaption, .workout-map figcaption span, .route-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.workout-map figcaption strong { color: var(--ink); font-size: 16px; }
+.workout-map figcaption span { gap: 6px; flex-wrap: nowrap; }
+.route-start::before, .route-finish::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--teal);
+}
+.route-finish::before {
+  border-radius: 1px;
+  border: 1px solid var(--ink);
+  background: repeating-conic-gradient(var(--surface) 0 25%, var(--ink) 0 50%);
+}
+.route-scale { margin-left: auto; font-weight: 700; white-space: nowrap; }
+.route-scale b { color: var(--ink); margin-right: 6px; }
+.route-scale i { height: 6px; border: solid currentColor; border-width: 0 2px 2px; }
+.route-view {
+  --line: color-mix(in srgb, var(--grid) 58%, transparent);
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background:
+    linear-gradient(90deg, var(--line) 1px, transparent 1px) center / 32px 32px,
+    linear-gradient(var(--line) 1px, transparent 1px) center / 32px 32px,
+    color-mix(in srgb, var(--activity) 4%, var(--surface));
+}
+.route-view svg { display: block; position: relative; }
+.route-view img { position: absolute; pointer-events: none; }
+[data-theme='dark'] .route-view img { filter: invert(.92) hue-rotate(180deg) saturate(.7); }
+.route-view a {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  padding: 3px 8px;
+  border-top-left-radius: 8px;
+  background: var(--surface);
+  color: var(--teal);
+  font-size: 12px;
+}
+.route-view a:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.route-controls p { flex: 1 1 250px; }
+.route-controls b { color: var(--warning); }
+.workout-map .route-controls button {
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--teal);
+  font-weight: 700;
+}
+.workout-map .route-controls button:hover { border-color: currentColor; }

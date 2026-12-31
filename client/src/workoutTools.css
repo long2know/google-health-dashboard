@@ -1,0 +1,44 @@
+.workout-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 0 0 16px;
+}
+.workout-tools > *, .route-panel > * { min-width: 0; }
+.workout-tools :is(.route-access, .route-panel, .workout-links) > :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--teal);
+}
+.workout-tools :is(.route-access, .route-panel, .workout-links) > button {
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--control);
+}
+.workout-tools button:hover { background: var(--exercise-tint); }
+.workout-tools .route-panel > button[aria-expanded='true'] { color: var(--surface); background: var(--teal); }
+.route-access, .workout-links { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
+.route-panel:has(> :nth-child(2)) { display: grid; gap: 12px; flex: 1 0 100%; }
+.route-panel > button { justify-self: start; }
+.route-panel output { color: var(--muted); font-size: 14px; }
+.route-panel .workout-map { margin-top: 0; }
+.activity-link-editor label { display: grid; gap: 6px; min-width: 0; }
+.activity-link-editor input {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  padding: 8px 10px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font: inherit;
+}
+.activity-link-editor input:focus-visible { outline: 2px solid var(--focus); }

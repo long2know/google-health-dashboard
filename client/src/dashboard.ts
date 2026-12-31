@@ -1,7 +1,8 @@
 import {
-  datesEndingOn, metricKeys, metrics, type Day, type Grant, type HealthData, type Layout, type Metric, type Section,
+  datesEndingOn, metricKeys, metrics, type Day, type Grant, type HealthData, type Layout, type Metric, type Section, type WorkoutView,
 } from './health.ts';
 import { activeHours } from './activity.ts';
+import { exerciseWeek, workoutsThrough } from './exercise.ts';
 
 export const sections = { today: 'Today', fitness: 'Fitness', sleep: 'Sleep', health: 'Health' } as const;
 
@@ -27,9 +28,25 @@ export const goals: { metric: Metric; value: number; unit: string }[] = [
 export function initialLayout(grants: Grant[]): Layout {
   const goal = goals.find(g => grants.includes(metrics[g.metric].grant)) ?? goals[0]!;
   return {
-    panels: {}, primary: goal.metric, target: goal.value, firstHour: 9, lastHour: 18,
+    panels: {}, workoutViews: ['today'], primary: goal.metric, target: goal.value, firstHour: 9, lastHour: 18,
     sleepTarget: 480, foodTarget: null, heightCm: null,
   };
+}
+
+export function hasWorkoutWidget(section: Section, layout: Layout) {
+  const saved = layout.workoutViews;
+  return section !== 'fitness' && (Array.isArray(saved) ? saved.includes(section) : section === 'today');
+}
+
+export function setWorkoutWidget(layout: Layout, section: WorkoutView, pinned: boolean): Layout {
+  const views: WorkoutView[] = ['today', 'sleep', 'health'];
+  const workoutViews = views.filter(view => view === section ? pinned : hasWorkoutWidget(view, layout));
+  return { ...layout, workoutViews };
+}
+
+export function recentWorkouts(days: Day[], date: string) {
+  const history = workoutsThrough(days, date);
+  return { latest: history.slice(0, 3), week: exerciseWeek(history, datesEndingOn(date, 7)) };
 }
 
 export function panelKeys(section: Section, data: HealthData): Metric[] {
@@ -69,7 +86,8 @@ export function matchingMetrics(query: string) {
   return metricKeys.filter(key => {
     const meta = metrics[key];
     const aliases = key === 'oxygenPercent' ? 'spo2 blood oxygen' : key === 'respiratoryRate' ? 'respiration' :
-      key === 'totalCalories' ? 'calories burned' : key === 'vo2Max' ? 'vo2 max' : key === 'activeZoneMinutes' ? 'azm' : '';
+      key === 'totalCalories' ? 'calories burned' : key === 'vo2Max' ? 'vo2 max' : key === 'activeZoneMinutes' ? 'azm' :
+      key === 'workoutCount' ? 'workouts' : '';
     const text = `${key} ${meta.label} ${meta.grant} ${meta.unit} ${aliases}`.toLowerCase();
     return terms.every(term => text.includes(term));
   });
@@ -89,6 +107,7 @@ export const metricNotes: Partial<Record<Metric, string>> = {
   activeZoneMinutes: 'Google’s earned minutes already count vigorous and peak minutes twice. Actual time in zones is shown separately.',
   activeMinutes: 'Moderate and vigorous activity minutes, without zone weighting.',
   activeHours: 'Hours in your activity window with at least 250 steps. Missing hours are not assumed to be inactive.',
+  workoutCount: 'The number of workouts recorded each day. For individual sessions, open Fitness or add Recent workouts in Customize.',
   totalCalories: 'Google’s daily energy estimate already includes active and resting energy.',
   activeCalories: 'Activity energy only. This is part of total energy burned.',
   skinTemperatureDelta: 'Nightly skin temperature minus Google’s baseline, not core body temperature.',

@@ -18,11 +18,79 @@ internal sealed class HealthAccounts(
     private DateOnly Today(string zone) => DateOnly.FromDateTime(
         TimeZoneInfo.ConvertTime(clock.GetUtcNow(), TimeZoneInfo.FindSystemTimeZoneById(zone)).DateTime);
 
+    // Location only authorizes live TCX downloads. No cached readings depend on it.
+    private static bool RetainsCachedScopes(GoogleGrant previous, GoogleGrant next) =>
+        previous.Scopes.All(scope => scope == GoogleScopes.Location || next.Scopes.Contains(scope));
+
+    private WorkoutSummary? FindWorkout(HealthAccount account, string id)
+    {
+        if (!WorkoutSummary.IsId(id) || !account.Grant.Scopes.Contains(GoogleScopes.Activity)) return null;
+        var today = Today(account.TimeZone);
+        return account.Days.Where(day => day.Date > today.AddDays(-90) && day.Date <= today)
+            .SelectMany(day => day.Workouts ?? []).FirstOrDefault(workout => workout.Id == id);
+    }
+
+    private static Dictionary<string, WorkoutLinks> LinksFor(HealthAccount? account, IEnumerable<HealthDay> days)
+    {
+        var result = new Dictionary<string, WorkoutLinks>();
+        if (account?.WorkoutLinks is not { Count: > 0 } links || !account.Grant.Scopes.Contains(GoogleScopes.Activity))
+            return result;
+        foreach (var workout in days.SelectMany(day => day.Workouts ?? []))
+            if (workout.Id is { } id && links.TryGetValue(id, out var saved))
+                result[id] = saved;
+        return result;
+    }
+
+    internal async Task<bool> SaveWorkoutLinksAsync(string owner, string id, WorkoutLinks links, CancellationToken ct)
+    {
+        var gate = Gate(owner);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var account = store.Read(owner);
+            if (account == null || FindWorkout(account, id) == null) return false;
+            var updated = LinksFor(account, account.Days);
+            if (links.Strava == null && links.Endurain == null) updated.Remove(id);
+            else updated[id] = links;
+            store.Save(owner, account with { WorkoutLinks = updated });
+            return true;
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<WorkoutRoute?> ReadRouteAsync(string owner, string id, CancellationToken ct)
+    {
+        var gate = Gate(owner);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var account = store.Read(owner);
+            if (account == null || FindWorkout(account, id) is not { } workout) return null;
+            if (workout.HasGps == false) return new([]);
+            if (account.ReconnectRequired || !account.Grant.Scopes.Contains(GoogleScopes.Location))
+                throw new GoogleTokens.ReconnectException();
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            using var client = http.CreateClient("health");
+            if (account.Grant.ExpiresAt > clock.GetUtcNow().AddMinutes(2))
+            {
+                try { return await WorkoutRoute.ReadAsync(client, account.Grant.AccessToken, id, timeout.Token); }
+                catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Unauthorized) { }
+            }
+            var refreshed = await RefreshAsync(owner, account, timeout.Token);
+            if (!refreshed.Grant.Scopes.Contains(GoogleScopes.Location)) throw new GoogleTokens.ReconnectException();
+            return await WorkoutRoute.ReadAsync(client, refreshed.Grant.AccessToken, id, timeout.Token);
+        }
+        finally { gate.Release(); }
+    }
+
     internal object View(DashboardUser? user, string? notice = null)
     {
         var account = user == null ? null : store.Read(user.Owner);
         var zone = account?.TimeZone ?? "UTC";
         var today = Today(zone);
+        var days = account?.Days.Where(day => day.Date > today.AddDays(-90) && day.Date <= today).ToArray() ?? [];
         return new
         {
             signedIn = user != null,
@@ -42,7 +110,8 @@ internal sealed class HealthAccounts(
             androidDays = account?.AndroidDays?.Where(row => row.Date > today.AddDays(-90) && row.Date <= today) ?? [],
             today,
             timeZone = zone,
-            days = account?.Days.Where(day => day.Date > today.AddDays(-90) && day.Date <= today) ?? []
+            days,
+            workoutLinks = LinksFor(account, days)
         };
     }
 
@@ -61,10 +130,11 @@ internal sealed class HealthAccounts(
             var grant = tokens.FromSignIn(message, previous is { ReconnectRequired: false } ? previous.Grant : null);
             if (grant == null)
                 return "expired";
-            var account = previous != null && previous.TimeZone == zone && previous.Grant.Scopes.All(grant.Scopes.Contains)
+            var account = previous != null && previous.TimeZone == zone && RetainsCachedScopes(previous.Grant, grant)
                 ? previous with { Grant = grant, Email = user.Email, ReconnectRequired = false, SyncError = null, SyncAction = null }
                 : new HealthAccount(grant, user.Email, zone, [], SyncHistory: previous?.SyncHistory,
-                    Layout: previous?.Layout, AndroidDays: previous?.AndroidDays);
+                    Layout: previous?.Layout, AndroidDays: previous?.AndroidDays,
+                    WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.WorkoutLinks : null);
             store.Save(user.Owner, account);
             return "connected";
         }
@@ -199,6 +269,7 @@ internal sealed class HealthAccounts(
             {
                 LastAttempt = now,
                 SyncHistory = [attempt, .. (account.SyncHistory ?? []).Take(HistoryLimit - 1)],
+                WorkoutLinks = outcome == "failed" ? account.WorkoutLinks : LinksFor(account, account.Days),
                 AndroidDays = account.AndroidDays?.Where(row => row.Date >= oldest).ToArray()
             });
 
@@ -227,10 +298,11 @@ internal sealed class HealthAccounts(
     private async Task<HealthAccount> RefreshAsync(string owner, HealthAccount account, CancellationToken ct)
     {
         var grant = await tokens.RefreshAsync(account.Grant, ct);
-        var updated = account.Grant.Scopes.SequenceEqual(grant.Scopes)
+        var updated = RetainsCachedScopes(account.Grant, grant)
             ? account with { Grant = grant }
             : new HealthAccount(grant, account.Email, account.TimeZone, [], SyncHistory: account.SyncHistory,
-                Layout: account.Layout, AndroidDays: account.AndroidDays);
+                Layout: account.Layout, AndroidDays: account.AndroidDays,
+                WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? account.WorkoutLinks : null);
         // A rotated refresh token must survive even if the following data read fails.
         store.Save(owner, updated);
         return updated;

@@ -6,7 +6,53 @@ export interface WorkoutSplit {
   averageBpm?: number | null;
 }
 
+export interface WorkoutRoute {
+  segments: [number, number][][];
+}
+
+export interface WorkoutLinks {
+  strava: string | null;
+  endurain: string | null;
+}
+
+function endurainUrl(value: string) {
+  const url = URL.canParse(value) && !value.includes('\\') ? new URL(value) : null;
+  if (!url || url.username || url.password || !(url.protocol === 'https:' ||
+    url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) ||
+    !/^(?:\/[a-zA-Z0-9_-]+)*\/?$/.test(url.pathname)) {
+    throw new Error('Use the HTTPS address of your Endurain server, without credentials.');
+  }
+  return url;
+}
+
+export function endurainBaseUrl(input?: string | null) {
+  if (!input?.trim()) return null;
+  const url = endurainUrl(input.trim());
+  if (url.search || url.hash || /\/activit(?:y\/[^/]+|ies)\/?$/.test(url.pathname)) {
+    throw new Error('Enter the base URL of Endurain, not an activity or search page.');
+  }
+  return url.origin + url.pathname.replace(/\/$/, '');
+}
+
+export function activityLinks(stravaInput: string, endurainInput: string): WorkoutLinks {
+  const strava = stravaInput.trim();
+  const endurain = endurainInput.trim();
+  const match = strava.match(/^(?:https:\/\/(?:www\.)?strava\.com\/activities\/)?([1-9]\d{0,18})\/?(?:[?#].*)?$/);
+  if (strava && !match) throw new Error('Enter a Strava activity ID or the full strava.com/activities/ link.');
+  let link: string | null = null;
+  if (endurain) {
+    const url = endurainUrl(endurain);
+    if (!/\/activity\/(?:[1-9]\d{0,18}|[\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12})\/?$/.test(url.pathname)) {
+      throw new Error('Paste the full HTTPS activity link from your Endurain server.');
+    }
+    link = url.origin + url.pathname.replace(/\/$/, '');
+  }
+  return { strava: match ? `https://www.strava.com/activities/${match[1]}` : null, endurain: link };
+}
+
 export interface Workout extends WorkoutSplit {
+  id?: string | null;
+  hasGps?: boolean | null;
   type: string;
   startMinute: number;
   isRun: boolean;
@@ -147,5 +193,10 @@ export function sampleExercise(date: string, index: number) {
       distanceMeters: 1740 + variation * 75, steps: 2170 + variation * 95, calories: 106, averageBpm: 98,
     });
   }
-  return { ...totals(workouts), workouts: workouts.length ? workouts : null };
+  return {
+    ...totals(workouts),
+    workouts: workouts.length ? workouts.map((workout, i) => ({
+      ...workout, id: `preview-${date}-${i}`, hasGps: workout.type !== 'STRENGTH_TRAINING',
+    })) : null,
+  };
 }

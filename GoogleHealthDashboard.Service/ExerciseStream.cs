@@ -20,9 +20,13 @@ internal sealed record WorkoutSummary(
     double? LightSeconds, double? ModerateSeconds, double? VigorousSeconds, double? PeakSeconds,
     double? ActiveZoneMinutes, double? RunVo2Max, double? SwimLengths, double? GroundContactMs, double? VerticalOscillationCm)
 {
+    public string? Id { get; init; }
+    public bool? HasGps { get; init; }
     public bool IsRun => Type is "RUNNING" or "TRAIL_RUN" or "TRACK_RUN" or "INCLINE_RUN" or "STROLLER_RUN"
         or "ULTRA_RUNNING" or "SKYRUNNING" or "TREADMILL";
     internal double? DurationSeconds => ActiveSeconds ?? ElapsedSeconds;
+
+    internal static bool IsId(string? value) => value is { Length: > 0 and <= 19 } && value.All(char.IsAsciiDigit);
 }
 
 internal sealed record WorkoutSplit(double? ActiveSeconds, double? ElapsedSeconds, double? DistanceMeters,
@@ -33,10 +37,10 @@ internal sealed partial class GoogleHealthClient
     internal async Task ReadExerciseAsync(string accessToken, DateOnly start, DateOnly end, HealthDay[] days,
         CancellationToken ct)
     {
-        // displayName can be free-form. Only request the activity enum and the measurements we display.
+        // The availability flag is part of the summary. GPS tracks are a separate, on-demand read.
         const string splitFields = "(activeDuration,startTime,endTime,metricsSummary(distanceMillimeters," +
             "averagePaceSecondsPerMeter,averageHeartRateBeatsPerMinute))";
-        const string fields = "nextPageToken,dataPoints(exercise(exerciseType,activeDuration," +
+        const string fields = "nextPageToken,dataPoints(dataPointName,exercise(exerciseType,activeDuration,exerciseMetadata(hasGps)," +
             "interval(civilStartTime,startTime,startUtcOffset,endTime),metricsSummary(distanceMillimeters," +
             "caloriesKcal,steps,averageHeartRateBeatsPerMinute,elevationGainMillimeters,averagePaceSecondsPerMeter," +
             "averageSpeedMillimetersPerSecond,activeZoneMinutes,runVo2Max,totalSwimLengths," +
@@ -47,15 +51,18 @@ internal sealed partial class GoogleHealthClient
         var url = $"users/me/dataTypes/exercise/dataPoints:reconcile?filter={Uri.EscapeDataString(filter)}&pageSize=25&fields={fields}";
         var sessions = new List<WorkoutSummary>?[days.Length];
         var seen = new HashSet<(DateTimeOffset Start, DateTimeOffset? End, string Type)>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
         await ReadPagesAsync<ExercisePoint>(accessToken, token => GetPage(url, token), point =>
         {
             var exercise = point.Exercise;
             var interval = exercise.Interval;
             var (date, minute) = interval.LocalStart();
             if (date < start || date >= end) return;
+            var id = point.ExerciseId();
+            if (id != null && !ids.Add(id)) return;
             if (interval.StartTime is { } stamp && !seen.Add((stamp, interval.EndTime, exercise.ExerciseType))) return;
             var index = date.DayNumber - start.DayNumber;
-            (sessions[index] ??= []).Add(exercise.Summary(minute));
+            (sessions[index] ??= []).Add(exercise.Summary(minute) with { Id = id, HasGps = exercise.ExerciseMetadata?.HasGps });
         }, ct);
 
         for (var i = 0; i < days.Length; i++)
@@ -91,9 +98,18 @@ internal sealed partial class GoogleHealthClient
         return Value(seconds);
     }
 
-    private sealed record ExercisePoint(ExerciseSession Exercise);
+    private sealed record ExercisePoint(ExerciseSession Exercise, string? DataPointName = null)
+    {
+        // Keep only the exercise ID, never the user ID or a path supplied by the API.
+        internal string? ExerciseId() =>
+            DataPointName?.Split('/') is ["users", var user, "dataTypes", "exercise", "dataPoints", var id] &&
+            (user == "me" || user.Length > 0 && user.All(char.IsAsciiDigit)) && WorkoutSummary.IsId(id) ? id : null;
+    }
+
+    private sealed record ExerciseMetadata(bool? HasGps = null);
     private sealed record ExerciseSession(string ExerciseType, ExerciseInterval Interval, string? ActiveDuration = null,
-        ExerciseMetrics? MetricsSummary = null, ExerciseLap?[]? SplitSummaries = null, ExerciseLap?[]? Splits = null)
+        ExerciseMetrics? MetricsSummary = null, ExerciseLap?[]? SplitSummaries = null, ExerciseLap?[]? Splits = null,
+        ExerciseMetadata? ExerciseMetadata = null)
     {
         internal WorkoutSummary Summary(int minute)
         {

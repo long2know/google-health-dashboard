@@ -2,7 +2,8 @@ namespace GoogleHealthDashboard;
 
 internal sealed record DashboardLayout(
     Dictionary<string, string[]> Panels, string Primary, double Target,
-    int FirstHour, int LastHour, int SleepTarget, double? FoodTarget, double? HeightCm)
+    int FirstHour, int LastHour, int SleepTarget, double? FoodTarget, double? HeightCm,
+    string[]? WorkoutViews = null, string? EndurainBaseUrl = null)
 {
     internal bool IsValid()
     {
@@ -12,6 +13,10 @@ internal sealed record DashboardLayout(
             LastHour <= FirstHour || LastHour > 24 || SleepTarget is < 1 or > 1440 ||
             FoodTarget is <= 0 or > 100_000 || HeightCm is <= 0 or > 300 || Panels is not { Count: <= 4 })
             return false;
+        if (WorkoutViews is { } views && (views.Length > 3 || views.Distinct().Count() != views.Length ||
+            !views.All(view => view is "today" or "sleep" or "health")))
+            return false;
+        if (EndurainBaseUrl != null && !WorkoutLinks.IsEndurainAddress(EndurainBaseUrl)) return false;
         return Panels.All(entry => entry.Key is "today" or "fitness" or "sleep" or "health" &&
             entry.Value is { Length: > 0 and <= 80 } keys && keys.Distinct().Count() == keys.Length &&
             keys.All(key => key is { Length: > 0 and <= 40 } && key.All(char.IsAsciiLetterOrDigit)));

@@ -37,7 +37,7 @@
   border-radius: 24px;
   font-size: 13px;
 }
-.exercise-card button {
+.exercise-card :where(.exercise-bars, .exercise-dates, .exercise-month, .exercise-controls) button {
   display: grid;
   place-items: center;
   color: var(--muted);
@@ -145,7 +145,7 @@
   outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
-.exercise-log summary:hover strong, .exercise-log details[open] strong { color: var(--teal); }
+.exercise-log summary:hover strong, .exercise-log details[open] > summary strong { color: var(--teal); }
 .exercise-icon {
   display: grid;
   place-items: center;
@@ -157,10 +157,21 @@
 }
 .exercise-icon[data-run='true'] { color: var(--distance); background: color-mix(in srgb, currentColor 11%, var(--surface)); }
 .exercise-activity { display: grid; gap: 2px; }
-.exercise-activity strong { font-size: 16px; }
+.exercise-activity strong { display: flex; gap: 4px 8px; align-items: center; flex-wrap: wrap; font-size: 16px; }
+.exercise-gps {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--teal);
+  font-size: 12px;
+}
 .exercise-activity time, .exercise-chevron { color: var(--muted); font-size: 13px; }
 .exercise-brief { font-size: 14px; font-weight: 700; text-align: right; }
 .exercise-log details[open] .exercise-chevron { transform: rotate(180deg); }
+.exercise-widget .exercise-heading { margin-bottom: 12px; }
+.exercise-widget .exercise-controls button { display: inline-flex; gap: 4px; color: var(--teal); }
+.exercise-widget summary { padding-block: 11px; }
+.exercise-widget details:last-child:not([open]) summary { padding-bottom: 0; }
 .exercise-measurements { border-radius: 16px; background: var(--paper); padding: 18px; margin-bottom: 14px; }
 .exercise-measurements .exercise-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr)); }
 .exercise-measurements dd { font-size: 16px; }

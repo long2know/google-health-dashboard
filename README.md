@@ -1,6 +1,6 @@
 # Google Health Dashboard
 
-A self-hosted dashboard for the [Google Health API](https://developers.google.com/health/). Explore **Today**, **Fitness**, **Sleep** and **Health**, with a primary goal, customizable focus cards and 7-, 30- and 90-day trends. Google access is **read-only**. You can save goals, layouts and optional values from Android on your server. **Preview sample data** uses fictional data in the browser and saves nothing to the server.
+A self-hosted dashboard for the [Google Health API](https://developers.google.com/health/). Explore **Today**, **Fitness**, **Sleep** and **Health**, with customizable cards, [workouts and route maps](#workouts-and-route-maps), and 7-, 30- and 90-day trends. Google access is **read-only**. You can save goals, layouts and optional values from Android on your server. **Preview sample data** uses fictional data in the browser and saves nothing to the server.
 
 One Linux/amd64 container runs ASP.NET Core 11 and serves a TypeScript/React client built with Fluent UI. SQLite lives under `/data`. There is no separate database server, JavaScript runtime, Authentik dependency or AI provider. This is an independent project, not a Google product.
 
@@ -44,7 +44,7 @@ For a shared Compose stack using `8932:3000`, set `GOOGLE_HEALTH_DASHBOARD_HOST_
 1. [Create or select a Google Cloud project](https://console.cloud.google.com/projectcreate). Keep the **same project** selected throughout the following steps.
 2. In **APIs & Services → Library**, open [Google Health API](https://console.cloud.google.com/apis/library/health.googleapis.com) (`health.googleapis.com`) and click **Enable**. Confirm that it now shows **Manage** or appears in [Enabled APIs & services](https://console.cloud.google.com/apis/dashboard). This is not Google Fit or Cloud Healthcare API.
 3. In [Google Auth Platform → Branding](https://console.cloud.google.com/auth/branding), click **Get Started** if prompted. Enter an app name, support email and contact email. Choose **External**. While publishing status is **Testing**, open [Audience → Test users](https://console.cloud.google.com/auth/audience), click **Add users** and add each personal Google account that will sign in.
-4. In [Data Access](https://console.cloud.google.com/auth/scopes), choose **Add or remove scopes**. Select `openid`, `userinfo.email` (requested as `email`) and the following [Google Health read scopes](https://developers.google.com/health/scopes). Click **Update**, then **Save**. No write, location or Cloud Platform permission is required.
+4. In [Data Access](https://console.cloud.google.com/auth/scopes), choose **Add or remove scopes**. Select `openid`, `userinfo.email` (requested as `email`) and the following [Google Health read scopes](https://developers.google.com/health/scopes). Click **Update**, then **Save**. No write or Cloud Platform permission is required. Location is optional and only used for [workout maps](#workouts-and-route-maps).
 
    ```text
    https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly
@@ -79,12 +79,13 @@ Google's [Testing status expires Health refresh tokens after seven days](https:/
 
 ### Optional Google data
 
-The original three permissions still cover activity, workouts, sleep, heart rate, vitals, weight and body measurements. **Upgrading from 0.2.0:** keep the same `.env`, encryption key and volume. Choose **Sync now** once for the full 90-day backfill. No new Google permission is needed for these features.
+The original three permissions still cover activity, workout summaries, sleep, heart rate, vitals, weight and body measurements. **Upgrading to 0.4.0:** keep the same Compose settings, encryption key and volume. Choose **Sync now** once to refresh workout identifiers and GPS availability for the full 90 days. No new Google permission is needed for the widget or activity links.
 
 For additional widgets, the operator first adds the desired scopes in **Data Access** in the same project. Then the user opens the account menu → **Reconnect Google Health**, checks only the additional categories they want and approves Google's prompt. Keep the categories you still want selected when reconnecting. If Google rejects an optional scope in your project, leave that category unchecked. Existing Google grants can be revoked under [Google Account connections](https://myaccount.google.com/connections).
 
 | Optional category | Scope under `https://www.googleapis.com/auth/` | What is read |
 | --- | --- | --- |
+| Workout routes | `googlehealth.location.readonly` | The selected workout's GPS track on demand. Also requires Activity. |
 | Food & water | `googlehealth.nutrition.readonly` | Daily and meal-category energy, carbohydrate, protein, fat, fiber and water totals. No food names or notes. Availability varies by Google project and account. |
 | Mindfulness | `googlehealth.mindfulness.readonly` | Recorded sessions and pauses. This stream alone uses [v4beta](https://developers.google.com/health/data-types/mindfulness); its availability and format may change. |
 | ECG | `googlehealth.ecg.readonly` | Recording dates for counts, not waveforms or interpretations. |
@@ -98,6 +99,28 @@ Use the arrows or calendar to select a day. Each tab uses that date, including i
 
 The server requests Google Health v4 daily rollups and reconciled streams. The time zone at sign-in determines today's date and the hourly charts. Daily rollups use Google's civil dates. An on-demand sync refreshes up to 90 days, splitting heart rate, total energy and active minutes into at most 14 days per daily request. A scheduled sync normally revisits the most recent seven days to catch corrections. Set `GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES` to 15–1440 (default `60`) or `0` to disable scheduled sync.
 
+## Workouts and route maps
+
+**Recent workouts** is on Today by default if you share Activity. Use **Customize** on Today, Sleep or Health to toggle it independently of the **Workout count** chart. It lists the last three sessions through the selected date, with totals for the trailing seven days. Expand a row for its measurements, splits, links and map. **View all in Fitness** opens the full log, calendar and activity filters. To try a map without an account, choose **Preview sample data** and expand a run, walk or ride.
+
+### Enable GPS tracks
+
+1. In the Google Cloud project for the existing web client, go to [Google Auth Platform → Data Access](https://console.cloud.google.com/auth/scopes) → **Add or remove scopes**. Add `https://www.googleapis.com/auth/googlehealth.location.readonly`, click **Update**, then **Save**. Keep `googlehealth.activity_and_fitness.readonly`. No new client, redirect URI, API key or Compose variable is needed.
+2. In the dashboard account menu choose **Reconnect Google Health**. Select **Workout routes** and keep any other optional categories you want. Approve both Activity and location access on Google's consent screen.
+3. Open a workout and choose **Show route**. **Check for route** means Google omitted the GPS flag. Indoor sessions, manual records and some imports may have no track. If you decline location access or a route is unavailable, the measurements still work.
+
+The server uses the [reconciled exercise ID](https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints/reconcile) for the signed-in account to [download that workout's TCX](https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints/exportExerciseTcx) only on request. It returns a bounded set of coordinates, preserving track breaks, not the file or its other fields. The track is drawn locally with start and finish markers. No GPS coordinates are written to SQLite or included in normal sync. Closing the map drops it from the page.
+
+**Show streets** is optional for each map. Your browser then requests the visible tiles from [OpenStreetMap](https://www.openstreetmap.org/copyright), revealing the map area, your IP address and the dashboard origin to the tile service. Tiles can be cached by the browser. The actual track, Google credentials and workout ID are not sent to the tile service. If tiles are unavailable the local route still works.
+
+### Link a workout to Strava or Endurain
+
+Keep your existing Google Health → Strava sync. For quick lookups, go to **Customize → Find workouts on Endurain**, enter your Endurain web address once (e.g. `https://fitness.example.org` or `https://apps.example.org/endurain`) and save. **Find [date] on Endurain** then opens that day's activities. Only clicking that link sends the workout date to your server; it doesn't send your Google ID, route or measurements. This uses [Endurain's date filters](https://github.com/endurain-project/endurain/blob/34b4a6da759545c4ccb33938279b53f97a94be7b/frontend/src/features/activities/views/ActivitiesView.vue#L71-L84); older versions may open the unfiltered list.
+
+For an exact match, expand the workout and select **Link Strava or Endurain**. Paste the Strava activity's numeric ID or full `https://www.strava.com/activities/…` URL and/or the HTTPS activity page URL from Endurain (`/activity/<UUID>` on v0.21+, numeric IDs on older versions). Use the actual activity page rather than a shortened share link. Choose **Save links**. A direct Endurain link replaces the day lookup for that workout. To remove a link, select **Edit links**, clear its field and save.
+
+These are personal bookmarks, not an import, export or automatic match. The services use different IDs. The dashboard does not contact either provider in the background or ask for their passwords or API keys. Links stay with that Google workout across syncs, are encrypted with your account, and are removed when the workout leaves the synced history. Following a link opens the provider in a new tab.
+
 ## Android dashboard coverage
 
 The web app is an independent implementation. The reference was [Google Health (Fitbit) Android 5.14.1](https://www.apkmirror.com/apk/google-inc/google-health-fitbit/google-health-fitbit-5-14-1-health-mobile-1104154608-1038138226-release/), package `com.fitbit.FitbitMobile`, version code `1104154608`, together with the [Play Store screenshots](https://play.google.com/store/apps/details?id=com.fitbit.FitbitMobile) and [Google Health help](https://support.google.com/googlehealth/answer/14237011). See also the [public data-type matrix](https://developers.google.com/health/data-types) and [aggregation rules](https://developers.google.com/health/aggregate-data).
@@ -105,7 +128,7 @@ The web app is an independent implementation. The reference was [Google Health (
 | View | Widgets and calculations |
 | --- | --- |
 | Today | The two Android home-screen concepts, **Primary Goal** and **Focus Metrics**, are web widgets here. Progress = recorded value ÷ personal target. The ring fills at 100%; the number can exceed it. Recovery signals compare sleep, resting HR and HRV with the previous 30 calendar days, excluding the selected day and missing readings. This is not a Google Readiness estimate. |
-| Fitness | Daily activity, energy, floors, elevation gain, VO₂ max, hourly steps, personal heart zones, weekly progress, exercise calendar, workout filters, splits and running details. Workouts use the local start date; a day counts once even with multiple workouts. Prefer active time and reported pace, otherwise derive pace from speed or time/distance. No routes, free-text notes or GPS scope. |
+| Fitness | Daily activity, energy, floors, elevation gain, VO₂ max, hourly steps, personal heart zones, weekly progress, exercise calendar, workout filters, GPS maps, splits and running details. Workouts use the local start date; a day counts once even with multiple workouts. Prefer active time and reported pace, otherwise derive pace from speed or time/distance. No free-text notes. |
 | Sleep | Main session, naps, sleep stages with a scrubbable timeline, seven-day schedule, time in bed, latency, 30-day comparisons and time below a local sleep goal. Sleep belongs to its local wake date. Google’s main-session flag takes precedence; without it, prefer a non-nap, staged, longer session. **Sleep including naps** sums reported minutes asleep, not time in bed. |
 | Health | Hourly and daily heart rate, HRV, respiratory rate, SpO₂, skin temperature change, weight and body trends, glucose, energy intake, macro shares, hydration, mindful days/minutes and heart event counts. Local baseline = mean of available readings in the preceding 30 calendar days, not a clinical range. |
 
@@ -165,7 +188,7 @@ Sync warnings identify the trigger, outcome, operation, status, reason and durat
 
 ## Sync and data handling
 
-The service stores each user's email, Google tokens, time zone, recent sync history, dashboard layout, targets, dated Android entries, daily chart values, hourly summaries, sleep timelines and workout summaries in an encrypted record in `/data/google-health-dashboard.sqlite`. The record is bound to a hash of Google's stable account identifier. The key comes from the environment, not the SQLite database. `/data/keys` stores ASP.NET session-protection keys. Protect the volume and backups, and keep operator secrets out of source control. No Google token is sent to the React client.
+The service stores each user's email, Google tokens, time zone, recent sync history, dashboard layout, targets, dated Android entries, daily chart values, hourly summaries, sleep timelines, workout summaries (including exercise IDs and GPS availability) and saved activity links in an encrypted record in `/data/google-health-dashboard.sqlite`. The record is bound to a hash of Google's stable account identifier. The key comes from the environment, not the SQLite database. `/data/keys` stores ASP.NET session-protection keys. Protect the volume and backups, and keep operator secrets out of source control. No Google token is sent to the React client.
 
 **Sign out** ends the dashboard session, not the user's Google session or background sync. **Disconnect and delete data** removes the local record and requests revocation of Google's grant. It never modifies the source health history. If revocation fails, remove the dashboard from [Google Account connections](https://myaccount.google.com/connections). Removing someone from the allowlist stops access and sync but does not erase their record. Disconnect before removing an account if deletion is desired.
 

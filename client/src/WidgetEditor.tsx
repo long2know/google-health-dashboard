@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle } from '@fluentui/react-components';
 import { ArrowDown20Regular, ArrowUp20Regular, Dismiss20Regular } from '@fluentui/react-icons';
 import { errorText } from './api.ts';
-import { goals, initialLayout, matchingMetrics, panelKeys, sections } from './dashboard.ts';
+import { endurainBaseUrl } from './exercise.ts';
+import { goals, hasWorkoutWidget, initialLayout, matchingMetrics, panelKeys, sections, setWorkoutWidget } from './dashboard.ts';
 import { metrics, permissions, type HealthData, type Layout, type Metric, type Section } from './health.ts';
 
 interface EditorProps {
@@ -49,7 +50,7 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
     setSaving(true);
     setError(null);
     try {
-      await saveLayout({ ...layout, panels: { ...layout.panels, [section]: selected } });
+      await saveLayout({ ...layout, endurainBaseUrl: endurainBaseUrl(layout.endurainBaseUrl), panels: { ...layout.panels, [section]: selected } });
       close();
     } catch (cause) {
       setError(errorText(cause));
@@ -66,6 +67,27 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
         </DialogTitle>
         <DialogContent className="panel-content">
           <p>Choose and arrange your key metrics. {connect ? 'Your layout and goals are saved to your account, not Google.' : 'Preview changes end when you exit.'}</p>
+          {section !== 'fitness' && (
+            <label className="widget-workouts">
+              <input type="checkbox" checked={hasWorkoutWidget(section, layout)}
+                onChange={event => setLayout(setWorkoutWidget(layout, section, event.target.checked))} />
+              <strong>Recent workouts</strong>
+              <small>Show the latest 3 sessions with expandable details on {sections[section]}.
+                {!shared('workoutCount') && ' Needs Activity access.'}
+              </small>
+            </label>
+          )}
+          {shared('workoutCount') && (
+            <details className="widget-settings">
+              <summary>Find workouts on Endurain</summary>
+              <label className="endurain-address">Endurain web address (optional)
+                <input inputMode="url" placeholder="https://fitness.example.org" autoComplete="off" spellCheck={false}
+                  maxLength={512} value={layout.endurainBaseUrl ?? ''}
+                  onChange={event => setLayout({ ...layout, endurainBaseUrl: event.target.value })} />
+              </label>
+              <p>Show a shortcut on every workout. Opening it sends the workout date to your Endurain server to find that day’s activities. Clear the address to remove the shortcuts.</p>
+            </details>
+          )}
           <details className="widget-settings">
             <summary>Primary goal, activity hours &amp; measurements</summary>
             <div className="widget-fields">
@@ -108,7 +130,7 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
           </details>
           <div className="widget-columns">
             <div>
-              <h3>On this dashboard · {selected.length}</h3>
+              <h3>Key metrics · {selected.length}</h3>
               <ol className="widget-order">
                 {selected.map((key, index) => (
                   <li key={key}>
@@ -123,7 +145,7 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
                 ))}
               </ol>
               {!selected.length && <p>Choose at least one metric.</p>}
-              <Button appearance="transparent" onClick={() => setSelected(panelKeys(section, { ...data, layout: null }))}>Restore default cards</Button>
+              <Button appearance="transparent" onClick={() => setSelected(panelKeys(section, { ...data, layout: null }))}>Restore default metrics</Button>
             </div>
             <div>
               <input type="search" aria-label="Search all metrics" placeholder="Search all metrics" value={query}
