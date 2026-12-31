@@ -37,7 +37,7 @@ function ConnectForm({ api, dashboard, optional = false }: { api: Api; dashboard
             </label>
           ))}
           <p>Only select categories enabled for this installation. Manage existing grants in your Google Account.{' '}
-            <Link href="https://github.com/long2know/google-health-dashboard#enable-gps-tracks" target="_blank" rel="noopener noreferrer">
+            <Link href="https://github.com/long2know/health-dashboard#enable-gps-tracks" target="_blank" rel="noopener noreferrer">
               GPS setup guide
             </Link>
           </p>
@@ -147,25 +147,25 @@ function SetupGuide({ redirectUri }: { redirectUri: string }) {
         </li>
         <li>
           In the Compose <strong>.env</strong> file, set the public URL or mount path, then copy the client ID and secret from Google:
-          <code>GOOGLE_HEALTH_DASHBOARD_BASE_URL</code>
-          <code>GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_ID</code>
-          <code>GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET</code>
+          <code>HEALTH_DASHBOARD_BASE_URL</code>
+          <code>HEALTH_DASHBOARD_GOOGLE_CLIENT_ID</code>
+          <code>HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET</code>
         </li>
         <li>
           List allowed email addresses separated by commas, or use * for all eligible accounts.
-          <code>GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS</code>
+          <code>HEALTH_DASHBOARD_ALLOWED_EMAILS</code>
         </li>
         <li>
           For a new installation only, run <strong>openssl rand -hex 32</strong> on the server and paste the result into:
-          <code>GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY</code>
+          <code>HEALTH_DASHBOARD_ENCRYPTION_KEY</code>
           Keep the same key on upgrades. Existing 32-byte Base64 keys also work.
         </li>
         <li>For optional workout routes, food and hydration, mindfulness, ECG or rhythm widgets, enable the matching read scopes in Data Access. Select them in Reconnect Google Health after sign-in. GPS routes require Activity and <code>https://www.googleapis.com/auth/googlehealth.location.readonly</code></li>
         <li>Recreate the service and open the public address.
-          <code>docker compose up -d --force-recreate --wait google-health-dashboard</code>
+          <code>docker compose up -d --force-recreate --wait health-dashboard</code>
         </li>
       </ol>
-      <Link href="https://github.com/long2know/google-health-dashboard#google-sign-in" target="_blank" rel="noopener noreferrer">Full setup and troubleshooting guide</Link>
+      <Link href="https://github.com/long2know/health-dashboard#google-sign-in" target="_blank" rel="noopener noreferrer">Full setup and troubleshooting guide</Link>
     </>
   );
 }

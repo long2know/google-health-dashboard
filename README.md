@@ -1,4 +1,4 @@
-# Google Health Dashboard
+# Health Dashboard
 
 A self-hosted dashboard for [Google Health](https://developers.google.com/health/), with optional [Withings measurements](#connect-withings) and [Endurain workout details](#connect-endurain). Explore **Today**, **Fitness**, **Sleep** and **Health** with customizable cards, [workouts and route maps](#workouts-and-route-maps), and 7-, 30-, 90- and 365-day trends. The dashboard reads your data without modifying it. Save goals, layouts and optional manual readings on your server. **Preview sample data** uses fictional data in the browser and saves nothing to the server.
 
@@ -6,36 +6,54 @@ One Linux/amd64 container runs ASP.NET Core 11 and serves a TypeScript/React cli
 
 **Already signed in but seeing “Google denied a read”?** Select the project that owns your OAuth client and [enable Google Health API](https://console.cloud.google.com/apis/library/health.googleapis.com). Granting all the permissions on the sign-in screen does **not** enable the API in Google Cloud. Wait a few minutes, then choose **Sync now**. There is no need to disconnect, delete data or replace the key.
 
+## Upgrade from google-health-dashboard
+
+Version 0.7.0 renames the service, image and default URL. **Do not disconnect or generate a new encryption key.** Leave the existing database, session keys and any SQLite sidecar files together.
+
+1. In [Google Auth Platform → Clients](https://console.cloud.google.com/auth/clients), open the existing **Web application** client. Under **Authorized redirect URIs**, select **Add URI**, enter `https://apps.long2know.com/health-dashboard/oauth/google/callback` and save. Keep the old URI until the new one works. To rename the consent screen, change **App name** under [Branding](https://console.cloud.google.com/auth/branding). Do not create a second Google client.
+2. Stop the old service using its original Compose file: `docker compose stop google-health-dashboard`. Back up its `/data` directory. Replace just that service with the new `health-dashboard` definition from `docker-compose.yml`, including the updated health probe `HealthDashboard.Service.dll`. Use `ghcr.io/long2know/health-dashboard:latest`. Do not run the two containers against the same database.
+3. Keep the exact existing bind mount and encryption key. With the supplied Compose file and the previous default directory, set these in the same `.env` as `DOCKER_DATA`:
+
+   ```dotenv
+   HEALTH_DASHBOARD_BASE_URL=/health-dashboard
+   HEALTH_DASHBOARD_DATA_DIR=${DOCKER_DATA}/google-health-dashboard/data
+   ```
+
+   A custom stack can keep its current `…:/data` line. The service opens `google-health-dashboard.sqlite` in place when `health-dashboard.sqlite` doesn't exist. Its first write separates the old encrypted account into metadata and encrypted daily records in a single transaction. Restore the backup before downgrading. New installations use `health-dashboard.sqlite`.
+
+   The new Compose variables start with `HEALTH_DASHBOARD_`. Existing `GOOGLE_HEALTH_DASHBOARD_` credentials, allowlist, key, timeouts, port, bind address, UID, GID and Endurain settings also work. In custom Compose files change `GoogleHealthDashboard__BaseUrl` to `HealthDashboard__BaseUrl: /health-dashboard`; other `GoogleHealthDashboard__...` keys are still accepted. Leave provider-specific `Google` sections in place.
+4. Update the nginx location to `/health-dashboard/` using `deploy/nginx/health-dashboard.conf`, keeping your existing upstream port. Check and reload nginx. Run `docker compose up -d --pull always --wait health-dashboard`. Open **https://apps.long2know.com/health-dashboard/**. Sign in on the new path with the same account; existing provider grants can be reused. Check your saved widgets and **Sync history**, then [import older history](#import-older-history) or [connect Withings](#connect-withings).
+
 ## Run with Docker Compose
 
 1. Copy `docker-compose.yml` and `.env.example` to the server. Copy `.env.example` to `.env`, restrict it to the operator and set `DOCKER_DATA` to an absolute path.
 2. Create the bind directory, writable by the configured UID and GID. With the sample defaults:
 
    ```sh
-   sudo install -d -m 0700 -o 1000 -g 1000 /srv/docker/google-health-dashboard/data
+   sudo install -d -m 0700 -o 1000 -g 1000 /srv/docker/health-dashboard/data
    ```
 
 3. Follow [Google sign-in](#google-sign-in) below, or leave credentials blank to preview the app. Run these commands from the Compose directory:
 
    ```sh
-   docker compose up -d --pull always --wait google-health-dashboard
+   docker compose up -d --pull always --wait health-dashboard
    ```
 
-The default image is `ghcr.io/long2know/google-health-dashboard:latest`. To pin a build, set `GOOGLE_HEALTH_DASHBOARD_PRODUCTION_IMAGE` to the image with `:sha-<full-commit-sha>` or `@sha256:<digest>`. The application listens on `3000` inside the container. Compose publishes `127.0.0.1:8940` by default; change `GOOGLE_HEALTH_DASHBOARD_HOST_PORT` or `GOOGLE_HEALTH_DASHBOARD_BIND_ADDRESS` as needed. `GET <mount>/api/version` reports the running version.
+The default image is `ghcr.io/long2know/health-dashboard:latest`. To pin a build, set `HEALTH_DASHBOARD_PRODUCTION_IMAGE` to the image with `:sha-<full-commit-sha>` or `@sha256:<digest>`. The application listens on `3000` inside the container. Compose publishes `127.0.0.1:8940` by default; change `HEALTH_DASHBOARD_HOST_PORT` or `HEALTH_DASHBOARD_BIND_ADDRESS` as needed. `GET <mount>/api/version` reports the running version.
 
 To upgrade or apply changes to `.env`, keep the existing `/data` bind mount and encryption key. Recreate just this service; a restart alone does not load changed environment variables:
 
 ```sh
-docker compose up -d --pull always --force-recreate --wait google-health-dashboard
+docker compose up -d --pull always --force-recreate --wait health-dashboard
 ```
 
 ### Reverse proxy
 
-The default address is **https://apps.long2know.com/google-health-dashboard/**. Include `deploy/nginx/google-health-dashboard.conf` inside the existing HTTPS `server` block. Preserve the mount in `proxy_pass` and do not put a second login in front of the app or its callback. For nginx running in another container, join both containers to a private network and use `http://google-health-dashboard:3000` instead of loopback.
+The default address is **https://apps.long2know.com/health-dashboard/**. Include `deploy/nginx/health-dashboard.conf` inside the existing HTTPS `server` block. Preserve the mount in `proxy_pass` and do not put a second login in front of the app or its callback. For nginx running in another container, join both containers to a private network and use `http://health-dashboard:3000` instead of loopback.
 
-For a shared Compose stack using `8932:3000`, set `GOOGLE_HEALTH_DASHBOARD_HOST_PORT=8932` if needed and use `proxy_pass http://127.0.0.1:8932;` in host nginx. Do **not** add `:8932` or `:3000` to the public redirect URI. Validate the configuration with `nginx -t` before reloading nginx.
+For a shared Compose stack using `8932:3000`, set `HEALTH_DASHBOARD_HOST_PORT=8932` if needed and use `proxy_pass http://127.0.0.1:8932;` in host nginx. Do **not** add `:8932` or `:3000` to the public redirect URI. Validate the configuration with `nginx -t` before reloading nginx.
 
-`GOOGLE_HEALTH_DASHBOARD_BASE_URL` is the only public URL setting. A path such as `/google-health-dashboard` or `/` uses `https://apps.long2know.com` as its origin. For a different server, provide the complete external address, for example `https://example.org/apps/health` or `https://health.example.org/`. An HTTP URL is accepted only on loopback. Paths and OAuth redirects are resolved at startup, not during the client build. Recreate the container and update the authorized redirect URI after moving the app.
+`HEALTH_DASHBOARD_BASE_URL` is the only public URL setting. A path such as `/health-dashboard` or `/` uses `https://apps.long2know.com` as its origin. For a different server, provide the complete external address, for example `https://example.org/apps/health` or `https://health.example.org/`. An HTTP URL is accepted only on loopback. Paths and OAuth redirects are resolved at startup, not during the client build. Recreate the container and update the authorized redirect URI after moving the app.
 
 ### Google sign-in
 
@@ -55,23 +73,23 @@ For a shared Compose stack using `8932:3000`, set `GOOGLE_HEALTH_DASHBOARD_HOST_
 5. In [Clients](https://console.cloud.google.com/auth/clients), select **Create client → Web application**, or edit an existing web client. Leave **Authorized JavaScript origins** blank for this app and leave the AI-powered agent option off. Under **Authorized redirect URIs**, click **Add URI** and enter the exact public callback, including the mount and no trailing slash:
 
    ```text
-   https://apps.long2know.com/google-health-dashboard/oauth/google/callback
+   https://apps.long2know.com/health-dashboard/oauth/google/callback
    ```
 
    A client can list multiple exact callback URLs, not wildcards. For independent apps, consider separate Google Cloud projects: [revoking access](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) on disconnect affects that user's grants across all clients in the project.
 
 6. Click **Create** or **Save**. Copy the **Client ID** and **Client secret** when shown. These identify the web app, not a personal Google password or API key. For a new installation only, generate a separate encryption key **on your server** with `openssl rand -hex 32`. Paste the output, not the command, into `.env`. Existing 32-byte Base64 keys from `openssl rand -base64 32` work too. Keep your original key and back it up separately from the database.
-7. Set these five dashboard entries in `.env` next to your Compose file. Replace the examples with your values. Compose maps them to the `GoogleHealthDashboard__...` settings; no extra origin or proxy authentication variable is necessary.
+7. Set these five dashboard entries in `.env` next to your Compose file. Replace the examples with your values. Compose maps them to the `HealthDashboard__...` settings; no extra origin or proxy authentication variable is necessary.
 
    ```dotenv
-   GOOGLE_HEALTH_DASHBOARD_BASE_URL=/google-health-dashboard
-   GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_ID=replace-with-web-client-id.apps.googleusercontent.com
-   GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET=replace-with-google-client-secret
-   GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS=alice@example.org,bob@example.org
-   GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY=replace-with-the-64-hex-characters
+   HEALTH_DASHBOARD_BASE_URL=/health-dashboard
+   HEALTH_DASHBOARD_GOOGLE_CLIENT_ID=replace-with-web-client-id.apps.googleusercontent.com
+   HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET=replace-with-google-client-secret
+   HEALTH_DASHBOARD_ALLOWED_EMAILS=alice@example.org,bob@example.org
+   HEALTH_DASHBOARD_ENCRYPTION_KEY=replace-with-the-64-hex-characters
    ```
 
-   `GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS` accepts a comma-separated, case-insensitive list of verified addresses or `*` for **any eligible Google account**. Blank disables sign-in. `*` does not bypass Google's test-user list or allow users to see one another's data.
+   `HEALTH_DASHBOARD_ALLOWED_EMAILS` accepts a comma-separated, case-insensitive list of verified addresses or `*` for **any eligible Google account**. Blank disables sign-in. `*` does not bypass Google's test-user list or allow users to see one another's data.
 
 8. Recreate the service as shown above. Open the **public** address, click **Continue with Google**, and grant at least one category. The first sync starts automatically. Use **Sync now** to retry, or **Reconnect Google Health** in the account menu to change permissions or renew expired access.
 
@@ -107,7 +125,7 @@ Open **Sync history** (or **Fitness → Manage history**), select a longer rolli
 
 The first sync after an upgrade keeps existing readings and checks the latest seven days first. Older versions didn't record which metric reads succeeded, so the service verifies older dates once. It works backwards, prioritizing 14-day workout batches, then importing other metrics in batches of up to 28 days. The [Google Health API](https://developers.google.com/health/endpoints#query-historical-data) permits history before the app was connected. Limits of 14 and 90 days apply to individual aggregation requests, not the lifetime of your account. Exercise and sleep can return multiple pages of up to 25 sessions.
 
-Both **Sync now** and scheduled runs revisit the latest three calendar days for late readings, edits and deletions. Older dates are only read for missing metric ranges. A planned pause near the time limit leaves the remaining work for the next scheduled sync or **Resume import**. Keep the browser closed if you like. The server uses the sign-in time zone for today and hourly charts and Google's civil dates for daily summaries. Set `GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES` to 15–1440 (default `60`) or `0` to disable the schedule.
+Both **Sync now** and scheduled runs revisit the latest three calendar days for late readings, edits and deletions. Older dates are only read for missing metric ranges. A planned pause near the time limit leaves the remaining work for the next scheduled sync or **Resume import**. Keep the browser closed if you like. The server uses the sign-in time zone for today and hourly charts and Google's civil dates for daily summaries. Set `HEALTH_DASHBOARD_SYNC_MINUTES` to 15–1440 (default `60`) or `0` to disable the schedule.
 
 In **Fitness → All workouts**, use year, month and activity filters or page through the log. The coverage dates describe successful reads, not how many days included sessions. If a workout was corrected or added to Google outside the usual three-day overlap, use **Recheck workouts**. This requests older exercise summaries again, not a reset of other history. Routes and chart samples are still loaded on demand.
 
@@ -115,8 +133,8 @@ In **Fitness → All workouts**, use year, month and activity filters or page th
 
 Google sign-in remains the dashboard login. Withings is an optional additional source for blood pressure (mmHg), bone mass (kg) and body water mass (kg, not water consumed). No Android exporter, Health Connect bridge, Drive access or webhook is needed.
 
-1. Register an application for the public API in the [Withings developer dashboard](https://developer.withings.com/dashboard/). The [API plan](https://developer.withings.com/developer-guide/v3/withings-solutions/withings-api-plans/) describes account eligibility. Set the callback URL to the exact one shown under **Profile → Withings**, by default `https://apps.long2know.com/google-health-dashboard/oauth/withings/callback`. This is an OAuth callback, not a notification endpoint.
-2. Set `HEALTH_DASHBOARD_WITHINGS_CLIENT_ID` and `HEALTH_DASHBOARD_WITHINGS_CLIENT_SECRET` in the server's `.env`. Recreate the service. Do not put secrets in a URL or the web client.
+1. Register an application for the public API in the [Withings developer dashboard](https://developer.withings.com/dashboard/). The [API plan](https://developer.withings.com/developer-guide/v3/withings-solutions/withings-api-plans/) describes account eligibility. Set the callback URL to the exact one shown under **Profile → Withings**, by default `https://apps.long2know.com/health-dashboard/oauth/withings/callback`. This is an OAuth callback, not a notification endpoint.
+2. Set `HEALTH_DASHBOARD_WITHINGS_CLIENT_ID` and `HEALTH_DASHBOARD_WITHINGS_CLIENT_SECRET` in the server's `.env`. The supplied Compose service maps those to `HealthDashboard__Withings__ClientId` and `HealthDashboard__Withings__ClientSecret` under `environment`; include both mappings in custom stacks. Recreate the service. Do not put secrets in a URL or the web client.
 3. In **Profile**, choose **Connect Withings** and authorize `user.metrics`. After the redirect, the first import starts automatically. Subsequent imports run alongside Google sync with independent progress and errors. Check **Profile** for the last successful sync or reconnect there if a grant expired.
 4. **Health → Withings readings** shows individual readings for the selected day and the preceding 30 days. In **Customize**, pin systolic or diastolic pressure, bone mass or body water for daily trends. Charts use the last complete BP pair and last scale reading for each metric per day. Entered values take precedence for that day's chart; clearing a manual entry restores the imported value.
 
@@ -139,7 +157,7 @@ If you already sync **Google Health → Strava → Endurain**, keep doing so. Go
 
 The backend uses the [v0.22.5 owner list](https://github.com/endurain-project/endurain/blob/34b4a6da759545c4ccb33938279b53f97a94be7b/backend/app/modules/activities/activity/router.py#L42-L81) and [activity streams](https://github.com/endurain-project/endurain/blob/34b4a6da759545c4ccb33938279b53f97a94be7b/backend/app/modules/activities/activity_streams/router.py) (`GET /api/v1/activities`, `GET /api/v1/activities/{id}/streams`, up to 2,400 samples). It reads one matched activity's source information when needed. Requests include the key in `X-API-Key`, not the URL. Automatic matching sends a three-day date window, not your Google account, workout ID or coordinates. There are no Endurain background syncing or upload jobs. The dashboard does not store returned tracks or activity streams in SQLite.
 
-Public HTTPS sites on port 443 need no additional configuration. **Private DNS, a private network, or a custom HTTPS port:** explicitly pin the exact Endurain site as the only allowed API destination. In the included Compose stack set `GOOGLE_HEALTH_DASHBOARD_ENDURAIN_TRUSTED_BASE_URL=https://fitness.example.org`. In an existing custom Compose service add `GoogleHealthDashboard__Endurain__TrustedBaseUrl: https://fitness.example.org` under `environment` and recreate the service. The Profile URL must match; normal certificate validation still applies. No API key belongs in Compose. Without this setting, local/private addresses are blocked. Redirects are never followed.
+Public HTTPS sites on port 443 need no additional configuration. **Private DNS, a private network, or a custom HTTPS port:** explicitly pin the exact Endurain site as the only allowed API destination. In the included Compose stack set `HEALTH_DASHBOARD_ENDURAIN_TRUSTED_BASE_URL=https://fitness.example.org`. In an existing custom Compose service add `HealthDashboard__Endurain__TrustedBaseUrl: https://fitness.example.org` under `environment` and recreate the service. The Profile URL must match; normal certificate validation still applies. No API key belongs in Compose. Without this setting, local/private addresses are blocked. Redirects are never followed.
 
 ### Enable GPS tracks
 
@@ -228,7 +246,7 @@ Sync runs on the server, with one job per account. **Sync now** joins an active 
 
 The server reads up to three Google metrics concurrently and paces large imports. Each metric is applied only after all pages for that batch succeed. An authoritative empty response clears stale values in the requested range; a failed page never does. Google transient errors get one retry with backoff for that request. Completed batches and their date coverage are saved together, even if the next batch fails or the service restarts. A partial sync keeps previous readings for unsuccessful metrics and does not move the last full sync time. **Sync now** resumes unfinished ranges; a manual `POST /api/sync` can also take `{"historyDays":365}` to extend the window, or `{"recheckWorkouts":true}` to recheck exercise history.
 
-Defaults: **30 seconds per Google request** and **240 seconds for the sync**. The new defaults work with existing Compose services. The included Compose file supports `GOOGLE_HEALTH_DASHBOARD_GOOGLE_TIMEOUT_SECONDS` (5–120) and `GOOGLE_HEALTH_DASHBOARD_SYNC_TIMEOUT_SECONDS` (30–900). For a custom Compose file the corresponding `environment` keys are `GoogleHealthDashboard__Google__TimeoutSeconds` and `GoogleHealthDashboard__SyncTimeoutSeconds`. The request timeout must be shorter than the sync deadline. Recreate the service after changing these settings.
+Defaults: **30 seconds per Google request** and **240 seconds for the sync**. The new defaults work with existing Compose services. The included Compose file supports `HEALTH_DASHBOARD_GOOGLE_TIMEOUT_SECONDS` (5–120) and `HEALTH_DASHBOARD_SYNC_TIMEOUT_SECONDS` (30–900). For a custom Compose file the corresponding `environment` keys are `HealthDashboard__Google__TimeoutSeconds` and `HealthDashboard__SyncTimeoutSeconds`. The request timeout must be shorter than the sync deadline. Recreate the service after changing these settings.
 
 | Symptom | What to do |
 | --- | --- |
@@ -245,14 +263,14 @@ Defaults: **30 seconds per Google request** and **240 seconds for the sync**. Th
 For the operator, sign-in failures and failed sync operations also produce warnings in the container logs:
 
 ```sh
-docker compose logs --since 1h --timestamps google-health-dashboard
+docker compose logs --since 1h --timestamps health-dashboard
 ```
 
 Sync warnings identify the trigger, outcome, operation, status, reason and duration without email addresses, tokens, readings or Google's raw response. There is no public diagnostics endpoint or external analytics service. The container health probe checks that the web service responds, not that a user's Google permissions are working.
 
 ## Sync and data handling
 
-The service stores each user's email, Google tokens, optional Withings tokens, time zone, recent sync history, checked ranges, layout, goals, manual entries, optional Endurain site/key and activity links in encrypted account metadata in `/data/google-health-dashboard.sqlite`. Daily chart values, estimates, hourly summaries, sleep timelines, Withings readings and workout summaries (including exercise IDs, start times and GPS availability) are encrypted separately per day. Only changed days are rewritten. A hash of Google's stable account ID and the calendar day number are used as database indexes and bound to the encrypted content. The key comes from the environment, not the SQLite database. `/data/keys` stores ASP.NET session-protection keys. Protect the volume and backups, and keep operator secrets out of source control. No provider token or stored Endurain key is sent to the React client.
+The service stores each user's email, Google tokens, optional Withings tokens, time zone, recent sync history, checked ranges, layout, goals, manual entries, optional Endurain site/key and activity links in encrypted account metadata in `/data/health-dashboard.sqlite`. Daily chart values, estimates, hourly summaries, sleep timelines, Withings readings and workout summaries (including exercise IDs, start times and GPS availability) are encrypted separately per day. Only changed days are rewritten. A hash of Google's stable account ID and the calendar day number are used as database indexes and bound to the encrypted content. The key comes from the environment, not the SQLite database. `/data/keys` stores ASP.NET session-protection keys. Protect the volume and backups, and keep operator secrets out of source control. No provider token or stored Endurain key is sent to the React client.
 
 **Sign out** ends the dashboard session, not the user's Google session or background sync. **Disconnect and delete data** removes the local record and requests revocation of Google's grant. It never modifies the source health history. If revocation fails, remove the dashboard from [Google Account connections](https://myaccount.google.com/connections). Removing someone from the allowlist stops access and sync but does not erase their record. Disconnect before removing an account if deletion is desired.
 
@@ -266,18 +284,18 @@ With .NET 11 SDK and Node 24 or newer:
 (cd client && npm ci && npm run lint && npm test && npm run build)
 dotnet restore --locked-mode
 dotnet test -c Release --no-restore
-GoogleHealthDashboard__BaseUrl=http://localhost:3000/google-health-dashboard \
-  dotnet run --project GoogleHealthDashboard.Service -c Release --no-launch-profile
+HealthDashboard__BaseUrl=http://localhost:3000/health-dashboard \
+  dotnet run --project HealthDashboard.Service -c Release --no-launch-profile
 ```
 
-Open `http://localhost:3000/google-health-dashboard/`. Direct .NET runs use the `GoogleHealthDashboard__...` keys in the Compose service rather than reading `.env`. For local Google sign-in use the corresponding localhost callback in a development Google project. The test suite uses simulated Google responses, not real accounts.
+Open `http://localhost:3000/health-dashboard/`. Direct .NET runs use the `HealthDashboard__...` keys in the Compose service rather than reading `.env`. For local Google sign-in use the corresponding localhost callback in a development Google project. The test suite uses simulated Google responses, not real accounts.
 
 To build and run the image locally without pulling from GHCR:
 
 ```sh
-docker build --platform linux/amd64 -t google-health-dashboard:local .
-GOOGLE_HEALTH_DASHBOARD_PRODUCTION_IMAGE=google-health-dashboard:local \
-  GOOGLE_HEALTH_DASHBOARD_PULL_POLICY=never docker compose up -d --wait
+docker build --platform linux/amd64 -t health-dashboard:local .
+HEALTH_DASHBOARD_PRODUCTION_IMAGE=health-dashboard:local \
+  HEALTH_DASHBOARD_PULL_POLICY=never docker compose up -d --wait
 ```
 
-The [publish workflow](.github/workflows/publish.yml) builds and tests on pull requests and `main`. On `main` it pushes the tested image to GHCR with commit and `latest` tags and checks anonymous pull access. The [dashboard package](https://github.com/long2know/google-health-dashboard/pkgs/container/google-health-dashboard) is public; pulling it does not require a registry login.
+The [publish workflow](.github/workflows/publish.yml) builds and tests on pull requests and `main`. On `main` it pushes the tested image to GHCR with commit and `latest` tags and checks anonymous pull access. The [dashboard package](https://github.com/long2know/health-dashboard/pkgs/container/health-dashboard) is public; pulling it does not require a registry login.

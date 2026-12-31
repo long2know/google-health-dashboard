@@ -1,5 +1,5 @@
 {
-  "name": "google-health-dashboard-client",
+  "name": "health-dashboard-client",
   "private": true,
   "type": "module",
   "engines": {

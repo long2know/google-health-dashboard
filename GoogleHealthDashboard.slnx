@@ -1,4 +1,0 @@
-<Solution>
-  <Project Path="GoogleHealthDashboard.Service/GoogleHealthDashboard.Service.csproj" />
-  <Project Path="GoogleHealthDashboard.Tests/GoogleHealthDashboard.Tests.csproj" />
-</Solution>

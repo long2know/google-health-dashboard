@@ -34,12 +34,13 @@ const options = [
   ['dark', 'Dark', WeatherMoon20Regular],
 ] as const;
 type Preference = (typeof options)[number][0];
-const key = 'google-health-dashboard.appearance';
+const key = 'health-dashboard.appearance';
+const legacyKey = 'google-health-dashboard.appearance';
 const system = window.matchMedia('(prefers-color-scheme: dark)');
 
 function readPreference(): Preference {
   try {
-    const value = window.localStorage.getItem(key);
+    const value = window.localStorage.getItem(key) ?? window.localStorage.getItem(legacyKey);
     if (value === 'light' || value === 'dark') return value;
   } catch { /* Storage can be disabled. */ }
   return 'system';
@@ -64,6 +65,7 @@ export function useAppearance() {
     try {
       if (value === 'system') window.localStorage.removeItem(key);
       else window.localStorage.setItem(key, value);
+      window.localStorage.removeItem(legacyKey);
     } catch { /* Keep the in-memory selection. */ }
   }
 

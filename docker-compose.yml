@@ -1,35 +1,35 @@
 services:
-  google-health-dashboard:
-    image: ${GOOGLE_HEALTH_DASHBOARD_PRODUCTION_IMAGE:-ghcr.io/long2know/google-health-dashboard:latest}
-    container_name: google-health-dashboard
+  health-dashboard:
+    image: ${HEALTH_DASHBOARD_PRODUCTION_IMAGE:-ghcr.io/long2know/health-dashboard:latest}
+    container_name: health-dashboard
     platform: linux/amd64
-    pull_policy: ${GOOGLE_HEALTH_DASHBOARD_PULL_POLICY:-always}
+    pull_policy: ${HEALTH_DASHBOARD_PULL_POLICY:-always}
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
-    user: "${GOOGLE_HEALTH_DASHBOARD_UID:-1000}:${GOOGLE_HEALTH_DASHBOARD_GID:-1000}"
+    user: "${HEALTH_DASHBOARD_UID:-${GOOGLE_HEALTH_DASHBOARD_UID:-1000}}:${HEALTH_DASHBOARD_GID:-${GOOGLE_HEALTH_DASHBOARD_GID:-1000}}"
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      GoogleHealthDashboard__BaseUrl: "${GOOGLE_HEALTH_DASHBOARD_BASE_URL:-${BASE_URL:-/google-health-dashboard}}"
-      GoogleHealthDashboard__Google__ClientId: "${GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_ID:-}"
-      GoogleHealthDashboard__Google__ClientSecret: "${GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET:-}"
-      GoogleHealthDashboard__Google__AllowedEmails: "${GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS:-}"
-      GoogleHealthDashboard__EncryptionKey: "${GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY:-}"
-      GoogleHealthDashboard__SyncMinutes: "${GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES:-60}"
-      GoogleHealthDashboard__SyncTimeoutSeconds: "${GOOGLE_HEALTH_DASHBOARD_SYNC_TIMEOUT_SECONDS:-240}"
-      GoogleHealthDashboard__Google__TimeoutSeconds: "${GOOGLE_HEALTH_DASHBOARD_GOOGLE_TIMEOUT_SECONDS:-30}"
-      GoogleHealthDashboard__Endurain__TrustedBaseUrl: "${GOOGLE_HEALTH_DASHBOARD_ENDURAIN_TRUSTED_BASE_URL:-}"
-      GoogleHealthDashboard__Withings__ClientId: "${HEALTH_DASHBOARD_WITHINGS_CLIENT_ID:-}"
-      GoogleHealthDashboard__Withings__ClientSecret: "${HEALTH_DASHBOARD_WITHINGS_CLIENT_SECRET:-}"
-      GoogleHealthDashboard__SqlitePath: /data/google-health-dashboard.sqlite
+      HealthDashboard__BaseUrl: "${HEALTH_DASHBOARD_BASE_URL:-${BASE_URL:-/health-dashboard}}"
+      HealthDashboard__Google__ClientId: "${HEALTH_DASHBOARD_GOOGLE_CLIENT_ID:-${GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_ID:-}}"
+      HealthDashboard__Google__ClientSecret: "${HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET:-${GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET:-}}"
+      HealthDashboard__Google__AllowedEmails: "${HEALTH_DASHBOARD_ALLOWED_EMAILS:-${GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS:-}}"
+      HealthDashboard__EncryptionKey: "${HEALTH_DASHBOARD_ENCRYPTION_KEY:-${GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY:-}}"
+      HealthDashboard__SyncMinutes: "${HEALTH_DASHBOARD_SYNC_MINUTES:-${GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES:-60}}"
+      HealthDashboard__SyncTimeoutSeconds: "${HEALTH_DASHBOARD_SYNC_TIMEOUT_SECONDS:-${GOOGLE_HEALTH_DASHBOARD_SYNC_TIMEOUT_SECONDS:-240}}"
+      HealthDashboard__Google__TimeoutSeconds: "${HEALTH_DASHBOARD_GOOGLE_TIMEOUT_SECONDS:-${GOOGLE_HEALTH_DASHBOARD_GOOGLE_TIMEOUT_SECONDS:-30}}"
+      HealthDashboard__Endurain__TrustedBaseUrl: "${HEALTH_DASHBOARD_ENDURAIN_TRUSTED_BASE_URL:-${GOOGLE_HEALTH_DASHBOARD_ENDURAIN_TRUSTED_BASE_URL:-}}"
+      HealthDashboard__Withings__ClientId: "${HEALTH_DASHBOARD_WITHINGS_CLIENT_ID:-}"
+      HealthDashboard__Withings__ClientSecret: "${HEALTH_DASHBOARD_WITHINGS_CLIENT_SECRET:-}"
+      HealthDashboard__SqlitePath: /data/health-dashboard.sqlite
     ports:
-      - "${GOOGLE_HEALTH_DASHBOARD_BIND_ADDRESS:-127.0.0.1}:${GOOGLE_HEALTH_DASHBOARD_HOST_PORT:-8940}:3000"
+      - "${HEALTH_DASHBOARD_BIND_ADDRESS:-${GOOGLE_HEALTH_DASHBOARD_BIND_ADDRESS:-127.0.0.1}}:${HEALTH_DASHBOARD_HOST_PORT:-${GOOGLE_HEALTH_DASHBOARD_HOST_PORT:-8940}}:3000"
     volumes:
-      - "${DOCKER_DATA:?Set DOCKER_DATA in .env}/google-health-dashboard/data:/data"
+      - "${HEALTH_DASHBOARD_DATA_DIR:-${DOCKER_DATA:?Set DOCKER_DATA in .env}/health-dashboard/data}:/data"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     healthcheck:
-      test: ["CMD", "dotnet", "GoogleHealthDashboard.Service.dll", "--health-probe"]
+      test: ["CMD", "dotnet", "HealthDashboard.Service.dll", "--health-probe"]
       interval: 10s
       timeout: 4s
       start_period: 30s

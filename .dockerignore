@@ -1,9 +1,9 @@
 **
 !Directory.Build.props
 !global.json
-!GoogleHealthDashboard.slnx
-!GoogleHealthDashboard.Service/
-!GoogleHealthDashboard.Tests/
+!HealthDashboard.slnx
+!HealthDashboard.Service/
+!HealthDashboard.Tests/
 !client/
 **/bin
 **/obj

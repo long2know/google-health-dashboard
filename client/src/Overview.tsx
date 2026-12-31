@@ -34,7 +34,7 @@ function Availability({ section }: { section: Section }) {
     <details className="coverage">
       <summary>Data sources &amp; differences from Android</summary>
       <p>{note[section]} Missing readings aren’t counted as zero. Device and account support varies.</p>
-      <a href="https://github.com/long2know/google-health-dashboard#android-dashboard-coverage" rel="noopener noreferrer" target="_blank">
+      <a href="https://github.com/long2know/health-dashboard#android-dashboard-coverage" rel="noopener noreferrer" target="_blank">
         See metric definitions and availability
       </a>
     </details>
