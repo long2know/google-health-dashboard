@@ -1,5 +1,6 @@
-import type { AndroidReadings, Dashboard, HistoryProgress, Layout } from './health.ts';
+import type { AndroidReadings, Dashboard, EndurainProgress, HistoryProgress, Layout, WithingsStatus } from './health.ts';
 import type { EndurainActivity, WorkoutLinks, WorkoutRoute, WorkoutTelemetry } from './exercise.ts';
+import type { BoardChange, Leaderboard } from './leaderboard.ts';
 
 export function createApi(basePath: string, send: typeof fetch = fetch) {
   const base = basePath.replace(/\/+$/, '');
@@ -30,16 +31,24 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     connectAction: `${base}/api/google/connect`,
     callbackPath: `${base}/oauth/google/callback`,
     dashboard: () => load('dashboard', 'GET'),
+    async stepLeaderboard(signal?: AbortSignal): Promise<Leaderboard> {
+      return (await request('leaderboard', 'GET', undefined, signal)).json();
+    },
+    async updateLeaderboard(change: BoardChange): Promise<Leaderboard> {
+      return (await request('leaderboard', 'POST', change)).json();
+    },
     saveLayout: (layout: Layout) => request('layout', 'POST', layout),
     saveAndroid: (readings: AndroidReadings) => request('android-readings', 'POST', readings),
     saveWorkoutLinks: (id: string, links: WorkoutLinks) => request('workouts/links', 'POST', { id, links }),
     connectEndurain: (baseUrl: string, apiKey: string) => request('endurain/connect', 'POST', { baseUrl, apiKey }),
     disconnectEndurain: () => request('endurain/disconnect', 'POST'),
+    syncEndurain: (historyDays?: number) => load('endurain/sync', 'POST', { historyDays }),
     async connectWithings(): Promise<string> {
       const response = await request('withings/connect', 'POST');
       return (await response.json()).url;
     },
     disconnectWithings: () => load('withings/disconnect', 'POST'),
+    syncWithings: (historyDays?: number) => load('withings/sync', 'POST', { historyDays }),
     async endurainActivity(id: string, signal: AbortSignal): Promise<EndurainActivity | null> {
       const response = await request('workouts/endurain', 'POST', { id }, signal);
       return (await response.json()).activity;
@@ -51,7 +60,10 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
       return (await request('workouts/route', 'POST', { id }, signal)).json();
     },
     sync: (options?: { historyDays?: number; recheckWorkouts?: boolean }) => load('sync', 'POST', options),
-    async syncStatus(signal: AbortSignal): Promise<{ syncRunning: boolean; historyProgress?: HistoryProgress | null }> {
+    async syncStatus(signal: AbortSignal): Promise<{
+      syncRunning: boolean; googleRunning?: boolean; withingsRunning?: boolean; endurainRunning?: boolean;
+      withings?: WithingsStatus | null; endurain?: EndurainProgress | null; historyProgress?: HistoryProgress | null;
+    }> {
       const response = await request('sync/status', 'GET', undefined, signal);
       return response.json();
     },

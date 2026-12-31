@@ -1,3 +1,4 @@
+.workout-attribution { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .workout-tools {
   display: flex;
   flex-wrap: wrap;
@@ -24,6 +25,9 @@
 }
 .workout-tools button:hover, .route-access button:hover { box-shadow: inset 0 0 0 1px currentColor; }
 .route-access, .workout-links { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
+.workout-shortcuts { row-gap: 0; }
+.workout-links.workout-shortcuts > a { min-height: 34px; font-size: 13px; }
+.workout-links a:focus-visible { outline: 2px solid var(--focus); }
 .workout-dialog.connection-panel.fui-DialogSurface { width: calc(100% - 28px); max-width: 1320px; overflow-wrap: anywhere; }
 .workout-dialog .fui-DialogBody { max-height: calc(100dvh - 96px); }
 .workout-dialog .fui-DialogContent { min-width: 0; padding: 4px 10px 8px 2px; }
@@ -60,8 +64,11 @@
 .endurain-profile h2 { margin-top: 16px; }
 .endurain-profile .panel-content { overflow-wrap: anywhere; }
 .endurain-profile output { color: var(--teal); }
+.activity-link-editor .panel-content { grid-template-columns: minmax(0, 1fr); min-width: 0; padding-inline: 3px; overflow-wrap: anywhere; }
 .activity-link-editor label, .endurain-profile label { display: grid; gap: 6px; min-width: 0; }
-.activity-link-editor input, .endurain-profile input {
+.activity-link-editor label.activity-separate { display: flex; align-items: center; min-height: 40px; gap: 10px; font-weight: 700; }
+.activity-separate input { width: 18px; height: 18px; margin: 0; accent-color: var(--teal); }
+.activity-link-editor input:not([type='checkbox']), .activity-link-editor select, .endurain-profile input {
   width: 100%;
   min-width: 0;
   height: 42px;
@@ -72,4 +79,4 @@
   border-radius: 10px;
   font: inherit;
 }
-.activity-link-editor input:focus-visible, .endurain-profile input:focus-visible { outline: 2px solid var(--focus); }
+.activity-link-editor :is(input, select):focus-visible, .endurain-profile input:focus-visible { outline: 2px solid var(--focus); }

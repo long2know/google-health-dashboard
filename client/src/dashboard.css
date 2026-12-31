@@ -92,7 +92,7 @@
 [data-category='nutrition'] { --accent: var(--zone); }
 [data-category='mindfulness'] { --accent: var(--activity); }
 [data-category='ecg'], [data-category='rhythm'] { --accent: var(--heart); }
-[data-category='android'] { --accent: var(--distance); }
+[data-category='android'], [data-category='withings'] { --accent: var(--distance); }
 .phone-values { background: var(--surface); padding: clamp(14px, 2vw, 28px); border-radius: 22px; border: 1px solid var(--border); }
 .phone-values h2 { display: flex; align-items: center; gap: 8px; }
 .phone-values p { font-size: 13px; }
@@ -139,6 +139,8 @@
 .workout-history .fui-Button { color: var(--teal); }
 .trend-head { flex-wrap: wrap; }
 .trend-head .range-switch { flex-shrink: 0; }
+.trend-source { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; margin-top: 12px; }
+.trend-source select { min-width: 0; font: inherit; background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: 10px; padding: 7px; }
 .range-switch button { white-space: nowrap; }
 .metric-note { margin-top: 10px; font-size: 13px; max-width: 86ch; }
 .coverage { margin-top: 22px; font-size: 14px; color: var(--muted); }
@@ -166,6 +168,8 @@
 .endurain-address + p { font-size: 13px; }
 .workout-preferences { display: grid; gap: 8px; }
 .workout-preferences label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.workout-preferences label:has(select) { flex-wrap: wrap; }
+.workout-preferences select { min-width: 0; max-width: 100%; }
 .workout-preferences input { width: 18px; height: 18px; accent-color: var(--teal); flex: none; }
 .workout-preferences p { font-size: 13px; }
 .widget-fields { margin-top: 14px; gap: 12px; }

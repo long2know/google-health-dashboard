@@ -18,7 +18,7 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace HealthDashboard.Tests;
 
-public sealed class SignInTests : IAsyncLifetime
+public sealed partial class SignInTests : IAsyncLifetime
 {
     private const string Origin = "https://apps.long2know.com";
     private const string Base = Origin + "/health-dashboard/";
@@ -488,21 +488,25 @@ public sealed class SignInTests : IAsyncLifetime
         Assert.Equal(0, google.EndurainCalls);
         google.ExpectedKey = key;
         Assert.Equal(HttpStatusCode.NoContent, (await Connect(site, key)).StatusCode);
-        Assert.Equal(1, google.EndurainCalls);
+        await WaitForImports();
+        Assert.Equal(2, google.EndurainCalls);
         var rejected = await Connect(site, key + "wrong");
         Assert.Equal(HttpStatusCode.BadGateway, rejected.StatusCode);
         Assert.DoesNotContain(key, await rejected.Content.ReadAsStringAsync());
         var view = await Dashboard(sync: true);
         Assert.Equal(site, view.GetProperty("endurainUrl").GetString());
+        Assert.Equal(1, view.GetProperty("endurain").GetProperty("matched").GetInt32());
         Assert.DoesNotContain(key, view.GetRawText());
         Assert.DoesNotContain(key, Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Database)));
         Assert.Equal(JsonValueKind.Null, (await Read("999")).ValueKind);
-        Assert.Equal(2, google.EndurainCalls);
+        Assert.Equal(4, google.EndurainCalls);
         var matched = await Read();
         Assert.Equal("https://www.strava.com/activities/4832123456789876", matched.GetProperty("links").GetProperty("strava").GetString());
         Assert.Equal(142, matched.GetProperty("samples")[0].GetProperty("bpm").GetInt32());
-        Assert.Equal(4, google.EndurainCalls);
-        Assert.DoesNotContain("4832123456789876", (await Dashboard()).GetRawText());
+        Assert.Equal(6, google.EndurainCalls);
+        Assert.Contains("4832123456789876", view.GetRawText());
+        Assert.DoesNotContain("sample-cursor", view.GetRawText());
+        Assert.DoesNotContain("4832123456789876", Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Database)));
 
         await Send("api/logout", HttpMethod.Post);
         await SignIn("bob");
@@ -512,15 +516,17 @@ public sealed class SignInTests : IAsyncLifetime
         await SignIn("alice");
         Assert.Equal(HttpStatusCode.NoContent, (await Send("api/endurain/disconnect", HttpMethod.Post)).StatusCode);
         Assert.Equal(JsonValueKind.Null, (await Read()).ValueKind);
-        Assert.Equal(4, google.EndurainCalls);
+        Assert.Equal(6, google.EndurainCalls);
         Assert.Equal(JsonValueKind.Null, (await Dashboard()).GetProperty("endurainUrl").ValueKind);
+        Assert.DoesNotContain("4832123456789876", (await Dashboard()).GetRawText());
     }
 
     [Fact]
     public async Task LayoutSurvivesSyncAndIsPrivateToItsOwner()
     {
         var layout = new DashboardLayout(new() { ["today"] = ["mainSleepMinutes", "sleepEfficiency"] },
-            "mainSleepMinutes", 450, 8, 17, 450, null, null, ["health", "sleep"], "https://apps.example.org/endurain");
+            "mainSleepMinutes", 450, 8, 17, 450, null, null, ["health", "sleep"], "https://apps.example.org/endurain",
+            WorkoutMiles: true);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send("api/layout", HttpMethod.Post, content: JsonContent.Create(layout))).StatusCode);
         Assert.Equal("?connection=connected", await SignIn("alice"));
         Assert.Equal(HttpStatusCode.NoContent, (await Send("api/layout", HttpMethod.Post, content: JsonContent.Create(layout))).StatusCode);
@@ -537,6 +543,7 @@ public sealed class SignInTests : IAsyncLifetime
         var preferences = (await Dashboard(sync: true)).GetProperty("layout");
         Assert.Equal(["health", "sleep"], preferences.GetProperty("workoutViews").Deserialize<string[]>()!);
         Assert.Equal(layout.EndurainBaseUrl, preferences.GetProperty("endurainBaseUrl").GetString());
+        Assert.True(preferences.GetProperty("workoutMiles").GetBoolean());
         Assert.Equal(450, preferences.GetProperty("target").GetInt32());
         Assert.Equal("sleepEfficiency", preferences.GetProperty("panels").GetProperty("today")[1].GetString());
         await Send("api/logout", HttpMethod.Post);
@@ -557,11 +564,15 @@ public sealed class SignInTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, await Save(today, new() { ["readiness"] = 50 }));
         await SignIn("alice");
         Assert.Equal(HttpStatusCode.BadRequest, await Save(today, new() { ["sleepScore"] = 101 }));
+        Assert.Equal(HttpStatusCode.BadRequest, await Save(today, new() { ["cardioResponsiveness"] = 100.1 }));
+        Assert.Equal(HttpStatusCode.BadRequest, await Save(today, new() { ["heartAge"] = 0 }));
         Assert.Equal(HttpStatusCode.BadRequest, await Save(today, new() { ["sleepMinutes"] = 440 }));
         Assert.Equal(HttpStatusCode.BadRequest, await Save(today.AddDays(-91), new() { ["cardioLoad"] = 12 }));
-        Assert.Equal(HttpStatusCode.NoContent, await Save(today, new() { ["sleepScore"] = 78, ["readiness"] = 64 }));
+        Assert.Equal(HttpStatusCode.NoContent, await Save(today, new() { ["sleepScore"] = 78, ["readiness"] = 64,
+            ["heartAge"] = 42, ["cardioEfficiency"] = 76.5, ["cardioResponsiveness"] = 81 }));
         var day = Assert.Single((await Dashboard(sync: true)).GetProperty("androidDays").EnumerateArray());
         Assert.Equal(78, day.GetProperty("values").GetProperty("sleepScore").GetInt32());
+        Assert.Equal(76.5, day.GetProperty("values").GetProperty("cardioEfficiency").GetDouble());
         await Send("api/logout", HttpMethod.Post);
         await SignIn("bob");
         Assert.Empty((await Dashboard()).GetProperty("androidDays").EnumerateArray());
@@ -716,10 +727,17 @@ public sealed class SignInTests : IAsyncLifetime
         Assert.Equal(71, reading.GetProperty("diastolic").GetDouble());
         Assert.Equal(42.25, reading.GetProperty("bodyWaterKg").GetDouble());
         Assert.Equal(3.01, reading.GetProperty("boneMassKg").GetDouble(), 2);
+        Assert.Equal(74.18, reading.GetProperty("weightKg").GetDouble(), 2);
+        var details = reading.GetProperty("details");
+        Assert.Equal("Body Scan", details.GetProperty("model").GetString());
+        Assert.Equal(7.3, details.GetProperty("values").GetProperty("pulseWaveVelocity").GetDouble(), 2);
+        Assert.Equal(3, Assert.Single(details.GetProperty("segments").EnumerateArray()).GetProperty("position").GetInt32());
+        Assert.Equal(JsonValueKind.Null, day.GetProperty("weightKg").ValueKind);
         Assert.Equal(413, day.GetProperty("sleepMinutes").GetInt32());
         var disk = Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Database));
         Assert.DoesNotContain("withings-rotated", disk);
         Assert.DoesNotContain("BoneMassKg", disk);
+        Assert.DoesNotContain("pulseWaveVelocity", disk);
         google.WithingsUnavailable = false;
         google.Unavailable = true;
         var recovered = await Dashboard(sync: true);
@@ -742,6 +760,11 @@ public sealed class SignInTests : IAsyncLifetime
         var pending = worker.StartWithingsAsync(owner);
         try
         {
+            var status = await (await Send("api/sync/status")).Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(status.GetProperty("syncRunning").GetBoolean());
+            Assert.True(status.GetProperty("withingsRunning").GetBoolean());
+            Assert.False(status.GetProperty("googleRunning").GetBoolean());
+            Assert.False(status.GetProperty("endurainRunning").GetBoolean());
             using var response = await Send("api/withings/disconnect", HttpMethod.Post).WaitAsync(TimeSpan.FromSeconds(3));
             response.EnsureSuccessStatusCode();
         }
@@ -862,6 +885,7 @@ public sealed class SignInTests : IAsyncLifetime
         internal bool DropLocationOnRefresh { get; set; }
         internal bool RejectFirstExport { get; set; }
         internal int EndurainCalls { get; private set; }
+        internal Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ReadEndurain { get; set; }
         internal string? ExpectedKey { get; set; }
         internal int RouteCount { get; private set; }
         internal const string RunId = "2026443605080188808";
@@ -885,6 +909,7 @@ public sealed class SignInTests : IAsyncLifetime
         internal int WithingsExchanges { get; private set; }
         internal bool WithingsRevoked { get; private set; }
         internal bool WithingsUnavailable { get; set; }
+        internal int WeighInDaysAgo { get; set; } = 1;
         internal TaskCompletionSource? WithingsRelease { get; set; }
         internal TaskCompletionSource WithingsStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -937,12 +962,14 @@ public sealed class SignInTests : IAsyncLifetime
                         WithingsStarted.TrySetResult();
                         if (WithingsRelease != null) await WithingsRelease.Task.WaitAsync(ct);
                         if (WithingsUnavailable) return Json(new { status = 601, error = "raw Withings message" });
-                        var stamp = new DateTimeOffset(yesterday.Date.AddHours(9), TimeSpan.Zero).ToUnixTimeSeconds();
+                        var stamp = new DateTimeOffset(yesterday.Date.AddDays(1 - WeighInDaysAgo).AddHours(9), TimeSpan.Zero).ToUnixTimeSeconds();
                         return Json(new
                         {
                             status = 0,
-                            body = new { measuregrps = new[] { new { date = stamp, grpid = 715539, measures = new[] {
+                            body = new { measuregrps = new[] { new { date = stamp, grpid = 715539, model = "Body Scan", measures = new object[] {
+                                new { type = 1, value = 74180, unit = -3 },
                                 new { type = 9, value = 71, unit = 0 }, new { type = 10, value = 118, unit = 0 },
+                                new { type = 91, value = 73, unit = -1 }, new { type = 175, position = 3, value = 350, unit = -2 },
                                 new { type = 77, value = 4225, unit = -2 }, new { type = 88, value = 301, unit = -2 }
                             } } } }
                         });
@@ -958,15 +985,20 @@ public sealed class SignInTests : IAsyncLifetime
                 Assert.DoesNotContain(key, request.RequestUri.AbsoluteUri);
                 if (key != ExpectedKey)
                     return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent(key) };
+                if (ReadEndurain != null) return await ReadEndurain(request, ct);
                 if (request.RequestUri.AbsolutePath.EndsWith("/streams"))
                     return Json(new { offsets_ms = new[] { 0, 5000 }, heart_rate = new[] { 142, 149 } });
-                Assert.Equal("/api/v1/activities", request.RequestUri.AbsolutePath);
                 var run = new
                 {
                     id = "c6486239-d626-49a7-9c5f-e39ab89f61bd", activity_type = "run", start_time = yesterday.Date.AddHours(8),
                     total_elapsed_time = 900, strava_activity_id = 4832123456789876L
                 };
-                return Json(new { items = new[] { run }, total = 1 });
+                if (request.RequestUri.AbsolutePath == "/api/v1/sync")
+                    return Json(new { changes = new[] { new { type = "activity", run.id, record = run } },
+                        next_cursor = $"sample-cursor-{EndurainCalls}", has_more = false });
+                if (request.RequestUri.AbsolutePath == "/api/v1/activities/" + run.id) return Json(run);
+                Assert.Equal("/api/v1/activities", request.RequestUri.AbsolutePath);
+                return Json(new { items = new[] { run }, total = 1, page = 1, num_records = 1 });
             }
             Assert.False(request.Headers.Contains("X-API-Key"));
             if (request.RequestUri!.AbsolutePath == "/revoke")

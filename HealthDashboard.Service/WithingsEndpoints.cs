@@ -38,12 +38,26 @@ internal static class WithingsEndpoints
             if (result == "withings-connected") _ = worker.StartWithingsAsync(user.Owner);
             return Results.Redirect(root + result);
         });
+        app.MapPost("/api/withings/sync", IResult (HttpContext context, HealthAccounts accounts, SyncWorker worker, SourceSyncRequest? options) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            if (user == null) return Results.Unauthorized();
+            if (options is { Valid: false })
+                return Results.BadRequest(new { error = "Match Google Health or choose 90–7,300 days." });
+            if (!accounts.CanSyncWithings(user.Owner))
+                return Results.Conflict(new { error = "Connect Withings in Profile first." });
+            var run = worker.TryStartWithings(user.Owner, options?.HistoryDays);
+            if (run == null)
+                return Results.Conflict(new { error = "Withings is already syncing. Change the range after it finishes." });
+            var pending = !run.IsCompleted;
+            return Results.Json(accounts.View(user, sync: worker.State(user.Owner)), statusCode: pending ? 202 : 200);
+        });
         app.MapPost("/api/withings/disconnect", async Task<IResult> (HttpContext context, HealthAccounts accounts, SyncWorker worker) =>
         {
             var user = DashboardUser.From(context.User, settings);
             if (user == null) return Results.Unauthorized();
             await accounts.DisconnectWithingsAsync(user.Owner, context.RequestAborted);
-            return Results.Ok(accounts.View(user, syncRunning: worker.IsRunning(user.Owner)));
+            return Results.Ok(accounts.View(user, sync: worker.State(user.Owner)));
         });
     }
 }

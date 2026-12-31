@@ -1,35 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { DataArea20Regular } from '@fluentui/react-icons';
-import { dateLabel, isWithingsMetric, metrics, reading, segments, seriesFor } from './health.ts';
+import { dateLabel, isBodyMetric, isWithingsMetric, metrics, reading, segments, seriesFor, trendAxis } from './health.ts';
 import { metricNotes } from './dashboard.ts';
-import type { HealthData, Metric, Range } from './health.ts';
+import type { HealthData, Metric, Range, TrendSource } from './health.ts';
 
 const fullDate = { month: 'short', day: 'numeric', year: 'numeric' } as const;
 
-function axis(metric: Metric, values: number[]) {
-  const scale = metrics[metric].unit;
-  const unit = scale === 'time' ? 60 : scale === 'distance' ? 1000 : 1;
-  const peak = Math.max(...values) / unit;
-  const low = metrics[metric].chart === 'line' ? Math.min(...values) / unit : 0;
-  const rawStep = Math.max((peak - low) / 4, unit !== 1 || scale === 'delta' ? .01 :
-    metrics[metric].chart === 'line' ? .1 : 1);
-  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
-  const step = ([1, 1.5, 2, 2.5, 3, 4, 5, 6, 8].find(n => n * magnitude >= rawStep) ?? 10) * magnitude;
-  const start = Math.floor(low / step) * step - (low !== 0 ? step : 0);
-  const min = low < 0 ? start : Math.max(0, start);
-  const count = Math.max(4, Math.ceil((peak - min) / step));
-  const top = min + step * count;
-  const ticks = Array.from({ length: count + 1 }, (_, i) => {
-    const value = top - i * step;
-    const label = value >= 1000 ? `${+(value / 1000).toFixed(2)}k` : +value.toFixed(3);
-    return `${label}${unit === 60 ? 'h' : unit === 1000 ? ' km' : ''}`;
-  });
-  return { ticks, min: min * unit, max: top * unit };
-}
-
 type Series = ReturnType<typeof seriesFor>;
 
-function Plot({ metric, dates, values }: Series & { metric: Metric }) {
+function Plot({ metric, dates, values, miles }: Series & { metric: Metric; miles: boolean }) {
   const [active, setActive] = useState<number | null>(null);
   const [width, setWidth] = useState(640);
   const container = useRef<HTMLDivElement>(null);
@@ -43,7 +22,7 @@ function Plot({ metric, dates, values }: Series & { metric: Metric }) {
   }, []);
 
   const height = Math.round(Math.min(360, Math.max(208, width * .2)));
-  const { min, max, ticks } = axis(metric, values.filter(value => value !== null));
+  const { min, max, ticks } = trendAxis(metric, values.filter(value => value !== null), miles);
   const interval = width / dates.length;
   const barWidth = Math.min(80, interval * .64);
   const x = (i: number) => (i + .5) * interval;
@@ -55,7 +34,7 @@ function Plot({ metric, dates, values }: Series & { metric: Metric }) {
     : dates.length === 7 ? { weekday: 'short' } : undefined;
   const focus = active ?? dates.length - 1;
   const date = dateLabel(dates[focus]!, { weekday: 'short', ...fullDate });
-  const value = reading(metric, values[focus]!);
+  const value = reading(metric, values[focus], miles);
 
   return (
     <div className="graph">
@@ -127,9 +106,13 @@ function Plot({ metric, dates, values }: Series & { metric: Metric }) {
 
 export function Trend({ data, metric }: { data: HealthData; metric: Metric }) {
   const [selected, setRange] = useState<Range>(7);
-  const ranges = ([7, 30, 90, 365] as const).filter(days => days <= (data.historyDays ?? 90));
+  const [choice, setChoice] = useState<{ metric: Metric; source: TrendSource }>();
+  const ranges = ([7, 30, 90, 365] as const).filter(days => days <= (data.calendarDays ?? data.historyDays ?? 90));
   const range = ranges.includes(selected) ? selected : 90;
-  const series = seriesFor(data, range, metric);
+  const compare = data.withings?.connected && (isWithingsMetric(metric) || (isBodyMetric(metric) && data.grants.includes('metrics')));
+  const source = compare && choice?.metric === metric ? choice.source : 'daily';
+  const series = seriesFor(data, range, metric, source);
+  const miles = data.layout?.workoutMiles ?? false;
   const start = series.dates[0]!;
   const crossesYear = start.slice(0, 4) !== data.today.slice(0, 4);
   return (
@@ -147,25 +130,34 @@ export function Trend({ data, metric }: { data: HealthData; metric: Metric }) {
           ))}
         </fieldset>
       </div>
-      {metricNotes[metric] && <p className="metric-note">{metricNotes[metric]}</p>}
-      {metrics[metric].grant === 'android' && <p className="metric-note">{isWithingsMetric(metric)
+      {compare && <label className="trend-source">Source
+        <select value={source} onChange={event => setChoice({ metric, source: event.target.value as TrendSource })}>
+          <option value="daily">Reconciled</option>
+          <option value="withings">Withings only</option>
+          {isBodyMetric(metric) ? <option value="google">Google Health only</option> : <option value="manual">Manual only</option>}
+        </select>
+      </label>}
+      {source === 'daily' && metricNotes[metric] && <p className="metric-note">{metricNotes[metric]}</p>}
+      {metrics[metric].grant === 'withings' && <p className="metric-note">Latest available Withings reading per day.</p>}
+      {source === 'daily' && metrics[metric].grant === 'android' && <p className="metric-note">{isWithingsMetric(metric)
         ? 'The latest Withings reading each day, unless you enter a value in Today → From Android. Blood pressure uses paired readings.'
         : 'Manual values from Today → From Android. Not calculated or synced by this app.'}</p>}
       {series.average === null ? (
         <div className="no-data">
           <DataArea20Regular />
           <strong>No readings in these {range} days</strong>
-          <p>{isWithingsMetric(metric) ? 'Connect Withings in Profile or enter a value under Today → From Android.'
+          <p>{source !== 'daily' ? 'Try another source or a longer period.'
+            : isWithingsMetric(metric) ? 'Connect Withings in Profile or enter a value under Today → From Android.'
             : metrics[metric].grant === 'android' ? 'Enter a value under Today → From Android.'
             : 'Try another period or sync after your device records data.'}</p>
         </div>
       ) : (
         <>
           <p className="trend-summary">
-            Daily average <strong>{reading(metric, series.average)}</strong>
+            Daily average <strong>{reading(metric, series.average, miles)}</strong>
             <span>{series.count} of {range} days recorded</span>
           </p>
-          <Plot key={`${metric}-${range}`} metric={metric} {...series} />
+          <Plot key={`${metric}-${range}-${source}`} metric={metric} miles={miles} {...series} />
           <div className="plot-caption">
             <span>Explore daily values by touch, pointer or arrow keys.</span>
             {series.count < range && <span>Gaps indicate missing readings.</span>}

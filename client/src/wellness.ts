@@ -2,7 +2,8 @@ import { offsetDate } from './dashboard.ts';
 import { datesEndingOn, metrics, type Day, type Grant, type Metric } from './health.ts';
 
 const vitals = ['restingBpm', 'hrvMs', 'respiratoryRate', 'oxygenPercent', 'skinTemperatureDelta'] as const;
-const body = ['weightKg', 'bmi', 'leanMassKg', 'bodyFatPercent', 'glucoseMgDl', 'temperatureCelsius'] as const;
+const body = ['weightKg', 'bmi', 'leanMassKg', 'bodyFatPercent', 'glucoseMgDl', 'temperatureCelsius',
+  'fatMassKg', 'muscleMassKg', 'musclePercent', 'bodyWaterPercent'] as const;
 const events = ['ecgCount', 'irregularRhythmCount'] as const;
 const macros = [['carbsGrams', 4], ['proteinGrams', 4], ['fatGrams', 9]] as const;
 
@@ -84,9 +85,11 @@ function nutrition(day: Day, foodTarget: number | null, activity: boolean) {
 
 export function wellnessSummary(days: Day[], date: string, grants: Grant[], foodTarget: number | null) {
   const { current, prior, month } = calendar(days, date);
+  const bodyKeys = body.filter(key => (grants.includes('metrics') && metrics[key].grant === 'metrics') ||
+    month.some(day => day[key] != null && day.withingsDaily?.[key === 'bmi' ? 'weightKg' : key] != null));
   return {
     vitals: grants.includes('metrics') ? vitals.map(key => comparison(key, current, prior)) : null,
-    body: grants.includes('metrics') ? body.map(key => trend(key, month)) : null,
+    body: bodyKeys.length ? bodyKeys.map(key => trend(key, month)) : null,
     food: grants.includes('nutrition') ? nutrition(current, foodTarget, grants.includes('activity')) : null,
     mindfulness: grants.includes('mindfulness') ? summary('mindfulMinutes', current, month) : null,
     records: events.filter(key => grants.includes(metrics[key].grant)).map(key => summary(key, current, month)),

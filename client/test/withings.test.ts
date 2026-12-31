@@ -25,15 +25,55 @@ test('selected pressure retains each measured pair, newest first, without mixing
 
 test('mass readings keep kilograms and recorded zero distinct from missing values and hydration logs', () => {
   const at = '2024-03-15T09:00:00Z';
-  const { boneMass, bodyWater, pressure } = withingsReadings([
-    { date, waterMl: 2400, boneMassKg: 4, bodyWaterKg: 50, withings: [
-      group(at, { boneMassKg: 2.85, bodyWaterKg: 39.12 }),
-      group(at, { boneMassKg: 0, bodyWaterKg: null }),
+  const { weight, boneMass, bodyWater, pressure } = withingsReadings([
+    { date, waterMl: 2400, weightKg: 75, boneMassKg: 4, bodyWaterKg: 50, withings: [
+      group(at, { weightKg: 70, boneMassKg: 2.85, bodyWaterKg: 39.12 }),
+      group(at, { weightKg: null, boneMassKg: 0, bodyWaterKg: null }),
     ] },
   ], date);
+  assert.deepEqual(weight.selected.map(row => row.value), ['70 kg']);
   assert.deepEqual(boneMass.selected.map(row => row.value), ['2.85 kg', '0 kg']);
   assert.deepEqual(bodyWater.selected.map(row => row.value), ['39.12 kg']);
   assert.deepEqual(pressure.selected, []);
+});
+
+test('imperial readings convert each weigh-in and historical scale measures but not blood pressure', () => {
+  const { weight, boneMass, bodyWater, pressure } = withingsReadings([
+    { date, withings: [
+      group('2024-03-15T08:30:00Z', { weightKg: 70, boneMassKg: 2.85 }),
+      group('2024-03-15T09:00:00Z', { systolic: 120, diastolic: 80 }),
+      group('2024-03-15T18:00:00Z', { weightKg: 68.5 }),
+    ] },
+    { date: '2024-03-14', withings: [group('2024-03-14T07:00:00Z', { weightKg: 71.4, bodyWaterKg: 39.12 })] },
+  ], date, true);
+  assert.deepEqual(weight.selected.map(row => row.value), ['151.02 lb', '154.32 lb']);
+  assert.deepEqual(weight.history.map(row => row.value), ['157.41 lb']);
+  assert.equal(boneMass.selected[0]?.value, '6.28 lb');
+  assert.equal(bodyWater.history[0]?.value, '86.24 lb');
+  assert.equal(pressure.selected[0]?.value, '120/80 mmHg');
+});
+
+test('reported ratios win and segment values never replace whole-body mass or pair with another reading', () => {
+  const at = `${date}T08:30:00Z`;
+  const { details, segments } = withingsReadings([{ date, withings: [
+    group(at, { weightKg: 80, details: {
+      values: { bodyFatPercent: 24.9, fatMassKg: 20, muscleMassKg: 52, basalMetabolicRate: 1655 },
+      segments: [{ position: 3, metric: 'muscleMassKg', kg: 3.5 }, { position: 2, metric: 'muscleMassKg', kg: 4 },
+        { position: 26, metric: 'fatMassKg', kg: 1 }, { position: null, metric: 'fatMassKg', kg: 1 }],
+      model: 'Body Scan', attribution: 0,
+    } }),
+    group(at, { bodyWaterKg: 40, details: { values: { muscleMassKg: 51 }, segments: [], model: null, attribution: 2 } }),
+  ] }], date, true);
+  const selected = (key: string) => details.find(row => row.key === key)?.series.selected;
+  assert.deepEqual(selected('bodyFatPercent'), [{ at, date, value: '24.9%', source: 'Body Scan' }]);
+  assert.deepEqual(selected('musclePercent'), [{ at, date, value: '65%', source: 'Body Scan', calculated: true }]);
+  assert.equal(selected('bodyWaterPercent'), undefined);
+  assert.equal(selected('basalMetabolicRate')?.[0]?.value, '1,655 kcal/day');
+  assert.deepEqual(selected('muscleMassKg')?.map(item => item.value), ['114.64 lb', '112.44 lb']);
+  assert.equal(selected('muscleMassKg')?.[1]?.source, 'Entered in Withings');
+  assert.deepEqual(segments[0]?.readings.map(row => [row.region, row.value]), [
+    ['Left arm', '7.72 lb'], ['Right arm', '8.82 lb'], ['Position 26', '2.2 lb'], ['Unspecified', '2.2 lb'],
+  ]);
 });
 
 test('history uses the previous 30 dashboard dates, not future days, missing groups or the UTC timestamp date', () => {

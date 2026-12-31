@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  chartDays, dashboardWindow, goalProgress, hasWorkoutWidget, initialLayout, matchingMetrics, offsetDate, panelKeys, recentWorkouts,
+  chartDays, dashboardWindow, goalInput, goalProgress, hasWorkoutWidget, initialLayout, matchingMetrics, offsetDate, panelKeys, recentWorkouts,
   scoreBand, setWorkoutWidget,
 } from '../src/dashboard.ts';
 import { sleepInterruptions } from '../src/sleep.ts';
-import type { HealthData } from '../src/health.ts';
+import { readingSource, seriesFor, type HealthData } from '../src/health.ts';
+import { metricTileData } from '../src/metricTile.ts';
+import { wellnessSummary } from '../src/wellness.ts';
 
 const data: HealthData = {
   today: '2026-03-02', timeZone: 'America/Los_Angeles', grants: ['sleep', 'activity', 'metrics'],
@@ -46,6 +48,74 @@ test('retained days preserve older workouts, manual values and past height despi
   assert.equal(recentWorkouts(calendar, data.today).latest[0]?.date, '2024-02-29');
 });
 
+test('the last Withings scale reading wins, with Google fallback and unconverted BMI and lean mass', () => {
+  const group = { systolic: null, diastolic: null, boneMassKg: null, bodyWaterKg: null };
+  const layout = { ...initialLayout(data.grants), heightCm: 200, workoutMiles: true };
+  const source: HealthData = { ...data, layout, withings: {
+    connected: true, configured: true, redirectUri: '', reconnectRequired: false, lastSyncedAt: null, error: null,
+  }, days: [
+    { date: '2026-03-01', weightKg: 72 },
+    { date: data.today, weightKg: 79, bodyFatPercent: 20, withings: [
+      { ...group, at: '2026-03-02T06:32:00Z', weightKg: 77 },
+      { ...group, at: '2026-03-02T08:12:00Z', weightKg: 75 },
+      { ...group, at: '2026-03-02T09:02:00Z', weightKg: null, bodyWaterKg: 42 },
+    ] },
+  ] };
+  const days = chartDays(source, layout);
+  assert.equal(readingSource('weightKg', days.at(-1)), ' · Withings');
+  assert.equal(readingSource('weightKg', days.at(-2)), ' · Google Health');
+  assert.equal(days.at(-1)?.bmi, 18.75);
+  // The scale weight does not belong to Google's daily fat percentage.
+  assert.equal(days.at(-1)?.leanMassKg, 63.2);
+  assert.equal(readingSource('leanMassKg', days.at(-1)), ' · Google Health');
+  assert.equal(seriesFor({ ...source, days }, 7, 'weightKg').average, 73.5);
+  assert.deepEqual(seriesFor({ ...source, days }, 7, 'weightKg', 'google').values.slice(-2), [72, 79]);
+  assert.deepEqual(seriesFor({ ...source, days }, 7, 'weightKg', 'withings').values.slice(-2), [null, 75]);
+  assert.equal(seriesFor({ ...source, days, grants: ['sleep'] }, 7, 'weightKg', 'google').count, 0);
+  assert.equal(metricTileData('weightKg', { ...source, days, grants: ['sleep'] })?.amount, '165.35 lb');
+  assert.equal(source.days.at(-1)?.weightKg, 79);
+});
+
+test('Withings-only body charts use paired group values and do not expose stale Google readings', () => {
+  const base = { systolic: null, diastolic: null, boneMassKg: null, bodyWaterKg: null };
+  const layout = { ...initialLayout(['sleep']), workoutMiles: true };
+  const source: HealthData = { ...data, layout, grants: ['sleep'], withings: {
+    connected: true, configured: true, redirectUri: '', reconnectRequired: false, lastSyncedAt: null, error: null,
+  }, days: [
+    { date: '2026-03-01', weightKg: 72, bodyFatPercent: 45 },
+    { date: data.today, weightKg: 79, bodyFatPercent: 30, withings: [
+      { ...base, at: '2026-03-02T06:00:00Z', weightKg: 80, bodyWaterKg: 40, boneMassKg: 4, details: {
+        values: { heightCm: 200, muscleMassKg: 52, fatMassKg: 20, fatFreeMassKg: 59.9, nerveResponseScore: 0 },
+        segments: [], model: null,
+      } },
+      { ...base, at: '2026-03-02T07:00:00Z', weightKg: 78 },
+      { ...base, at: '2026-03-02T08:00:00Z', details: { values: { pulseWaveVelocity: 7.4 }, segments: [], model: null } },
+    ] },
+  ] };
+  const days = chartDays(source, layout);
+  const last = days.at(-1)!;
+  assert.equal(last.weightKg, 78);
+  assert.equal(last.bmi, 19.5);
+  assert.equal(last.leanMassKg, 59.9);
+  assert.deepEqual([last.musclePercent, last.bodyFatPercent, last.bodyWaterPercent, last.bonePercent], [65, 25, 50, 5]);
+  assert.equal(readingSource('bodyFatPercent', last), ' · Withings');
+  assert.equal(metricTileData('muscleMassKg', { ...source, days })?.amount, '114.64 lb');
+  assert.equal(metricTileData('pulseWaveVelocity', { ...source, days })?.amount, '7.4 m/s');
+  assert.equal(seriesFor({ ...source, days }, 7, 'nerveResponseScore').average, 0);
+  assert.equal(seriesFor({ ...source, days }, 7, 'weightKg').count, 1);
+  const health = wellnessSummary(days, source.today, source.grants, null);
+  assert.equal(health.body?.find(row => row.metric === 'muscleMassKg')?.latest?.value, 52);
+  assert.equal(health.vitals, null);
+});
+
+test('Endurain provides workout metrics without unlocking Google activity totals', () => {
+  const endurain: HealthData = { ...data, grants: ['sleep'], endurainUrl: 'https://fitness.example.org',
+    days: [{ date: data.today, workoutDistanceMeters: 5000, steps: 7200, distanceMeters: 12000 }] };
+  assert.equal(metricTileData('workoutDistanceMeters', endurain)?.amount, '5 km');
+  assert.equal(metricTileData('steps', endurain), null);
+  assert.equal(seriesFor(endurain, 7, 'distanceMeters').count, 0);
+});
+
 test('dashboard date navigation bounds daily and annual windows without leaking later readings', () => {
   const calendar = chartDays({ ...data, historyDays: 733 }, initialLayout(data.grants));
   const { days, trendDays } = dashboardWindow(calendar, '2025-03-01');
@@ -77,6 +147,14 @@ test('latest paired Withings pressure is independent of scale times, water intak
   assert.equal(override.bodyWaterKg, 40);
   assert.deepEqual(override.manual, entered);
   assert.deepEqual(override.withings, withings);
+  const history: HealthData = { ...data, days: [override], withings: {
+    connected: true, configured: true, redirectUri: '', reconnectRequired: false, lastSyncedAt: null, error: null,
+  } };
+  assert.equal(seriesFor(history, 7, 'systolic', 'manual').average, 116);
+  assert.equal(seriesFor(history, 7, 'systolic', 'withings').average, 118);
+  assert.equal(seriesFor(history, 7, 'systolic').average, 116);
+  assert.equal(readingSource('systolic', override), ' · Manual');
+  assert.equal(readingSource('systolic', result), ' · Withings');
 });
 
 test('custom cards keep their order and search recognizes Android metric vocabulary', () => {
@@ -138,6 +216,43 @@ test('a goal can be exceeded, missed, or unknown, and date paging crosses year b
   assert.equal(goalProgress(null, 10000), null);
   assert.equal(goalProgress(10000, 0), null);
   assert.equal(offsetDate('2026-01-01', -1), '2025-12-31');
+});
+
+test('distance goal edits use the selected unit without rounding the saved meters on unit changes', () => {
+  const layout = initialLayout(data.grants);
+  layout.primary = 'distanceMeters';
+  layout.target = 5000;
+  const metric = goalInput(layout);
+  assert.equal(metric.unit, 'km');
+  assert.equal(metric.value, 5);
+  assert.equal(metric.toTarget(2.75), 2750);
+  layout.workoutMiles = true;
+  const imperial = goalInput(layout);
+  assert.equal(imperial.unit, 'mi');
+  assert.equal(imperial.value, 3.107);
+  assert.equal(layout.target, 5000);
+  layout.target = imperial.toTarget(2.5);
+  layout.workoutMiles = false;
+  assert.equal(goalInput(layout).value, 4.023);
+  assert.equal(layout.target, 4023.36);
+});
+
+test('distance goal bounds follow meters in both systems and other goals remain whole numbers', () => {
+  const layout = initialLayout(data.grants);
+  const steps = goalInput({ ...layout, workoutMiles: true });
+  assert.equal(steps.unit, 'steps');
+  assert.equal(steps.step, 1);
+  assert.equal(steps.toTarget(7500), 7500);
+  layout.primary = 'distanceMeters';
+  for (const workoutMiles of [false, true]) {
+    layout.workoutMiles = workoutMiles;
+    const goal = goalInput({ ...layout, target: 1_000_000 });
+    assert.equal(goal.step, 'any');
+    assert.ok(goal.value <= goal.max);
+    assert.equal(goal.toTarget(goal.max), 1_000_000);
+    assert.ok(goalInput({ ...layout, target: 1_000_000.01 }).value > goal.max);
+    assert.ok(goalInput({ ...layout, target: 0 }).value < goal.min);
+  }
 });
 
 test('reported score bands honor their boundaries, and missing scores are never computed', () => {

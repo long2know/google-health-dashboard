@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  connectionState, datesEndingOn, reading, segments, seriesFor, syncLabel,
+  connectionState, datesEndingOn, reading, segments, seriesFor, syncLabel, trendAxis,
   type Dashboard, type Day, type HealthData,
 } from '../src/health.ts';
+import { mileMeters } from '../src/workoutFormat.ts';
 
 const day = (date: string, steps: number | null): Day => ({
   date, steps, distanceMeters: null, activeZoneMinutes: null,
@@ -47,6 +48,8 @@ test('partial sync identifies the last full sync, including when none has succee
   assert.equal(syncLabel({ ...dashboard, partialSync: true }), 'Partial sync · No full sync yet');
   assert.match(syncLabel({ ...previous, partialSync: true }), /^Partial sync · Last full sync Mar 1,/);
   assert.match(syncLabel(previous), /^Last synced Mar 1,/);
+  assert.equal(syncLabel({ ...dashboard, syncRunning: true, googleRunning: false, withingsRunning: true }), 'Syncing Withings…');
+  assert.equal(syncLabel({ ...dashboard, syncRunning: true, googleRunning: false, endurainRunning: true }), 'Syncing Endurain…');
 });
 
 test('calendar windows include leap days and cross DST without skipping dates', () => {
@@ -88,4 +91,47 @@ test('rounded sleep averages carry into hours and short distances retain meters'
   assert.equal(reading('sleepMinutes', 479.9), '8h 0m');
   assert.equal(reading('distanceMeters', 112), '112 m');
   assert.equal(reading('distanceMeters', 2149), '2.15 km');
+});
+
+test('imperial distance applies to daily, workout and running totals and elevation, not height', () => {
+  for (const metric of ['distanceMeters', 'workoutDistanceMeters', 'runningDistanceMeters'] as const) {
+    assert.equal(reading(metric, 5000), '5 km');
+    assert.equal(reading(metric, 5000, true), '3.11 mi');
+    assert.equal(reading(metric, 112, true), '0.07 mi');
+  }
+  assert.equal(reading('elevationMeters', 30.48), '30.48 m');
+  assert.equal(reading('elevationMeters', 30.48, true), '100 ft');
+  assert.equal(reading('heightCm', 173, true), '173 cm');
+});
+
+test('mass readings and axes use pounds without changing other units or missing values', () => {
+  for (const key of ['weightKg', 'leanMassKg', 'boneMassKg', 'bodyWaterKg'] as const) {
+    assert.equal(reading(key, 70, true), '154.32 lb');
+    assert.equal(reading(key, 70), '70 kg');
+    assert.equal(reading(key, null, true), 'No reading');
+    assert.ok(trendAxis(key, [70, 70.2], true).ticks.every(label => label.endsWith(' lb')));
+    assert.ok(trendAxis(key, [70, 70.2]).ticks.every(label => label.endsWith(' kg')));
+  }
+  assert.equal(reading('vo2Max', 46, true), '46 ml/kg/min');
+  assert.equal(reading('waterMl', 500, true), '500 mL');
+});
+
+test('distance trends keep readings and bounds in meters while formatting the average, gaps and ticks', () => {
+  const { values, average } = seriesFor({ ...data, days: [
+    { date: '2024-02-29', runningDistanceMeters: 0 },
+    { date: '2024-03-02', runningDistanceMeters: mileMeters },
+  ] }, 7, 'runningDistanceMeters');
+  assert.deepEqual(values.slice(-3), [0, null, mileMeters]);
+  assert.equal(reading('runningDistanceMeters', values.at(-3), true), '0 mi');
+  assert.equal(reading('runningDistanceMeters', values.at(-2), true), 'No reading');
+  assert.equal(reading('runningDistanceMeters', average, true), '0.5 mi');
+
+  const recorded = values.filter(value => value !== null);
+  const miles = trendAxis('runningDistanceMeters', recorded, true);
+  assert.deepEqual(miles.ticks, ['1 mi', '0.75 mi', '0.5 mi', '0.25 mi', '0 mi']);
+  assert.equal(miles.max, mileMeters);
+  assert.equal(trendAxis('runningDistanceMeters', recorded).ticks[0], '2 km');
+  const feet = trendAxis('elevationMeters', [30.48], true);
+  assert.deepEqual(feet.ticks, ['100 ft', '75 ft', '50 ft', '25 ft', '0 ft']);
+  assert.equal(feet.max, 30.48);
 });

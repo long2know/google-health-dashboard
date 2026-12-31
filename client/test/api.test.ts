@@ -81,10 +81,13 @@ test('history requests and Withings authorization use mounted, dashboard-only PO
   });
   await api.sync({ historyDays: 730 });
   await api.sync({ recheckWorkouts: true });
+  await api.syncWithings(1825);
+  await api.syncEndurain(0);
   assert.equal(await api.connectWithings(), 'https://account.withings.com/example');
   assert.equal((await api.disconnectWithings()).withings?.connected, false);
   assert.deepEqual(requests, [
     ['/mounted/api/sync', { historyDays: 730 }], ['/mounted/api/sync', { recheckWorkouts: true }],
+    ['/mounted/api/withings/sync', { historyDays: 1825 }], ['/mounted/api/endurain/sync', { historyDays: 0 }],
     ['/mounted/api/withings/connect', {}], ['/mounted/api/withings/disconnect', {}],
   ]);
 });
@@ -94,8 +97,29 @@ test('the Withings callback returns to cached data without launching a Google He
     assert.equal(url, '/api/dashboard');
     return Response.json({ connected: true });
   });
+
   assert.equal((await initialDashboard(api, 'withings-connected')).error, null);
   assert.match((await initialDashboard(api, 'withings-failed')).error!, /Withings/);
+});
+
+test('leaderboard invitations stay in POST bodies and Endurain can sync on its own', async () => {
+  const controller = new AbortController();
+  const calls: string[] = [];
+  const change = { action: 'join', code: 'ACBDEF0123456789ACBDEF00', name: 'Trail Runner' } as const;
+  const api = createApi('/mounted/', async (url, init) => {
+    calls.push(`${init?.method} ${url}`);
+    assert.equal(init?.cache, 'no-store');
+    if (init.method === 'GET') assert.equal(init.signal, controller.signal);
+    else {
+      assert.equal(new Headers(init.headers).get('X-Dashboard-Request'), '1');
+      assert.deepEqual(JSON.parse(String(init.body)), String(url).endsWith('/leaderboard') ? change : {});
+    }
+    return Response.json({ syncRunning: true });
+  });
+  await api.stepLeaderboard(controller.signal);
+  await api.updateLeaderboard(change);
+  assert.equal((await api.syncEndurain()).syncRunning, true);
+  assert.deepEqual(calls, ['GET /mounted/api/leaderboard', 'POST /mounted/api/leaderboard', 'POST /mounted/api/endurain/sync']);
 });
 
 test('a selected route uses a cancellable no-store POST without putting workout IDs in URLs', async () => {

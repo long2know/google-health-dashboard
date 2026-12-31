@@ -41,10 +41,11 @@ function fitnessLabel(level?: string | null) {
 
 export function metricTileData(metric: Metric, data: HealthData) {
   const config = metrics[metric];
-  if (!hasMetric(metric, data.grants)) return null;
+  if (!hasMetric(metric, data.grants, data)) return null;
 
   const day = data.days.find(d => d.date === data.today);
   const value = day?.[metric];
+  const format = (amount: number) => reading(metric, amount, data.layout?.workoutMiles);
   const hourly = metric === 'averageBpm';
   const long = metric === 'weightKg' || metric === 'vo2Max';
   const series = hourly ? { dates: [], values: hourlyValues(day?.hourlyBpm) } : seriesFor(data, long ? 90 : 7, metric);
@@ -64,7 +65,7 @@ export function metricTileData(metric: Metric, data: HealthData) {
   const count = values.filter(recorded).length;
   const coverage = `${count} of ${values.length} ${hourly ? 'hours' : 'days'}`;
   let label = metric === 'vo2Max' ? 'VO₂ max' : metric === 'oxygenPercent' ? 'Blood oxygen (SpO₂)' : config.label;
-  let amount = recorded(value) ? reading(metric, value) : null;
+  let amount = recorded(value) ? format(value) : null;
   let chip = coverage;
   let caption = '';
   let detail = `${coverage} recorded through ${dateLabel(data.today)}.`;
@@ -82,7 +83,7 @@ export function metricTileData(metric: Metric, data: HealthData) {
     if (recorded(low) && recorded(high) && low <= high) {
       label = 'Heart rate';
       amount = `${Math.round(low)}–${Math.round(high)} bpm`;
-      if (recorded(value)) chip = `Avg ${reading(metric, value)}`;
+      if (recorded(value)) chip = `Avg ${format(value)}`;
     }
     if (recorded(value)) {
       const average = Math.round(value);
@@ -95,16 +96,16 @@ export function metricTileData(metric: Metric, data: HealthData) {
     if (recorded(value)) {
       chip = value < range.low ? 'Below personal range' : value > range.high ? 'Above personal range' : 'In range';
     }
-    caption = `Local 30d · ${Number(range.low.toFixed(1))}–${reading(metric, range.high)}`;
-    detail = `Local personal range: ${reading(metric, range.low)} to ${reading(metric, range.high)}. ` +
+    caption = `Local 30d · ${Number(range.low.toFixed(1))}–${format(range.high)}`;
+    detail = `Local personal range: ${format(range.low)} to ${format(range.high)}. ` +
       `Minimum and maximum of ${range.count} recorded days in the previous 30 days (at least 7 required). Not a clinical range.`;
   } else if (target != null) {
     if (recorded(value)) {
       const left = target - value;
-      chip = left > 0 ? `${reading(metric, left)} left` : metric === 'foodCalories' && left < 0 ?
-        `${reading(metric, -left)} over` : 'Goal reached';
+      chip = left > 0 ? `${format(left)} left` : metric === 'foodCalories' && left < 0 ?
+        `${format(-left)} over` : 'Goal reached';
     }
-    detail = `Goal: ${reading(metric, target)}. ${detail}`;
+    detail = `Goal: ${format(target)}. ${detail}`;
   } else if (metric === 'vo2Max' && recorded(value)) {
     chip = fitnessLabel(day?.cardioFitnessLevel) ?? coverage;
   }

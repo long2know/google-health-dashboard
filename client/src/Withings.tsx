@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Button, Link } from '@fluentui/react-components';
-import { HeartPulse24Regular } from '@fluentui/react-icons';
+import { DataTrending20Regular, HeartPulse24Regular } from '@fluentui/react-icons';
 import { errorText, type Api } from './api.ts';
-import { dateLabel, type Dashboard, type Day } from './health.ts';
+import { dateLabel, metrics, type Dashboard, type Day, type Metric } from './health.ts';
 import { withingsReadings, type WithingsSeries } from './withings.ts';
 import './wellness.css';
 import './withings.css';
@@ -45,7 +45,9 @@ export function WithingsProfile({ dashboard, api, changed }: ProfileProps) {
           {from && <> · History from <time dateTime={from}>{dateLabel(from, { dateStyle: 'medium' })}</time></>}
         </p>
       </div>
-      <p>Sync blood pressure, bone mass and body water mass from Withings to the Health tab.</p>
+      <p>Sync individual weigh-ins, body composition, blood pressure and other measurements to Health.
+        {' '}Availability depends on the device, region and Withings API plan.</p>
+      {dashboard.withings.coreOnly && <p>Withings only accepted the core measurements on the last import.</p>}
       {linked && <p>Disconnecting or switching accounts removes the previous readings from this dashboard, not from Withings.</p>}
       {!configured ? (
         <ol className="setup-guide">
@@ -76,41 +78,93 @@ function Readings({ rows, dated = false }: { rows: WithingsSeries['selected']; d
   // The timestamp already carries the dashboard's local time and offset.
   return (
     <ul>
-      {rows.map(({ date, at, value }, i) => (
+      {rows.map(({ date, at, value, source, calculated }, i) => (
         <li key={`${at}-${i}`}>
           <strong>{value}</strong>
           <time dateTime={at}>{dated && `${dateLabel(date)} · `}{at.slice(11, 19)}</time>
+          {(source || calculated) && <small>{[source, calculated && 'Calculated'].filter(Boolean).join(' · ')}</small>}
         </li>
       ))}
     </ul>
   );
 }
 
-function Measure({ title, series, date }: { title: string; series: WithingsSeries; date: string }) {
+type Explore = (metric: Metric) => void;
+
+function Measure({ metric, series, date, explore }: { metric: Metric; series: WithingsSeries; date: string; explore: Explore }) {
   const { selected, history } = series;
+  if (!selected.length && !history.length) return null;
+  const pressure = metric === 'systolic';
+  const older = selected.length ? history : history.slice(1);
   return (
     <section className="withings-measure">
-      <h3>{title}</h3>
-      {selected.length ? <Readings rows={selected} /> : <p>No reading on {dateLabel(date)}</p>}
-      {history.length > 0 && (
-        <div className="withings-history">
-          <p>Previous 30 days</p>
-          <Readings rows={history.slice(0, 3)} dated />
-          {history.length > 3 && (
-            <details>
-              <summary>{history.length - 3} older {history.length === 4 ? 'reading' : 'readings'}</summary>
-              <Readings rows={history.slice(3)} dated />
-            </details>
-          )}
+      <div className="withings-heading">
+        <h3>{pressure ? 'Blood pressure' : metrics[metric].label}</h3>
+        <div className="withings-trends">
+          {(pressure ? ['systolic', 'diastolic'] as const : [metric]).map(key => (
+            <Button key={key} type="button" size="small" appearance="subtle" icon={<DataTrending20Regular />}
+              aria-label={`${metrics[key].label} trend`} title={`${metrics[key].label} trend`} onClick={() => explore(key)}>
+              {pressure && (key === 'systolic' ? 'SYS' : 'DIA')}
+            </Button>
+          ))}
         </div>
+      </div>
+      {selected.length ? <Readings rows={selected} /> : <>
+        <p>Last reading before {dateLabel(date)}</p>
+        <Readings rows={history.slice(0, 1)} dated />
+      </>}
+      {older.length > 0 && (
+        <details className="withings-history">
+          <summary>{older.length} earlier {older.length === 1 ? 'reading' : 'readings'} · 30 days</summary>
+          <Readings rows={older} dated />
+        </details>
       )}
     </section>
   );
 }
 
-export function WithingsPanel({ days, date }: { days: Day[]; date: string }) {
-  const { pressure, boneMass, bodyWater } = withingsReadings(days, date);
-  const hasReadings = [pressure, boneMass, bodyWater].some(series => series.selected.length || series.history.length);
+function BodyRegions({ groups }: { groups: ReturnType<typeof withingsReadings>['segments'] }) {
+  const [index, setIndex] = useState(0);
+  const selected = groups[index] ?? groups[0];
+  if (!selected) return null;
+  const regions = new Map<string, typeof selected.readings>();
+  for (const row of selected.readings) {
+    const rows = regions.get(row.region) ?? [];
+    rows.push(row);
+    regions.set(row.region, rows);
+  }
+  return (
+    <section className="withings-regions">
+      <h3>Body composition by region</h3>
+      <label>Scan
+        <select value={groups.indexOf(selected)} onChange={event => setIndex(Number(event.target.value))}>
+          {groups.map((group, i) => (
+            <option key={i} value={i}>
+              {dateLabel(group.date, { dateStyle: 'medium' })} · {group.at.slice(11, 19)}
+            </option>
+          ))}
+        </select>
+        {selected.source && <span>{selected.source}</span>}
+      </label>
+      <div className="withings-measures">
+        {[...regions].map(([region, rows]) => (
+          <section key={region} className="withings-measure">
+            <h4>{region}</h4>
+            <dl>
+              {rows.map(({ metric, value }, i) => <div key={i}><dt>{metrics[metric].label}</dt><dd>{value}</dd></div>)}
+            </dl>
+          </section>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+export function WithingsPanel({ days, date, imperial, explore }: { days: Day[]; date: string; imperial?: boolean; explore: Explore }) {
+  const { pressure, weight, boneMass, bodyWater, details, segments } = withingsReadings(days, date, imperial);
+  const hasReadings = [pressure, weight, boneMass, bodyWater].some(series => series.selected.length || series.history.length)
+    || details.length > 0 || segments.length > 0;
+  const props = { date, explore };
   return (
     <section className="wellness-card withings-panel">
       <div className="wellness-heading">
@@ -120,13 +174,20 @@ export function WithingsPanel({ days, date }: { days: Day[]; date: string }) {
       {hasReadings ? (
         <>
           <div className="withings-measures">
-            <Measure title="Blood pressure" series={pressure} date={date} />
-            <Measure title="Bone mass" series={boneMass} date={date} />
-            <Measure title="Body water mass" series={bodyWater} date={date} />
+            <Measure metric="weightKg" series={weight} {...props} />
+            <Measure metric="systolic" series={pressure} {...props} />
+            <Measure metric="boneMassKg" series={boneMass} {...props} />
+            <Measure metric="bodyWaterKg" series={bodyWater} {...props} />
+            {details.map(({ key, series }) => <Measure key={key} metric={key} series={series} {...props} />)}
           </div>
-          <p>Blood pressure shows systolic/diastolic (mmHg). Body water mass (kg) is separate from fluid intake (mL).</p>
+          <BodyRegions key={date} groups={segments} />
+          <p>Calculated percentages use mass and weight from the same weigh-in.
+            {' '}Body water ({imperial ? 'lb' : 'kg'}) is separate from fluid intake.
+            {' '}Nerve readings can differ from the app’s monthly result.</p>
         </>
-      ) : <p>No blood pressure, bone mass or body water readings for this date or the previous 30 days.</p>}
+      ) : <p>No Withings readings for this date or the previous 30 days.</p>}
+      <p>Some measurements require Withings’ Advanced Biomarkers plan. Heart age, cardio efficiency and cardio
+        responsiveness can be logged under Today → From Android.</p>
     </section>
   );
 }

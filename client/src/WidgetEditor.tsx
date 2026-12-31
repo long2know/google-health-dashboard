@@ -3,8 +3,8 @@ import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface
 import { ArrowDown20Regular, ArrowUp20Regular, Dismiss20Regular } from '@fluentui/react-icons';
 import { errorText } from './api.ts';
 import { endurainBaseUrl } from './exercise.ts';
-import { goals, hasMetric, hasWorkoutWidget, initialLayout, matchingMetrics, missingGrant, panelKeys, sections, setWorkoutWidget } from './dashboard.ts';
-import { isWithingsMetric, metrics, permissions, type HealthData, type Layout, type Metric, type Section } from './health.ts';
+import { goalInput, goals, hasMetric, hasWorkoutWidget, initialLayout, matchingMetrics, missingGrant, panelKeys, sections, setWorkoutWidget } from './dashboard.ts';
+import { isBodyMetric, isWithingsMetric, metrics, permissions, type HealthData, type Layout, type Metric, type Section } from './health.ts';
 
 interface EditorProps {
   data: HealthData;
@@ -33,8 +33,8 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
   const [query, setQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
   const matches = matchingMetrics(query);
-  const goal = goals.find(g => g.metric === layout.primary) ?? goals[0]!;
-  const shared = (key: Metric) => hasMetric(key, data.grants);
+  const goal = goalInput(layout);
+  const shared = (key: Metric) => hasMetric(key, data.grants, data);
 
   function move(index: number, delta: number) {
     const next = selected.slice();
@@ -78,11 +78,15 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
               </small>
             </label>
           )}
-          {shared('workoutCount') && (
-            <div className="workout-preferences">
-              <label><input type="checkbox" checked={layout.workoutMiles ?? false}
-                onChange={event => setLayout({ ...layout, workoutMiles: event.target.checked })} />
-                Show workouts in miles and feet</label>
+          <div className="workout-preferences">
+            <label>Measurement units
+              <select value={layout.workoutMiles ? 'imperial' : 'metric'}
+                onChange={event => setLayout({ ...layout, workoutMiles: event.target.value === 'imperial' })}>
+                <option value="metric">Metric (km, m, kg)</option>
+                <option value="imperial">Imperial (mi, ft, lb)</option>
+              </select>
+            </label>
+            {shared('workoutCount') && <>
               <label><input type="checkbox" checked={layout.previewRoutes ?? false}
                 onChange={event => setLayout({ ...layout, previewRoutes: event.target.checked })} />
                 Load maps on recent workout cards</label>
@@ -91,8 +95,8 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
                 onChange={event => setLayout({ ...layout, workoutStreets: event.target.checked })} />
                 Show streets on workout maps by default</label>
               <p>Loading streets shares the visible map area, your IP address and this site's origin with OpenStreetMap.</p>
-            </div>
-          )}
+            </>}
+          </div>
           {shared('workoutCount') && !data.endurainUrl && (
             <details className="widget-settings">
               <summary>Find workouts on Endurain</summary>
@@ -116,8 +120,10 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
                 </select>
               </label>
               <label>Daily target ({goal.unit})
-                <input type="number" required min={1} max={1000000} value={layout.target || ''}
-                  onChange={e => setLayout({ ...layout, target: Number(e.target.value) })} />
+                {/* Only edits convert back to meters; changing units just refreshes the displayed value. */}
+                <input key={`${layout.primary}:${goal.unit}`} type="number" required min={goal.min} max={goal.max}
+                  step={goal.step} defaultValue={goal.value || ''}
+                  onChange={e => setLayout({ ...layout, target: goal.toTarget(Number(e.target.value)) })} />
               </label>
               <label>Active hours from
                 <select value={layout.firstHour} onChange={e => setLayout({ ...layout, firstHour: Number(e.target.value) })}>
@@ -175,7 +181,9 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
                   <label key={key}>
                     <input type="checkbox" checked={selected.includes(key)} onChange={() => toggle(key)} />
                     <span>{metrics[key].label}
-                      {isWithingsMetric(key) ? <small>Withings or manual</small>
+                      {isBodyMetric(key) || key === 'bmi' ? <small>Withings or Google Health</small>
+                        : isWithingsMetric(key) ? <small>Withings or manual</small>
+                        : metrics[key].grant === 'withings' ? <small>{shared(key) ? 'Withings' : 'Connect Withings in Profile'}</small>
                         : metrics[key].grant === 'android' ? <small>Manual · From Android</small>
                         : !shared(key) && <small>Needs {permissions[missingGrant(key, data.grants)!].name} access</small>}
                     </span>

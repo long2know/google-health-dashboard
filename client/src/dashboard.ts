@@ -1,9 +1,12 @@
 import {
-  datesEndingOn, metricKeys, metrics, type AndroidReadings, type Day, type Grant, type HealthData, type Layout, type Metric, type Section, type WorkoutView,
+  datesEndingOn, metricKeys, metrics, supplementalMetric, type Day, type Grant, type HealthData,
+  type Layout, type Metric, type Section, type WorkoutView,
 } from './health.ts';
 import { activeHours } from './activity.ts';
 import { exerciseWeek, workoutsThrough } from './exercise.ts';
 import { withEstimates } from './estimates.ts';
+import { dailyWithings } from './withings.ts';
+import { mileMeters } from './workoutFormat.ts';
 
 export const sections = { today: 'Today', fitness: 'Fitness', sleep: 'Sleep', health: 'Health' } as const;
 
@@ -26,6 +29,21 @@ export const goals: { metric: Metric; value: number; unit: string }[] = [
   { metric: 'workoutMinutes', value: 30, unit: 'minutes' },
   { metric: 'waterMl', value: 2000, unit: 'mL' },
 ];
+
+export function goalInput(layout: Layout) {
+  const goal = goals.find(g => g.metric === layout.primary) ?? goals[0]!;
+  const distance = goal.metric === 'distanceMeters';
+  const scale = distance ? (layout.workoutMiles ? mileMeters : 1000) : 1;
+  const value = layout.target / scale;
+  const min = 1 / scale;
+  const max = 1_000_000 / scale;
+  return {
+    unit: distance ? (layout.workoutMiles ? 'mi' : 'km') : goal.unit,
+    value: distance && value >= min && value <= max ? Number(value.toFixed(3)) : value,
+    min, max, step: distance ? 'any' : 1,
+    toTarget: (entered: number) => entered * scale,
+  };
+}
 
 export function initialLayout(grants: Grant[]): Layout {
   const goal = goals.find(g => grants.includes(metrics[g.metric].grant)) ?? goals[0]!;
@@ -55,7 +73,7 @@ export function panelKeys(section: Section, data: HealthData): Metric[] {
   const saved = data.layout?.panels[section]?.filter(k => Object.hasOwn(metrics, k));
   if (saved?.length) return saved;
   if (section !== 'today') return defaultPanels[section];
-  const shared = (key: Metric) => hasMetric(key, data.grants) && metrics[key].grant !== 'android';
+  const shared = (key: Metric) => hasMetric(key, data.grants, data) && metrics[key].grant !== 'android';
   const candidates = [...new Set([...defaultPanels.today, ...metricKeys])];
   return candidates.filter(shared).slice(0, 6);
 }
@@ -70,45 +88,38 @@ export function missingGrant(metric: Metric, grants: Grant[]): Grant | null {
   return null;
 }
 
-export function hasMetric(metric: Metric, grants: Grant[]) {
-  return missingGrant(metric, grants) === null;
+export function hasMetric(metric: Metric, grants: Grant[], sources?: Pick<HealthData, 'endurainUrl' | 'withings'>) {
+  return supplementalMetric(metric, sources) || missingGrant(metric, grants) === null;
 }
 
 export function offsetDate(date: string, days: number) {
   return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
 }
 
-function dailyWithings(readings: Day['withings']) {
-  if (!readings?.length) return;
-  const values: AndroidReadings['values'] = {};
-  // Readings are ordered by instant. Never assemble blood pressure from two cuff readings.
-  for (const reading of readings) {
-    if (reading.systolic != null && reading.diastolic != null) {
-      values.systolic = reading.systolic;
-      values.diastolic = reading.diastolic;
-    }
-    if (reading.boneMassKg != null) values.boneMassKg = reading.boneMassKg;
-    if (reading.bodyWaterKg != null) values.bodyWaterKg = reading.bodyWaterKg;
-  }
-  return values;
-}
-
 export function chartDays(data: HealthData, layout: Layout): Day[] {
   let height = layout.heightCm;
+  const googleMetrics = data.grants.includes('metrics');
   const byDate = new Map(data.days.map(day => [day.date, day]));
   const manual = new Map(data.androidDays?.map(entry => [entry.date, entry.values]));
-  const days = datesEndingOn(data.today, data.historyDays ?? 90).map(date => {
+  const days = datesEndingOn(data.today, data.calendarDays ?? data.historyDays ?? 90).map(date => {
     const row = byDate.get(date);
     const entered = manual.get(date);
-    const day: Day = { date, ...row, ...dailyWithings(row?.withings), ...entered, manual: entered };
+    const scale = dailyWithings(row?.withings);
+    const fat = row?.bodyFatPercent;
+    const googleLean = googleMetrics && row?.weightKg && fat != null && fat >= 0 && fat <= 100
+      ? row.weightKg * (1 - fat / 100) : null;
+    const googleBody = googleMetrics && row ? {
+      weightKg: row.weightKg, heightCm: row.heightCm, bodyFatPercent: fat, leanMassKg: googleLean,
+    } : undefined;
+    const day: Day = { date, ...row, ...(!googleMetrics && { weightKg: null, heightCm: null, bodyFatPercent: null }),
+      ...scale, ...entered, manual: entered, withingsDaily: scale, googleBody };
     if (layout.heightCm == null && day.heightCm != null && day.heightCm > 0) height = day.heightCm;
     const kg = day.weightKg;
-    const fat = day.bodyFatPercent;
     return {
       ...day,
       activeHours: day.hourlySteps ? activeHours(day.hourlySteps, layout.firstHour, layout.lastHour).count : null,
       bmi: kg && height && height > 0 ? kg / (height / 100) ** 2 : null,
-      leanMassKg: kg && fat != null && fat >= 0 && fat <= 100 ? kg * (1 - fat / 100) : null,
+      leanMassKg: scale?.leanMassKg ?? googleLean,
       sleepShortfall: day.mainSleepMinutes != null ? Math.max(0, layout.sleepTarget - day.mainSleepMinutes) : null,
     };
   });
@@ -130,7 +141,9 @@ export function matchingMetrics(query: string) {
     const aliases = key === 'oxygenPercent' ? 'spo2 blood oxygen' : key === 'respiratoryRate' ? 'respiration' :
       key === 'totalCalories' ? 'calories burned' : key === 'vo2Max' ? 'vo2 max' : key === 'activeZoneMinutes' ? 'azm' :
       key === 'workoutCount' ? 'workouts' : key === 'sleepIndex' ? 'sleep score' :
-      key === 'loadRatio' ? 'training status' : key === 'weekSleepGap' ? 'sleep debt' : '';
+      key === 'loadRatio' ? 'training status' : key === 'weekSleepGap' ? 'sleep debt' :
+      key === 'pulseWaveVelocity' ? 'pwv' : key === 'nerveResponseScore' ? 'nrs eda' : key === 'nerveHealthScore' ? 'nhs' :
+      key === 'skinConductance' ? 'esc' : key === 'basalMetabolicRate' ? 'bmr' : '';
     const text = `${key} ${meta.label} ${meta.grant} ${meta.unit} ${aliases}`.toLowerCase();
     return terms.every(term => text.includes(term));
   });
@@ -166,9 +179,17 @@ export const metricNotes: Partial<Record<Metric, string>> = {
   sleepEfficiency: 'Main sleep minutes divided by the sleep period. This local percentage is not Sleep Score.',
   sleepShortfall: 'Minutes short of your personal nightly target. Not Google’s adaptive sleep debt.',
   bmi: 'Weight in kilograms divided by height in meters squared. Set height in Customize if no recent height was synced.',
-  leanMassKg: 'Same-day weight multiplied by one minus your body fat fraction.',
+  leanMassKg: 'Withings fat-free mass, or weight minus fat from the same weigh-in. Otherwise calculated from Google Health daily weight and body fat.',
+  bodyFatPercent: 'Withings fat ratio, or fat mass divided by weight from the same weigh-in. Falls back to Google Health.',
+  musclePercent: 'Muscle mass divided by weight from the same Withings weigh-in. Not skeletal muscle index.',
+  bodyWaterPercent: 'Water mass divided by weight from the same Withings weigh-in. Not fluid intake.',
+  bonePercent: 'Bone mass divided by weight from the same Withings weigh-in.',
+  nerveHealthScore: 'Individual Withings readings, not a confirmed monthly result.',
+  nerveResponseScore: 'Individual Withings readings, not a confirmed monthly result.',
+  skinConductance: 'Reported by Withings without a documented display unit. Not a nerve score.',
+  visceralFatIndex: 'Withings index, not a mass or percentage.',
   glucoseMgDl: 'Average of available blood glucose readings for the day.',
-  weightKg: 'Mean of the day’s weight measurements. Days without a measurement stay blank.',
+  weightKg: 'Latest Withings weigh-in for each day, otherwise the Google Health daily average. Days without a measurement stay blank.',
   vo2Max: 'Google’s daily cardio fitness estimate, in milliliters of oxygen per kilogram per minute.',
   mindfulMinutes: 'Duration of reconciled mindfulness sessions, excluding pauses.',
 };

@@ -7,13 +7,14 @@ internal sealed record WithingsPending(string State, DateTimeOffset ExpiresAt);
 
 internal sealed record WithingsConnection(WithingsGrant Grant, SyncRange[] Coverage,
     DateTimeOffset? LastAttempt = null, DateTimeOffset? LastSyncedAt = null,
-    string? Error = null, bool ReconnectRequired = false)
+    string? Error = null, bool ReconnectRequired = false, bool CoverageIncludesComposition = false,
+    int? HistoryDays = null, bool CoreOnly = false)
 {
     internal WithingsConnection ResetHistory() => this with { Coverage = [], LastSyncedAt = null, LastAttempt = null };
 }
 
 internal sealed record WithingsReading(DateTimeOffset At, double? Systolic, double? Diastolic,
-    double? BoneMassKg, double? BodyWaterKg);
+    double? BoneMassKg, double? BodyWaterKg, double? WeightKg = null, WithingsDetails? Details = null);
 
 internal sealed partial record HealthDay
 {
@@ -22,16 +23,26 @@ internal sealed partial record HealthDay
 
 internal sealed partial class HealthAccounts
 {
-    private object WithingsView(WithingsConnection? source) => new
+    private object WithingsView(WithingsConnection? source, int googleDays, DateOnly today)
     {
-        configured = settings.WithingsConfigured,
-        connected = source != null,
-        redirectUri = settings.WithingsRedirectUri,
-        reconnectRequired = source?.ReconnectRequired ?? false,
-        lastSyncedAt = source?.LastSyncedAt,
-        error = source?.Error,
-        from = source?.Coverage.LastOrDefault()?.From
-    };
+        var historyDays = source?.HistoryDays ?? googleDays;
+        var range = SyncRange.Progress(source?.CoverageIncludesComposition == true ? source.Coverage : null, today, historyDays);
+        return new
+        {
+            configured = settings.WithingsConfigured,
+            connected = source != null,
+            redirectUri = settings.WithingsRedirectUri,
+            reconnectRequired = source?.ReconnectRequired ?? false,
+            coreOnly = source?.CoreOnly ?? false,
+            lastSyncedAt = source?.LastSyncedAt,
+            error = source?.Error,
+            historyDays,
+            followsGoogle = source?.HistoryDays == null,
+            checkedDays = range.Checked,
+            from = range.From,
+            through = range.Through
+        };
+    }
 
     private WithingsClient WithingsApi(HttpClient client) =>
         new(client, settings.WithingsClientId!, settings.WithingsClientSecret!, clock);
@@ -90,10 +101,8 @@ internal sealed partial class HealthAccounts
 
     private void ReplaceWithings(string owner, HealthAccount account, WithingsConnection? next)
     {
-        var oldest = Today(account.TimeZone).AddDays(1 - account.HistoryDays);
-        var clean = account.Withings == null ? [] : store.ReadDays(owner, oldest, DateOnly.MaxValue)
-            .Where(day => day.Withings != null).Select(day => day with { Withings = null }).ToArray();
-        store.SaveChanges(owner, account with { Withings = next, PendingWithings = null }, clean, oldest);
+        store.SaveMeasurements(owner, account with { Withings = next, PendingWithings = null },
+            new(DateOnly.MinValue, DateOnly.MaxValue), DateOnly.MinValue, []);
     }
 
     internal async Task DisconnectWithingsAsync(string owner, CancellationToken ct)
@@ -121,7 +130,10 @@ internal sealed partial class HealthAccounts
         }
     }
 
-    internal async Task SyncWithingsAsync(string owner, bool scheduled, CancellationToken ct)
+    internal bool CanSyncWithings(string owner) =>
+        settings.WithingsConfigured && store.ReadMetadata(owner)?.Withings is { ReconnectRequired: false };
+
+    internal async Task SyncWithingsAsync(string owner, bool scheduled, CancellationToken ct, int? historyDays = null)
     {
         if (!settings.WithingsConfigured) return;
         var gate = Gate(owner);
@@ -132,13 +144,19 @@ internal sealed partial class HealthAccounts
             if (account?.Withings is not { ReconnectRequired: false } source || !settings.Allows(account.Email)) return;
             var now = clock.GetUtcNow();
             if (scheduled && (settings.SyncMinutes == 0 || source.LastAttempt > now.AddMinutes(-settings.SyncMinutes))) return;
+            if (historyDays is { } requested)
+            {
+                source = source with { HistoryDays = requested == 0 ? null : requested };
+                account = account with { Withings = source };
+                store.SaveMetadata(owner, account);
+            }
             using var client = http.CreateClient("withings");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(settings.SyncTimeoutSeconds));
             var api = WithingsApi(client);
             var zone = TimeZoneInfo.FindSystemTimeZoneById(account.TimeZone);
             var today = Today(account.TimeZone);
-            var history = new SyncRange(today.AddDays(1 - account.HistoryDays), today);
+            var history = new SyncRange(today.AddDays(1 - account.WithingsDays), today);
             var range = new SyncRange(today.AddDays(-2), today);
             var renewed = false;
             try
@@ -170,9 +188,16 @@ internal sealed partial class HealthAccounts
                         await RenewAsync();
                         continue;
                     }
-                    source = source with { Coverage = range.Include(source.Coverage, history.From) };
-                    account = account with { Withings = source };
-                    SaveWithingsWindow(owner, account, range, history.From, readings, zone);
+                    // Backfill on upgrade or expanded access. Earlier windows stay readable until replaced.
+                    var covered = source.CoverageIncludesComposition && (!source.CoreOnly || api.CoreOnly);
+                    var updated = source with
+                    {
+                        Coverage = range.Include(covered ? source.Coverage : [], history.From),
+                        CoreOnly = api.CoreOnly,
+                        CoverageIncludesComposition = true
+                    };
+                    SaveWithingsWindow(owner, account with { Withings = updated }, range, history.From, readings, zone);
+                    source = updated;
                     range = history.LatestGap(source.Coverage, 90);
                 }
                 source = source with { Error = null, LastSyncedAt = clock.GetUtcNow() };
@@ -208,15 +233,11 @@ internal sealed partial class HealthAccounts
     private void SaveWithingsWindow(string owner, HealthAccount account, SyncRange range, DateOnly oldest,
         IReadOnlyList<WithingsMeasurement> measurements, TimeZoneInfo zone)
     {
-        var days = store.ReadDays(owner, range.From, range.Through).ToDictionary(d => d.Date);
         var readings = measurements.Select(m => new WithingsReading(TimeZoneInfo.ConvertTime(m.At, zone),
-                m.Systolic, m.Diastolic, m.BoneMassKg, m.BodyWaterKg))
+                m.Systolic, m.Diastolic, m.BoneMassKg, m.BodyWaterKg, m.WeightKg, m.Details))
             .GroupBy(m => DateOnly.FromDateTime(m.At.DateTime))
             .Where(group => group.Key >= range.From && group.Key <= range.Through)
-            .ToDictionary(group => group.Key, group => group.OrderBy(m => m.At).ToArray());
-        var changed = days.Values.Where(day => day.Withings != null).Select(day => day.Date)
-            .Union(readings.Keys).Select(date => (days.GetValueOrDefault(date) ?? new HealthDay(date))
-                with { Withings = readings.GetValueOrDefault(date) }).ToArray();
-        store.SaveChanges(owner, account, changed, oldest);
+            .ToDictionary(group => group.Key.DayNumber, group => group.OrderBy(m => m.At).ToArray());
+        store.SaveMeasurements(owner, account, range, oldest, readings);
     }
 }

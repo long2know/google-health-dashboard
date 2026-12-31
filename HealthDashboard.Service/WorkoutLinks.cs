@@ -2,7 +2,7 @@ using System.Text.RegularExpressions;
 
 namespace HealthDashboard;
 
-internal sealed record WorkoutLinks(string? Strava, string? Endurain)
+internal sealed record WorkoutLinks(string? Strava, string? Endurain, bool Separate = false)
 {
     internal static bool IsEndurainAddress(string value) =>
         value.Length <= 512 && Uri.TryCreate(value, UriKind.Absolute, out var url) &&

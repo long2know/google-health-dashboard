@@ -78,6 +78,37 @@ public sealed class AccountStoreTests : IDisposable
     }
 
     [Fact]
+    public void MovingOldWithingsReadingsOutOfGoogleRowsPreservesBothSourcesAndTheOriginalKey()
+    {
+        var store = Open(key);
+        var day = Day(1) with { WeightKg = 70 };
+        var grant = new WithingsGrant("test-access", "test-refresh", DateTimeOffset.UnixEpoch, "123");
+        store.Save("alice", Account(day) with { Withings = new(grant, []) });
+        var prior = new WithingsReading(DateTimeOffset.UnixEpoch, 112, 65, 3, 41);
+        var data = JsonSerializer.SerializeToUtf8Bytes(day with { Withings = [prior] });
+        var blob = new byte[28 + data.Length];
+        byte[] identity = [255, 0, 0, 0, 0, .. "alice"u8];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(identity.AsSpan(1), day.Date.DayNumber);
+        RandomNumberGenerator.Fill(blob.AsSpan(0, 12));
+        using var aes = new AesGcm(key, 16);
+        aes.Encrypt(blob.AsSpan(0, 12), data, blob.AsSpan(28), blob.AsSpan(12, 16), identity);
+        using var legacy = db.CreateCommand();
+        legacy.CommandText = "UPDATE account_days SET payload=$value; DROP TABLE withings_days; PRAGMA user_version=0";
+        legacy.Parameters.AddWithValue("$value", blob);
+        legacy.ExecuteNonQuery();
+
+        store = Open(key);
+        Assert.Equal(day, Assert.Single(store.ReadDays("alice", day.Date, day.Date)));
+        var migrated = Assert.Single(store.Read("alice")!.Days);
+        Assert.Equal(70, migrated.WeightKg);
+        Assert.Equal(prior, Assert.Single(migrated.Withings!));
+        store.SaveChanges("alice", store.ReadMetadata("alice")!, [], day.Date.AddDays(1));
+        var after = Assert.Single(Open(key).Read("alice")!.Days);
+        Assert.Null(after.WeightKg);
+        Assert.Equal(prior, Assert.Single(after.Withings!));
+    }
+
+    [Fact]
     public void ChangesOnlyRewriteDifferentValuesAndPruneBeforeTheInclusiveCutoff()
     {
         var store = Open(key);

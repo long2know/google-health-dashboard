@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace HealthDashboard;
 
@@ -23,6 +24,14 @@ internal sealed record WorkoutSummary(
     public string? Id { get; init; }
     public bool? HasGps { get; init; }
     public DateTimeOffset? StartTime { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Source { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WorkoutLinks? SourceLinks { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EndurainName { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Match { get; init; }
     public bool IsRun => Type is "RUNNING" or "TRAIL_RUN" or "TRACK_RUN" or "INCLINE_RUN" or "STROLLER_RUN"
         or "ULTRA_RUNNING" or "SKYRUNNING" or "TREADMILL";
     internal double? DurationSeconds => ActiveSeconds ?? ElapsedSeconds;
@@ -69,29 +78,32 @@ internal sealed partial class GoogleHealthClient
             });
         }, ct);
 
-        return day =>
-        {
-            var workouts = sessions[day.Date.DayNumber - start.DayNumber]?.OrderByDescending(w => w.StartMinute).ToArray();
-            return day with
-            {
-                Workouts = workouts,
-                WorkoutCount = workouts?.Length,
-                WorkoutMinutes = Sum(w => w.DurationSeconds) / 60,
-                WorkoutDistanceMeters = Sum(w => w.DistanceMeters),
-                WorkoutCalories = Sum(w => w.Calories),
-                RunningDistanceMeters = Sum(w => w.IsRun ? w.DistanceMeters : null),
-                RunningMinutes = Sum(w => w.IsRun ? w.DurationSeconds : null) / 60
-            };
+        return day => WithWorkouts(day, sessions[day.Date.DayNumber - start.DayNumber]);
+    }
 
-            double? Sum(Func<WorkoutSummary, double?> select)
-            {
-                if (workouts == null) return null;
-                double? sum = null;
-                foreach (var workout in workouts)
-                    if (select(workout) is { } value) sum = Value((sum ?? 0) + value);
-                return sum;
-            }
+    internal static HealthDay WithWorkouts(HealthDay day, IEnumerable<WorkoutSummary>? sessions)
+    {
+        var workouts = sessions?.OrderByDescending(w => w.StartMinute).ToArray();
+        if (workouts is { Length: 0 }) workouts = null;
+        return day with
+        {
+            Workouts = workouts,
+            WorkoutCount = workouts?.Length,
+            WorkoutMinutes = Sum(w => w.DurationSeconds) / 60,
+            WorkoutDistanceMeters = Sum(w => w.DistanceMeters),
+            WorkoutCalories = Sum(w => w.Calories),
+            RunningDistanceMeters = Sum(w => w.IsRun ? w.DistanceMeters : null),
+            RunningMinutes = Sum(w => w.IsRun ? w.DurationSeconds : null) / 60
         };
+
+        double? Sum(Func<WorkoutSummary, double?> select)
+        {
+            if (workouts == null) return null;
+            double? sum = null;
+            foreach (var workout in workouts)
+                if (select(workout) is { } value) sum = Value((sum ?? 0) + value);
+            return sum;
+        }
     }
 
     private static double? ExerciseSeconds(string? duration)

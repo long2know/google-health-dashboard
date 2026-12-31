@@ -1,5 +1,6 @@
 import { sampleExercise, type ExerciseDetails, type WorkoutLinks } from './exercise.ts';
 import { sampleSleep, type SleepDetails } from './sleep.ts';
+import { mileMeters } from './workoutFormat.ts';
 
 export const permissions = {
   activity: { name: 'Activity', detail: 'Steps, calories, zones and workout summaries' },
@@ -11,15 +12,17 @@ export const permissions = {
   ecg: { name: 'ECG', detail: 'Number of ECG recordings, without waveforms or results' },
   rhythm: { name: 'Irregular rhythm', detail: 'Notification counts, without clinical details' },
   android: { name: 'From Android', detail: 'Values you enter, not synced through Google' },
+  withings: { name: 'Withings', detail: 'Scale and cuff measurements from your Withings connection' },
 } as const;
 
 export type Grant = keyof typeof permissions;
-export const grants = (Object.keys(permissions) as Grant[]).filter(key => key !== 'android');
+export const grants = (Object.keys(permissions) as Grant[]).filter(key => key !== 'android' && key !== 'withings');
 export const standardGrants: Grant[] = ['activity', 'sleep', 'metrics'];
 export const optionalGrants = grants.filter(grant => !standardGrants.includes(grant));
 
 type Unit = 'count' | 'distance' | 'min' | 'time' | 'bpm' | 'ms' | '%' | 'kcal' | 'g' | 'kg' | 'm' | 'cm' |
-  'mL' | 'breaths/min' | '°C' | 'delta' | 'mg/dL' | 'BMI' | 'ml/kg/min' | 'hours' | 'rpm' | 'mmHg';
+  'mL' | 'breaths/min' | '°C' | 'delta' | 'mg/dL' | 'BMI' | 'ml/kg/min' | 'hours' | 'rpm' | 'mmHg' |
+  'm/s' | 'years' | 'kcal/day' | 'score' | 'index' | 'value';
 function metric(label: string, grant: Grant, unit: Unit, chart: 'line' | 'bar' = 'bar') {
   return { label, grant, unit, chart };
 }
@@ -40,9 +43,42 @@ export const androidMetrics = {
   waistCm: metric('Waist circumference', 'android', 'cm', 'line'),
   boneMassKg: metric('Bone mass', 'android', 'kg', 'line'),
   bodyWaterKg: metric('Body water mass', 'android', 'kg', 'line'),
+  heartAge: metric('Heart age', 'android', 'years', 'line'),
+  cardioEfficiency: metric('Cardio efficiency', 'android', 'score', 'line'),
+  cardioResponsiveness: metric('Cardio responsiveness', 'android', 'score', 'line'),
 };
 export type AndroidKey = keyof typeof androidMetrics;
 export type AndroidReadings = { date: string; values: Partial<Record<AndroidKey, number>> };
+
+export const scaleMetrics = {
+  fatMassKg: metric('Fat mass', 'withings', 'kg', 'line'),
+  fatFreeMassKg: metric('Fat-free mass', 'withings', 'kg', 'line'),
+  muscleMassKg: metric('Muscle mass', 'withings', 'kg', 'line'),
+  musclePercent: metric('Muscle percentage', 'withings', '%', 'line'),
+  bonePercent: metric('Bone percentage', 'withings', '%', 'line'),
+  bodyWaterPercent: metric('Body water percentage', 'withings', '%', 'line'),
+  intracellularWaterKg: metric('Intracellular water', 'withings', 'kg', 'line'),
+  extracellularWaterKg: metric('Extracellular water', 'withings', 'kg', 'line'),
+  visceralFatIndex: metric('Visceral fat index', 'withings', 'index', 'line'),
+  basalMetabolicRate: metric('Basal metabolic rate', 'withings', 'kcal/day', 'line'),
+  metabolicAge: metric('Metabolic age', 'withings', 'years', 'line'),
+  withingsPulse: metric('Scale or cuff pulse', 'withings', 'bpm', 'line'),
+  pulseWaveVelocity: metric('Pulse wave velocity', 'withings', 'm/s', 'line'),
+  vascularAge: metric('Vascular age', 'withings', 'years', 'line'),
+  nerveResponseScore: metric('Nerve response score', 'withings', 'score', 'line'),
+  nerveHealthScore: metric('Nerve health score', 'withings', 'score', 'line'),
+  leftFootNerveHealth: metric('Nerve health · left foot', 'withings', 'score', 'line'),
+  rightFootNerveHealth: metric('Nerve health · right foot', 'withings', 'score', 'line'),
+  skinConductance: metric('Electrochemical skin conductance', 'withings', 'value', 'line'),
+  withingsGlucose: metric('Withings blood glucose', 'withings', 'mg/dL', 'line'),
+  withingsOxygen: metric('Withings SpO₂', 'withings', '%', 'line'),
+  withingsVo2Max: metric('Withings VO₂ max', 'withings', 'ml/kg/min', 'line'),
+  withingsTemperature: metric('Withings temperature', 'withings', '°C', 'line'),
+  withingsBodyTemperature: metric('Withings body temperature', 'withings', '°C', 'line'),
+  withingsSkinTemperature: metric('Withings skin temperature', 'withings', '°C', 'line'),
+};
+export type ScaleMetric = keyof typeof scaleMetrics | 'heightCm' | 'bodyFatPercent';
+export type ScaleMass = 'fatFreeMassKg' | 'fatMassKg' | 'muscleMassKg';
 
 export const metrics = {
   steps: metric('Steps', 'activity', 'count'),
@@ -109,13 +145,21 @@ export const metrics = {
   weeklyLoadReference: metric('Weekly load baseline', 'activity', 'count', 'line'),
   loadRatio: metric('Training load vs baseline', 'activity', '%', 'line'),
   ...androidMetrics,
+  ...scaleMetrics,
 };
 
 export type Metric = keyof typeof metrics;
+type BodyMetric = 'weightKg' | 'heightCm' | 'leanMassKg' | 'bodyFatPercent';
 export const metricKeys = Object.keys(metrics) as Metric[];
+export function isWorkoutMetric(metric: Metric) {
+  return metric === 'workoutCount' || metric === 'workoutMinutes' || metric === 'workoutDistanceMeters' ||
+    metric === 'workoutCalories' || metric === 'runningDistanceMeters' || metric === 'runningMinutes';
+}
 export type Day = SleepDetails & ExerciseDetails & Partial<Record<Metric, number | null>> & {
   date: string;
   withings?: WithingsReading[] | null;
+  withingsDaily?: Partial<Record<Metric, number>>;
+  googleBody?: Partial<Record<BodyMetric, number | null>>;
   manual?: AndroidReadings['values'];
   loadMaxBpm?: number | null;
   loadObservedMinutes?: number | null;
@@ -150,31 +194,63 @@ export type Range = 7 | 30 | 90 | 365;
 
 export interface WithingsReading {
   at: string;
+  weightKg?: number | null;
   systolic: number | null;
   diastolic: number | null;
   boneMassKg: number | null;
   bodyWaterKg: number | null;
+  details?: {
+    values: Partial<Record<ScaleMetric, number>>;
+    segments: { position: number | null; metric: ScaleMass; kg: number }[];
+    model: string | null;
+    attribution?: number | null;
+  } | null;
 }
 
 export function isWithingsMetric(metric: Metric) {
   return metric === 'systolic' || metric === 'diastolic' || metric === 'bodyWaterKg' || metric === 'boneMassKg';
 }
 
+export function isBodyMetric(metric: Metric): metric is BodyMetric {
+  return metric === 'weightKg' || metric === 'bodyFatPercent' || metric === 'heightCm' || metric === 'leanMassKg';
+}
+
 export function readingSource(metric: Metric, day?: Day) {
-  if (metrics[metric].grant !== 'android') return '';
-  return isWithingsMetric(metric) && day?.[metric] != null && day.manual?.[metric] == null
-    ? ' · Withings' : ' · Manual';
+  if (isWithingsMetric(metric) && day?.manual?.[metric] != null) return ' · Manual';
+  if (metrics[metric].grant === 'withings' || day?.withingsDaily?.[metric] != null) return ' · Withings';
+  if (day?.[metric] != null && isBodyMetric(metric)) return ' · Google Health';
+  return metrics[metric].grant === 'android' && !isWithingsMetric(metric) ? ' · Manual' : '';
 }
 
 export interface WithingsStatus {
   configured: boolean;
   connected: boolean;
+  coreOnly?: boolean;
   redirectUri: string;
   reconnectRequired: boolean;
   lastSyncedAt: string | null;
   error: string | null;
   from?: string | null;
+  through?: string | null;
+  historyDays?: number;
+  followsGoogle?: boolean;
+  checkedDays?: number;
 }
+
+export interface EndurainStatus {
+  lastSyncedAt: string | null;
+  error: string | null;
+  from: string | null;
+  through: string | null;
+  imported: number;
+  matched: number;
+  pending: boolean;
+  historyDays: number;
+  followsGoogle: boolean;
+  checkedDays?: number;
+}
+
+export type EndurainProgress = Omit<EndurainStatus, 'imported' | 'matched'>;
 
 export interface HistoryProgress {
   checked: number;
@@ -190,13 +266,21 @@ export interface HealthData {
   timeZone: string;
   days: Day[];
   historyDays?: number;
+  calendarDays?: number;
   exerciseFrom?: string | null;
   exerciseThrough?: string | null;
   withings?: WithingsStatus;
+  endurain?: EndurainStatus | null;
   layout?: Layout | null;
   endurainUrl?: string | null;
   workoutLinks?: Record<string, WorkoutLinks>;
   androidDays?: AndroidReadings[];
+}
+
+export function supplementalMetric(metric: Metric, sources?: Pick<HealthData, 'endurainUrl' | 'withings'>) {
+  return (!!sources?.endurainUrl && isWorkoutMetric(metric)) ||
+    (!!sources?.withings?.connected && (metrics[metric].grant === 'withings' ||
+      isBodyMetric(metric) || metric === 'bmi'));
 }
 
 export interface SyncAttempt {
@@ -224,6 +308,9 @@ export interface Dashboard extends HealthData {
   syncAction?: 'enable-api' | 'link-account' | 'reconnect' | null;
   partialSync?: boolean;
   syncRunning?: boolean;
+  googleRunning?: boolean;
+  withingsRunning?: boolean;
+  endurainRunning?: boolean;
   historyProgress?: HistoryProgress | null;
   syncHistory?: SyncAttempt[];
 }
@@ -253,10 +340,19 @@ export function datesEndingOn(today: string, range: number) {
   );
 }
 
-export function seriesFor(data: HealthData, range: Range, metric: Metric) {
+export type TrendSource = 'daily' | 'google' | 'withings' | 'manual';
+
+export function seriesFor(data: HealthData, range: Range, metric: Metric, source: TrendSource = 'daily') {
   const dates = datesEndingOn(data.today, range);
-  const shared = metrics[metric].grant === 'android' || data.grants.includes(metrics[metric].grant);
-  const byDate = new Map(data.days.map(day => [day.date, day[metric]]));
+  const shared = metrics[metric].grant === 'android' || data.grants.includes(metrics[metric].grant) ||
+    supplementalMetric(metric, data);
+  function value(day: Day) {
+    if (source === 'withings') return data.withings?.connected ? day.withingsDaily?.[metric] : null;
+    if (source === 'google') return data.grants.includes('metrics') && isBodyMetric(metric) ? day.googleBody?.[metric] : null;
+    if (source === 'manual') return isWithingsMetric(metric) ? day.manual?.[metric] : null;
+    return day[metric];
+  }
+  const byDate = new Map(data.days.map(day => [day.date, value(day)]));
   const values = dates.map(date => shared ? byDate.get(date) ?? null : null);
   const recorded = values.filter(value => value !== null);
   const average = recorded.length
@@ -279,16 +375,52 @@ export function segments(values: (number | null)[]) {
   return lines;
 }
 
+export const kgPerPound = 0.45359237;
+
+function displayScale(unit: Unit, miles: boolean): [divisor: number, suffix: string] {
+  switch (unit) {
+    case 'distance': return miles ? [mileMeters, ' mi'] : [1000, ' km'];
+    case 'm': return miles ? [.3048, ' ft'] : [1, ' m'];
+    case 'kg': return miles ? [kgPerPound, ' lb'] : [1, ' kg'];
+    case 'time': return [60, 'h'];
+    default: return [1, ''];
+  }
+}
+
+export function trendAxis(metric: Metric, values: number[], miles = false) {
+  const { unit, chart } = metrics[metric];
+  const [divisor, suffix] = displayScale(unit, miles);
+  const peak = Math.max(...values) / divisor;
+  const low = chart === 'line' ? Math.min(...values) / divisor : 0;
+  const rawStep = Math.max((peak - low) / 4, divisor > 1 || unit === 'delta' ? .01 : chart === 'line' ? .1 : 1);
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const step = ([1, 1.5, 2, 2.5, 3, 4, 5, 6, 8].find(n => n * magnitude >= rawStep) ?? 10) * magnitude;
+  const start = Math.floor(low / step) * step - (low !== 0 ? step : 0);
+  const min = low < 0 ? start : Math.max(0, start);
+  const count = Math.max(4, Math.ceil((peak - min) / step));
+  const top = min + step * count;
+  const ticks = Array.from({ length: count + 1 }, (_, i) => {
+    const value = top - i * step;
+    const label = value >= 1000 ? `${+(value / 1000).toFixed(2)}k` : +value.toFixed(3);
+    return `${label}${suffix}`;
+  });
+  return { ticks, min: min * divisor, max: top * divisor };
+}
+
 const integer = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 
-export function reading(metric: Metric, value: number | null | undefined): string {
+export function reading(metric: Metric, value: number | null | undefined, miles = false): string {
   if (value == null || !Number.isFinite(value)) return 'No reading';
   const unit = metrics[metric].unit;
   switch (unit) {
     case 'count': return integer.format(value);
-    case 'distance':
-      return value > 0 && value < 1000 ? `${integer.format(value)} m` : `${decimal.format(value / 1000)} km`;
+    case 'score': case 'index': case 'value': return decimal.format(value);
+    case 'distance': case 'm': case 'kg': {
+      if (unit === 'distance' && !miles && value > 0 && value < 1000) return `${integer.format(value)} m`;
+      const [divisor, suffix] = displayScale(unit, miles);
+      return `${decimal.format(value / divisor)}${suffix}`;
+    }
     case 'min': case 'ms': case 'kcal': case 'bpm': case 'mL': return `${integer.format(value)} ${unit}`;
     case 'time': {
       const minutes = Math.round(value);
@@ -308,6 +440,10 @@ export function dateLabel(date: string, options: Intl.DateTimeFormatOptions = { 
 
 export function syncLabel(dashboard: Dashboard): string {
   const { lastSyncedAt, timeZone, partialSync } = dashboard;
+  if (dashboard.syncRunning && dashboard.googleRunning === false) {
+    const providers = [dashboard.withingsRunning && 'Withings', dashboard.endurainRunning && 'Endurain'].filter(Boolean);
+    return providers.length ? `Syncing ${providers.join(' and ')}…` : 'Finishing sync…';
+  }
   if (dashboard.syncRunning) return lastSyncedAt ? 'Syncing · Showing saved readings' : 'Syncing your Google Health data…';
   if (!lastSyncedAt) return partialSync ? 'Partial sync · No full sync yet' : 'Not synced yet';
   const date = new Date(lastSyncedAt);
@@ -362,6 +498,14 @@ export function sampleData(today: string, timeZone: string): HealthData {
       skinTemperatureDelta: noWatch ? null : .6 * Math.cos(i), temperatureCelsius: i % 5 === 4 ? 36.7 : null,
       weightKg: i % 3 !== 1 ? 71.8 + .4 * Math.cos(i) - .014 * i : null,
       bodyFatPercent: i % 3 !== 1 ? 22 + Math.sin(i) : null, heightCm: i === 0 ? 173 : null,
+      withings: i % 3 === 2 ? [{
+        at: `${date}T07:30:00Z`, weightKg: 71.8 + .4 * Math.cos(i) - .014 * i, boneMassKg: 2.9,
+        bodyWaterKg: 39.4, systolic: null, diastolic: null, details: {
+          model: 'Body Scan', values: { fatMassKg: 15.4 + .4 * Math.sin(i), muscleMassKg: 52.1 + .2 * Math.sin(i),
+            withingsPulse: 70 + i % 6, pulseWaveVelocity: 7.2 + .2 * Math.cos(i), nerveResponseScore: 80 - i % 7 },
+          segments: [{ position: 3, metric: 'muscleMassKg', kg: 3.12 }, { position: 2, metric: 'muscleMassKg', kg: 3.23 }],
+        },
+      }, { at: `${date}T08:10:00Z`, systolic: 116 + i % 6, diastolic: 71 + i % 5, bodyWaterKg: null, boneMassKg: null }] : null,
       glucoseMgDl: i % 2 ? 91 + i % 13 : null,
       foodCalories: 1810 + i % 11 * 27, carbsGrams: 218 + i % 20, fatGrams: 62 + i % 9,
       mealCalories: { Breakfast: 405, Lunch: 514, Dinner: 689 + i % 11 * 27, Snacks: 202 },
@@ -376,5 +520,7 @@ export function sampleData(today: string, timeZone: string): HealthData {
       sleepNeedMinutes: 480, sleepDebtMinutes: 34 + i % 20,
     },
   }));
-  return { today, timeZone, days, grants, androidDays };
+  return { today, timeZone, days, grants, androidDays, withings: {
+    configured: true, connected: true, reconnectRequired: false, redirectUri: '', lastSyncedAt: null, error: null,
+  } };
 }

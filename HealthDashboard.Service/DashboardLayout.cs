@@ -32,6 +32,8 @@ internal sealed record AndroidReadings(DateOnly Date, Dictionary<string, double>
         if (Values == null || !Values.All(pair => double.IsFinite(pair.Value) && pair.Value >= 0 && pair.Key switch
         {
             "readiness" or "sleepScore" => pair.Value <= 100 && double.IsInteger(pair.Value),
+            "cardioEfficiency" or "cardioResponsiveness" => pair.Value <= 100,
+            "heartAge" => pair.Value is > 0 and <= 150 && double.IsInteger(pair.Value),
             "cardioLoad" or "workoutLoad" or "weeklyLoadMin" or "weeklyLoadMax" => pair.Value <= 100000,
             "sleepNeedMinutes" => pair.Value <= 1440,
             "sleepDebtMinutes" => pair.Value <= 43200,

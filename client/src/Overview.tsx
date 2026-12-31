@@ -20,6 +20,8 @@ import { PhoneReadings } from './AndroidReadings.tsx';
 import { LocalEstimates } from './LocalEstimates.tsx';
 import { TodayFocus, WeekHighlights } from './TodayFocus.tsx';
 import { MetricTile } from './MetricTile.tsx';
+import { StepLeaderboard } from './StepLeaderboard.tsx';
+import type { Api } from './api.ts';
 
 const sectionIcons = { today: Home20Regular, fitness: PersonRunning20Regular, sleep: WeatherMoon20Regular, health: HeartPulse20Regular };
 
@@ -28,7 +30,7 @@ function Availability({ section }: { section: Section }) {
     today: 'Readiness here is a local comparison of HRV, resting heart rate and sleep. Google’s Readiness and Resilience results are not in the public API.',
     fitness: 'Estimated load uses minute heart rate and movement, not weighted zone minutes or VO₂ max. The weekly baseline and load comparison are local, not Google’s target or training status.',
     sleep: 'The sleep index uses your goal and recorded efficiency. The public API does not include Google’s Sleep Score, adaptive sleep need or sleep debt.',
-    health: 'Blood pressure, bone mass and body water come from Withings or manual entries, not Google Health. Connect Withings in Profile.',
+    health: 'Withings has its own history. Daily weight and body fat prefer Withings, then Google Health. Manual blood pressure, bone mass and water entries override the daily chart only.',
   };
   return (
     <details className="coverage">
@@ -43,15 +45,17 @@ function Availability({ section }: { section: Section }) {
 
 interface OverviewProps {
   data: HealthData;
+  api?: Api;
   controls?: ReactNode;
   renderWorkout: RenderWorkout;
   connect?: () => void;
+  openProfile?: () => void;
   openHistory?: () => void;
   saveLayout: (value: Layout) => Promise<void>;
   saveAndroid: (value: AndroidReadings) => Promise<void>;
 }
 
-export function Overview({ data, controls, renderWorkout, connect, openHistory, saveLayout, saveAndroid }: OverviewProps) {
+export function Overview({ data, api, controls, renderWorkout, connect, openProfile, openHistory, saveLayout, saveAndroid }: OverviewProps) {
   const [section, setSection] = useState<Section>('today');
   const [jumpToLog, setJumpToLog] = useState(false);
   const [anchor, setAnchor] = useState<string | null>(null);
@@ -70,15 +74,21 @@ export function Overview({ data, controls, renderWorkout, connect, openHistory, 
   const date = current.date;
   const through = { ...data, days, today: date };
   const cards = panelKeys(section, data);
-  const has = (key: Metric) => hasMetric(key, data.grants);
+  const has = (key: Metric) => hasMetric(key, data.grants, data);
+  const connectMetric = (key: Metric) => metrics[key].grant === 'withings' ? openProfile?.() : connect?.();
   const allowed = cards.filter(has);
   const metric = selection && has(selection) ? selection :
     allowed.find(key => days.some(day => day[key] != null)) ?? allowed[0];
-  const activityProps = { days, date, firstHour: layout.firstHour, lastHour: layout.lastHour };
+  const activityProps = { days, date, firstHour: layout.firstHour, lastHour: layout.lastHour, miles: !!layout.workoutMiles };
+  const googleFrom = data.exerciseThrough && date > data.exerciseThrough ? undefined : data.exerciseFrom;
+  const importedFrom = data.endurain?.through && data.endurain.through >= date ? data.endurain.from : undefined;
+  const coveredFrom = data.endurainUrl && data.grants.includes('activity')
+    ? (googleFrom && importedFrom ? [googleFrom, importedFrom].sort()[1] : undefined)
+    : data.endurainUrl ? importedFrom : googleFrom;
   const workoutProps = {
     days: workoutDays, date, miles: !!layout.workoutMiles, renderWorkout,
-    earliest: !connect && data.exerciseFrom === undefined ? earliest :
-      data.exerciseThrough && date > data.exerciseThrough ? undefined : data.exerciseFrom ?? undefined,
+    changeMiles: (workoutMiles: boolean) => saveLayout({ ...layout, workoutMiles }),
+    earliest: !connect ? earliest : coveredFrom ?? undefined,
   };
   const edit = () => setEditing(true);
   const matches = exploring ? matchingMetrics(search) : [];
@@ -156,9 +166,9 @@ export function Overview({ data, controls, renderWorkout, connect, openHistory, 
             placeholder="Find a metric, like steps or oxygen" />
           <div>
             {matches.map(key => (
-              <button key={key} type="button" disabled={!has(key) && !connect} onClick={() => has(key) ? explore(key) : connect?.()}>
+              <button key={key} type="button" disabled={!has(key) && !connect} onClick={() => has(key) ? explore(key) : connectMetric(key)}>
                 <span>{metrics[key].label}{readingSource(key, current)}</span>
-                <strong>{has(key) ? reading(key, current?.[key]) : `Connect ${permissions[missingGrant(key, data.grants)!].name}`}</strong>
+                <strong>{has(key) ? reading(key, current?.[key], layout.workoutMiles) : `Connect ${permissions[missingGrant(key, data.grants)!].name}`}</strong>
               </button>
             ))}
             {!matches.length && <p>No matching metrics</p>}
@@ -168,7 +178,8 @@ export function Overview({ data, controls, renderWorkout, connect, openHistory, 
       {section === 'today' && (
         <div className="today-overview">
           <TodayFocus data={through} layout={layout} cards={cards} selected={metric} explore={explore} edit={edit}
-            log={() => setLogging(true)} workouts={() => changeView('fitness', true)} library={library} connect={connect} />
+            log={() => setLogging(true)} workouts={() => changeView('fitness', true)} library={library} connect={connect && connectMetric} />
+          {has('steps') && date === data.today && <StepLeaderboard data={data} api={api} />}
           {has('steps') && <WeekHighlights data={through} explore={(key, day) => { setAnchor(day); explore(key); }} />}
         </div>
       )}
@@ -176,7 +187,7 @@ export function Overview({ data, controls, renderWorkout, connect, openHistory, 
         <fieldset className="metrics" data-view={section} aria-label="Key metrics. Select a metric to explore its trend.">
           {tiles.map(key => (
             <MetricTile key={key} metric={key} data={through} section={section} shared={has(key)} selected={key === metric}
-              disabled={!has(key) && !connect} onClick={() => has(key) ? explore(key) : connect?.()} />
+              disabled={!has(key) && !connect} onClick={() => has(key) ? explore(key) : connectMetric(key)} />
           ))}
         </fieldset>
       )}
@@ -190,13 +201,15 @@ export function Overview({ data, controls, renderWorkout, connect, openHistory, 
         <LocalEstimates days={days} date={date} grants={data.grants} section={section} explore={explore} />
         {section === 'today' && <RecoveryPanel days={days} date={date} grants={data.grants} />}
         {section === 'today' && <PhoneReadings key={date} date={date} days={days} save={saveAndroid}
-          open={logging} setOpen={setLogging} preview={!connect} explore={explore} />}
+          open={logging} setOpen={setLogging} preview={!connect} explore={explore} imperial={layout.workoutMiles} />}
         {section === 'fitness' && has('workoutCount') && (
           <>
             {openHistory && (
               <div className="workout-history">
-                <p>{data.exerciseFrom && data.exerciseFrom <= date
-                  ? `Workouts checked ${dateLabel(data.exerciseFrom, { dateStyle: 'medium' })} – ${dateLabel(data.exerciseThrough ?? data.today, { dateStyle: 'medium' })}.`
+                <p>{data.endurain
+                  ? `Endurain: ${data.endurain.imported.toLocaleString()} imported · ${data.endurain.matched.toLocaleString()} matched to Google · ${(data.endurain.imported - data.endurain.matched).toLocaleString()} standalone`
+                  : data.exerciseFrom && data.exerciseFrom <= date
+                  ? `Google workouts checked ${dateLabel(data.exerciseFrom, { dateStyle: 'medium' })} – ${dateLabel(data.exerciseThrough ?? data.today, { dateStyle: 'medium' })}.`
                   : 'Missing workouts? Check syncs or import older history.'}</p>
                 <Button appearance="subtle" icon={<History20Regular />} onClick={openHistory}>Manage history</Button>
               </div>
@@ -205,8 +218,10 @@ export function Overview({ data, controls, renderWorkout, connect, openHistory, 
           </>
         )}
         {section === 'sleep' && has('sleepMinutes') && <SleepDetails days={days} date={date} />}
-        {section === 'health' && data.withings?.connected && <WithingsPanel days={days} date={date} />}
-        {section === 'health' && <HealthPanel days={days} date={date} grants={data.grants} foodTarget={layout.foodTarget} connect={connect ?? edit} />}
+        {section === 'health' && data.withings?.connected &&
+          <WithingsPanel days={days} date={date} imperial={layout.workoutMiles} explore={explore} />}
+        {section === 'health' && <HealthPanel days={days} date={date} grants={data.grants} imperial={layout.workoutMiles}
+          foodTarget={layout.foodTarget} connect={connect ?? edit} />}
         {section === 'fitness' && has('steps') && <ActivityPanel {...activityProps} />}
         {section === 'health' && has('averageBpm') && <HeartPanel {...activityProps} />}
       </div>

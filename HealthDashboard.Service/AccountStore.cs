@@ -29,9 +29,19 @@ internal sealed record HealthAccount(
     int HistoryDays = HealthAccounts.DefaultDays,
     IReadOnlyDictionary<string, SyncRange[]>? Coverage = null,
     WithingsConnection? Withings = null,
-    WithingsPending? PendingWithings = null);
+    WithingsPending? PendingWithings = null,
+    EndurainHistory? EndurainSync = null,
+    StepMembership? StepBoard = null,
+    int? ManualHistoryDays = null)
+{
+    internal IReadOnlyList<EndurainSession> ImportedActivities { get; init; } = [];
+    internal int WithingsDays => Withings?.HistoryDays ?? HistoryDays;
+    internal int EndurainDays => EndurainSync?.HistoryDays ?? HistoryDays;
+    internal int ManualDays => Math.Max(HistoryDays, ManualHistoryDays ?? 0);
+    internal int CalendarDays => Math.Max(ManualDays, Math.Max(WithingsDays, EndurainDays));
+}
 
-internal sealed class AccountStore
+internal sealed partial class AccountStore
 {
     private const int NonceSize = 12;
     private const int TagSize = 16;
@@ -58,11 +68,33 @@ internal sealed class AccountStore
                 payload BLOB NOT NULL,
                 PRIMARY KEY (owner, day)
             ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS endurain_activities (
+                owner TEXT NOT NULL REFERENCES accounts(owner) ON DELETE CASCADE,
+                activity BLOB NOT NULL,
+                day INTEGER NOT NULL,
+                payload BLOB NOT NULL,
+                seen INTEGER NOT NULL,
+                PRIMARY KEY (owner, activity)
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS endurain_by_day ON endurain_activities(owner, day);
+            CREATE TABLE IF NOT EXISTS withings_days (
+                owner TEXT NOT NULL REFERENCES accounts(owner) ON DELETE CASCADE,
+                day INTEGER NOT NULL,
+                payload BLOB NOT NULL,
+                PRIMARY KEY (owner, day)
+            ) WITHOUT ROWID;
             """;
         command.ExecuteNonQuery();
         command.CommandText = "SELECT owner FROM accounts LIMIT 1";
         if (command.ExecuteScalar() is string owner)
             ReadMetadata(owner);
+        command.CommandText = "PRAGMA user_version";
+        if (Convert.ToInt32(command.ExecuteScalar()) == 0)
+        {
+            MigrateWithings();
+            command.CommandText = "PRAGMA user_version = 1";
+            command.ExecuteNonQuery();
+        }
     }
 
     private SqliteConnection Open()
@@ -128,12 +160,16 @@ internal sealed class AccountStore
 
     internal HealthAccount? ReadMetadata(string owner) => Read(owner, range: null);
 
-    internal HealthAccount? Read(string owner) => Read(owner, new(DateOnly.MinValue, DateOnly.MaxValue));
+    internal HealthAccount? Read(string owner) =>
+        Read(owner, new(DateOnly.MinValue, DateOnly.MaxValue), includeWithings: true);
+
+    internal HealthAccount? ReadWithActivities(string owner) =>
+        Read(owner, new(DateOnly.MinValue, DateOnly.MaxValue), includeWithings: true, includeActivities: true);
 
     internal IReadOnlyList<HealthDay> ReadDays(string owner, DateOnly from, DateOnly through) =>
         Read(owner, new(from, through))?.Days ?? [];
 
-    private HealthAccount? Read(string owner, SyncRange? range)
+    private HealthAccount? Read(string owner, SyncRange? range, bool includeWithings = false, bool includeActivities = false)
     {
         using var db = Open();
         using var transaction = db.BeginTransaction(deferred: true);
@@ -168,6 +204,10 @@ internal sealed class AccountStore
             }
             account = account with { Days = days };
         }
+        if (includeWithings && account.Withings != null)
+            account = account with { Days = WithMeasurements(transaction, owner, aes, account.Days) };
+        if (includeActivities && account.Endurain != null && account.EndurainSync is { } source)
+            account = account with { ImportedActivities = ReadActivities(transaction, owner, aes, source.ConnectionId) };
         transaction.Commit();
         return account;
     }
@@ -175,13 +215,17 @@ internal sealed class AccountStore
     internal void Save(string owner, HealthAccount account) =>
         Save(owner, account, account.Days, DateOnly.MinValue, replace: true);
 
+    internal void ResetGoogle(string owner, HealthAccount account) =>
+        Save(owner, account, [], DateOnly.MinValue, replace: true, keepWithings: true);
+
     internal void SaveMetadata(string owner, HealthAccount account) =>
         Save(owner, account, [], DateOnly.MinValue, replace: false);
 
     internal void SaveChanges(string owner, HealthAccount account, IReadOnlyList<HealthDay> changedDays, DateOnly oldest) =>
         Save(owner, account, changedDays, oldest, replace: false);
 
-    private void Save(string owner, HealthAccount account, IReadOnlyList<HealthDay> changedDays, DateOnly oldest, bool replace)
+    private void Save(string owner, HealthAccount account, IReadOnlyList<HealthDay> changedDays, DateOnly oldest, bool replace,
+        Action<SqliteTransaction, AesGcm>? saveSource = null, bool keepWithings = false)
     {
         using var db = Open();
         using var transaction = db.BeginTransaction();
@@ -190,7 +234,7 @@ internal sealed class AccountStore
         var legacy = WriteMetadata(transaction, owner, aes, identity, account);
         var days = new Dictionary<int, HealthDay>();
         foreach (var day in replace ? changedDays : legacy.Concat(changedDays))
-            if (day.Date >= oldest) days[day.Date.DayNumber] = day;
+            if (day.Date >= oldest) days[day.Date.DayNumber] = day.Withings == null ? day : day with { Withings = null };
 
         if (replace)
         {
@@ -199,6 +243,11 @@ internal sealed class AccountStore
                 """);
             remove.Parameters.AddWithValue("$days", JsonSerializer.Serialize(days.Keys));
             remove.ExecuteNonQuery();
+            if (!keepWithings)
+            {
+                var measurements = account.Days.Where(day => day.Withings != null).ToDictionary(day => day.Date.DayNumber, day => day.Withings!);
+                WriteMeasurements(transaction, owner, aes, measurements, new(DateOnly.MinValue, DateOnly.MaxValue), DateOnly.MinValue);
+            }
         }
         else if (oldest != DateOnly.MinValue)
         {
@@ -207,6 +256,7 @@ internal sealed class AccountStore
             prune.ExecuteNonQuery();
         }
         if (days.Count > 0) WriteDays(transaction, owner, aes, identity, days);
+        saveSource?.Invoke(transaction, aes);
         transaction.Commit();
     }
 
@@ -234,13 +284,14 @@ internal sealed class AccountStore
         return legacy;
     }
 
-    private static void WriteDays(SqliteTransaction transaction, string owner, AesGcm aes, byte[] identity,
-        Dictionary<int, HealthDay> days)
+    private static void WriteDays<T>(SqliteTransaction transaction, string owner, AesGcm aes, byte[] identity,
+        Dictionary<int, T> days, bool withings = false)
     {
-        using var read = Command(transaction, owner, "SELECT payload FROM account_days WHERE owner = $owner AND day = $day");
+        var table = withings ? "withings_days" : "account_days";
+        using var read = Command(transaction, owner, $"SELECT payload FROM {table} WHERE owner = $owner AND day = $day");
         var readIndex = read.Parameters.Add("$day", SqliteType.Integer);
-        using var write = Command(transaction, owner, """
-            INSERT INTO account_days(owner,day,payload) VALUES ($owner,$day,$payload)
+        using var write = Command(transaction, owner, $"""
+            INSERT INTO {table}(owner,day,payload) VALUES ($owner,$day,$payload)
             ON CONFLICT(owner,day) DO UPDATE SET payload=excluded.payload
             """);
         var writeIndex = write.Parameters.Add("$day", SqliteType.Integer);

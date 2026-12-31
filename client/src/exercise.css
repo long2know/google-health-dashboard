@@ -137,6 +137,9 @@
 }
 .exercise-month select { min-width: 0; min-height: 36px; padding: 4px; text-align: center; }
 .exercise-controls button:enabled:hover, .exercise-view-day:hover { color: var(--teal); background: var(--exercise-tint); }
+.distance-units { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: var(--control); }
+.distance-units button { padding: 4px 10px; min-width: 42px; min-height: 34px; border-radius: 9px; }
+.distance-units button[aria-pressed="true"] { background: var(--surface); color: var(--highlight); box-shadow: 0 1px 4px #19332224; }
 .exercise-matches { display: block; color: var(--muted); font-size: 13px; }
 .exercise-filters:not(:empty), .exercise-matches:not(:last-child) { margin-bottom: 12px; }
 .exercise-year { font-size: 17px; margin: 18px 0 6px; }
@@ -158,6 +161,14 @@
 .exercise-pager button, .exercise-view-day { display: inline-flex; align-items: center; gap: 4px; }
 .exercise-view-day { color: var(--teal); padding-inline: 10px; }
 .workout-gallery { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr)); }
+.workout-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  border-top: 1px solid var(--border);
+}
+.exercise-entry .workout-row { border-top: none; }
 .workout-card {
   display: flex;
   flex-direction: column;
@@ -182,11 +193,11 @@
   overflow-wrap: anywhere;
 }
 .workout-list .workout-heading {
+  flex: 1;
+  min-width: 0;
   grid-template-columns: auto minmax(0, 1fr) auto auto;
-  border-top: 1px solid var(--border);
   padding-block: 14px;
 }
-.exercise-entry .workout-heading { border-top: none; }
 .exercise-controls select:focus-visible, .exercise-month select:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
@@ -202,8 +213,20 @@
   background: var(--exercise-tint);
 }
 .exercise-icon[data-run='true'] { color: var(--distance); background: color-mix(in srgb, currentColor 11%, var(--surface)); }
-.exercise-activity { display: grid; gap: 2px; }
+.exercise-activity { display: grid; gap: 2px; min-width: 0; }
 .exercise-activity strong { display: flex; gap: 4px 8px; align-items: center; flex-wrap: wrap; font-size: 16px; }
+.exercise-source {
+  justify-self: start;
+  border-radius: 8px;
+  padding: 2px 8px;
+  background: var(--control);
+  color: var(--control-ink);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.exercise-source[data-source='endurain'] { background: var(--pill); color: var(--pill-ink); }
+.exercise-source[data-source='both'] { background: color-mix(in srgb, var(--teal) 12%, var(--surface)); color: var(--teal); }
 .exercise-gps {
   display: inline-flex;
   align-items: center;
@@ -265,6 +288,11 @@
 .exercise-splits thead { color: var(--muted); }
 .exercise-splits p { margin-top: 8px; }
 
+@container workouts (max-width: 850px) {
+  .workout-row { display: block; }
+  .workout-row:has(.workout-shortcuts) .workout-heading { padding-bottom: 4px; }
+  .workout-row .workout-shortcuts { padding: 0 0 10px 54px; }
+}
 @container workouts (max-width: 760px) {
   .exercise-overview { grid-template-columns: minmax(0, 1fr); }
   .exercise-dates { row-gap: 5px; }

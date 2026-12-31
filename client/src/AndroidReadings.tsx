@@ -3,26 +3,29 @@ import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface
 import { Phone20Regular } from '@fluentui/react-icons';
 import { errorText } from './api.ts';
 import { offsetDate, scoreBand } from './dashboard.ts';
-import { androidMetrics, dateLabel, reading, type AndroidKey, type AndroidReadings, type Day } from './health.ts';
+import { androidMetrics, dateLabel, kgPerPound, reading, type AndroidKey, type AndroidReadings, type Day } from './health.ts';
 
 const groups: [string, AndroidKey[]][] = [
   ['Recovery & sleep', ['readiness', 'sleepScore', 'sleepNeedMinutes', 'sleepDebtMinutes']],
   ['Fitness', ['cardioLoad', 'workoutLoad', 'weeklyLoadMin', 'weeklyLoadMax', 'cyclingCadence']],
   ['Health', ['bodyResponses', 'systolic', 'diastolic', 'waistCm', 'bodyWaterKg', 'boneMassKg']],
+  ['Withings app · not synced', ['heartAge', 'cardioEfficiency', 'cardioResponsiveness']],
 ];
 const keys = Object.keys(androidMetrics) as AndroidKey[];
+const massInput = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, useGrouping: false });
 
 interface Props {
   open: boolean;
   setOpen: (open: boolean) => void;
   days: Day[];
   date: string;
+  imperial?: boolean;
   preview: boolean;
   save: (entry: AndroidReadings) => Promise<void>;
   explore: (key: AndroidKey) => void;
 }
 
-export function PhoneReadings({ days, date, preview, save, explore, open, setOpen }: Props) {
+export function PhoneReadings({ days, date, imperial, preview, save, explore, open, setOpen }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const day = days.find(row => row.date === date);
@@ -33,11 +36,29 @@ export function PhoneReadings({ days, date, preview, save, explore, open, setOpe
   const loads = week.flatMap(row => row.cardioLoad ?? []);
   const target = week.filter(row => row.weeklyLoadMin != null && row.weeklyLoadMax != null).at(-1);
 
+  function field(key: AndroidKey) {
+    const { label, unit } = androidMetrics[key];
+    const saved = day?.manual?.[key];
+    if (unit !== 'kg') return { label, unit, value: saved, step: unit === 'score' ? 'any' : unit === 'cm' ? .1 : 1 };
+    const scale = imperial ? kgPerPound : 1;
+    const value = saved == null ? undefined : Number(massInput.format(saved / scale));
+    return {
+      label, unit: imperial ? 'lb' : 'kg', value, step: .01, max: 1000 / scale,
+      // Keep the original precision when the displayed mass was not edited.
+      toKg: (entered: number) => saved != null && entered === value ? saved : entered * scale,
+    };
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const values: AndroidReadings['values'] = {};
-    for (const key of keys) if (data.get(key)) values[key] = Number(data.get(key));
+    for (const key of keys) {
+      const raw = data.get(key);
+      if (!raw) continue;
+      const value = Number(raw);
+      values[key] = field(key).toKg?.(value) ?? value;
+    }
     if ((values.systolic == null) !== (values.diastolic == null)) {
       setError('Enter both blood pressure numbers or leave both empty.');
       return;
@@ -73,7 +94,7 @@ export function PhoneReadings({ days, date, preview, save, explore, open, setOpe
             const band = scoreBand(key, value);
             return <button type="button" key={key} onClick={() => explore(key)}>
               <span>{androidMetrics[key].label}</span>
-              <strong>{reading(key, value)}</strong>{band && <span>{band}</span>}
+              <strong>{reading(key, value, imperial)}</strong>{band && <span>{band}</span>}
             </button>;
           })}
         </div>
@@ -95,13 +116,13 @@ export function PhoneReadings({ days, date, preview, save, explore, open, setOpe
                     <legend>{label}</legend>
                     <div className="widget-fields">
                       {list.map(key => {
-                        const { label, unit } = androidMetrics[key];
-                        const score = key === 'sleepScore' || key === 'readiness';
+                        const { label, unit, value, step, max } = field(key);
+                        const score = key === 'sleepScore' || key === 'readiness' || unit === 'score';
                         return <label key={key}>{label}{score ? ' (0–100)' : unit === 'count' ? '' : ` (${unit === 'time' ? 'min' : unit})`}
-                          <input name={key} type="number" min={unit === 'mmHg' ? 1 : 0}
-                            max={score ? 100 : unit === 'mmHg' ? 500 : key === 'sleepNeedMinutes' ? 1440 :
-                              key === 'sleepDebtMinutes' ? 43200 : key.toLowerCase().includes('load') ? 100000 : 1000}
-                            step={unit === 'kg' || unit === 'cm' ? .1 : 1} defaultValue={day?.manual?.[key] ?? ''} />
+                          <input key={unit} name={key} type="number" min={unit === 'mmHg' || unit === 'years' ? 1 : 0}
+                            max={score ? 100 : unit === 'years' ? 150 : unit === 'mmHg' ? 500 : key === 'sleepNeedMinutes' ? 1440 :
+                              key === 'sleepDebtMinutes' ? 43200 : key.toLowerCase().includes('load') ? 100000 : max ?? 1000}
+                            step={step} defaultValue={value ?? ''} />
                         </label>;
                       })}
                     </div>

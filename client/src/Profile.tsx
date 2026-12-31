@@ -3,19 +3,20 @@ import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface
 import { Dismiss20Regular } from '@fluentui/react-icons';
 import { errorText, type Api } from './api.ts';
 import { endurainBaseUrl } from './exercise.ts';
-import type { Dashboard } from './health.ts';
+import { dateLabel, type Dashboard } from './health.ts';
 import { WithingsProfile } from './Withings.tsx';
 
 interface Props {
   api: Api;
   dashboard: Dashboard;
-  changed: (address: string | null) => void;
+  changed: (latest: Dashboard) => void;
   updateDashboard: (dashboard: Dashboard) => void;
   close: () => void;
 }
 
 export function Profile({ api, dashboard, changed, updateDashboard, close }: Props) {
   const connected = dashboard.endurainUrl;
+  const history = dashboard.endurain;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
@@ -34,16 +35,26 @@ export function Profile({ api, dashboard, changed, updateDashboard, close }: Pro
         const key = form.elements.namedItem('key') as HTMLInputElement;
         await api.connectEndurain(address, key.value.trim());
         key.value = '';
-        changed(address);
-        setNotice('Connected. Open a workout to see matching Endurain details.');
+        changed(await api.dashboard());
+        setNotice('Connected. Your imported activities appear in Fitness.');
       } else {
         await api.disconnectEndurain();
-        changed(null);
-        setNotice('Disconnected. Your Endurain key was removed from this dashboard.');
+        changed(await api.dashboard());
+        setNotice('Disconnected. The Endurain key and imported activities were removed from this dashboard.');
       }
     } catch (cause) {
       setError(errorText(cause));
     } finally { setPending(false); }
+  }
+
+  async function sync() {
+    if (pending || dashboard.endurainRunning) return;
+    setPending(true);
+    setError(null);
+    setNotice('');
+    try { changed(await api.syncEndurain()); }
+    catch (cause) { setError(errorText(cause)); }
+    finally { setPending(false); }
   }
 
   return (
@@ -59,6 +70,13 @@ export function Profile({ api, dashboard, changed, updateDashboard, close }: Pro
             <form className="endurain-form" onSubmit={update} autoComplete="off">
               <div><h2>Endurain</h2>
                 <p>{connected ? `Connected to ${connected}` : 'Not connected'}</p>
+                {history && <p>{history.imported.toLocaleString()} imported · {history.matched.toLocaleString()} matched to Google
+                  {history.pending && ' · More history pending'}
+                  {history.from && history.through && <> · Checked {dateLabel(history.from, { dateStyle: 'medium' })} – {dateLabel(history.through, { dateStyle: 'medium' })}</>}
+                  {history.lastSyncedAt && <> · Last synced {new Date(history.lastSyncedAt).toLocaleString('en-US', {
+                    timeZone: dashboard.timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+                  })}</>}</p>}
+                {history?.error && <p className="error-text" role="alert">{history.error}</p>}
               </div>
               <p>In Endurain open <strong>Settings → Security → Sessions &amp; access → API keys</strong>.
                 Create a key with only <strong>activities:read</strong>.{' '}
@@ -72,13 +90,15 @@ export function Profile({ api, dashboard, changed, updateDashboard, close }: Pro
                 <input required name="key" type="password" autoComplete="new-password" spellCheck={false}
                   maxLength={256} placeholder={connected ? 'Enter a new key to change the connection' : 'Paste your Endurain key'} />
               </label>
-              <p>This dashboard verifies and encrypts your key. It uses a three-day window around the workout date to find matching activities
-                on your site and display their GPS tracks, heart rate, other recorded measurements and original Strava links.
+              <p>This dashboard encrypts your key and imports your Endurain activity summaries independently of Google.
+                Workouts appear once when matched. Maps and sensor readings load on demand.
                 Nothing is uploaded to Endurain or Strava.</p>
-              {connected && <p>Disconnecting removes this dashboard’s key, not the original activities or your manual links.</p>}
+              {connected && <p>Disconnecting or replacing your connection clears imported summaries, not original activities or manual links.</p>}
               {error && <p role="alert" className="error-text">{error}</p>}
               {notice && <output>{notice}</output>}
               <div className="endurain-buttons">
+                {connected && <Button type="button" disabled={pending || dashboard.endurainRunning}
+                  onClick={sync}>Sync Endurain</Button>}
                 {connected && <Button type="button" disabled={pending} onClick={() => update()}>Disconnect Endurain</Button>}
                 <Button type="submit" appearance="primary" disabled={pending}>{pending ? 'Working…' : 'Test and save'}</Button>
               </div>

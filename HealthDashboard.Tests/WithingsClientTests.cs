@@ -125,7 +125,8 @@ public sealed class WithingsClientTests
             Assert.Equal("/measure", path);
             Assert.Equal("getmeas", form["action"]);
             Assert.Equal("1", form["category"]);
-            Assert.Equal("9,10,77,88", form["meastypes"]);
+            var requested = form["meastypes"].Split(',');
+            Assert.All(new[] { "1", "9", "10", "11", "77", "88" }, value => Assert.Contains(value, requested));
             Assert.Equal("1700000000", form["startdate"]);
             Assert.Equal("1700000059", form["enddate"]);
             if (++calls == 1)
@@ -146,7 +147,7 @@ public sealed class WithingsClientTests
                 {"status":0,"body":{"more":0,"measuregrps":[
                   {"grpid":"9007199254740993","date":1700000000,"modified":20,"measures":[{"type":9,"value":99,"unit":0}]},
                   {"grpid":20,"date":1700000059,"modified":22,"measures":[
-                    {"type":88,"value":3250,"unit":-3},{"type":77,"value":4325,"unit":-2}]},
+                    {"type":1,"value":71250,"unit":-3},{"type":88,"value":3250,"unit":-3},{"type":77,"value":4325,"unit":-2}]},
                   {"grpid":23,"date":1700000059,"category":2,"measures":[{"type":77,"value":41,"unit":0}]}]}}
                 """);
         });
@@ -154,8 +155,10 @@ public sealed class WithingsClientTests
             Now.AddMinutes(1).ToOffset(TimeSpan.FromHours(3)), default);
         Assert.Equal(2, calls);
         Assert.Empty(http.DefaultRequestHeaders);
-        Assert.Equal([new WithingsMeasurement("9007199254740993", Now, 120, 81.5, null, null),
-            new WithingsMeasurement("20", Now.AddSeconds(59), null, null, 3.25, 43.25)], readings);
+        Assert.Equal(2, readings.Count);
+        Assert.Equal(70, readings[0].Details!.Values["withingsPulse"]);
+        Assert.Equal(new WithingsMeasurement("9007199254740993", Now, 120, 81.5, null, null), readings[0] with { Details = null });
+        Assert.Equal(new WithingsMeasurement("20", Now.AddSeconds(59), null, null, 3.25, 43.25, 71.25), readings[1]);
     }
 
     [Fact]
@@ -166,14 +169,91 @@ public sealed class WithingsClientTests
               {"grpid":1,"date":1700000000,"measures":[{"type":10,"value":130,"unit":0}]},
               {"grpid":2,"date":1700000001,"measures":[{"type":10,"value":125,"unit":0},{"type":9,"value":null,"unit":0}]},
               {"grpid":3,"date":1700000001,"measures":[{"type":9,"value":80,"unit":0},{"type":88,"value":300},{"type":77,"value":0,"unit":0}]},
-              {"grpid":4,"date":1700000001,"measures":[{"type":77,"value":40,"unit":400},{"type":168,"value":20,"unit":0}]},
+              {"grpid":4,"date":1700000001,"measures":[{"type":77,"value":40,"unit":400},{"type":999,"value":20,"unit":0}]},
               {"grpid":5,"date":1700000001,"measures":null},
+              {"grpid":6,"date":1700000001,"measures":[{"type":1,"value":"705","unit":"-1"}]},
+              {"grpid":7,"date":1700000001,"measures":[{"type":1,"value":-70000,"unit":-3},{"type":1,"value":70}]},
               {"date":1700000001,"measures":[{"type":88,"value":3,"unit":0}]}]}}
             """));
         var at = Now.AddSeconds(1);
         var readings = await Client(http).ReadAsync(Grant, Now.AddTicks(1), at.AddTicks(1), default);
         Assert.Equal([new WithingsMeasurement("2", at, 125, null, null, null),
-            new WithingsMeasurement("3", at, null, 80, null, null)], readings);
+            new WithingsMeasurement("3", at, null, 80, null, null),
+            new WithingsMeasurement("6", at, null, null, null, null, 70.5)], readings);
+    }
+
+    [Fact]
+    public async Task SeparatesSegmentMeasurementsAndKeepsOnlyReportedPublicBiomarkers()
+    {
+        using var http = Fake((_, form) =>
+        {
+            var requested = form["meastypes"].Split(',');
+            Assert.All(new[] { "4", "5", "6", "8", "76", "91", "155", "158", "159", "167", "168", "169", "170", "173", "174",
+                "175", "196", "226", "227", "229" }, value => Assert.Contains(value, requested));
+            Assert.DoesNotContain(requested, value => value is "271" or "272" or "273");
+            return Json("""
+                {"status":0,"body":{"measuregrps":[
+                  {"grpid":5,"date":1700000000,"attrib":0,"model":"Body Scan","deviceid":"private","measures":[
+                    {"type":1,"value":80000,"unit":-3},{"type":4,"value":175,"unit":-2},
+                    {"type":5,"value":60,"unit":0},{"type":6,"value":250,"unit":-1},
+                    {"type":8,"value":2000,"unit":-2},{"type":76,"value":56,"unit":0},
+                    {"type":168,"value":16,"unit":0},{"type":169,"value":24,"unit":0},
+                    {"type":170,"value":55,"unit":-1},{"type":226,"value":1620,"unit":0},
+                    {"type":227,"value":42,"unit":0},{"type":91,"value":727,"unit":-2},
+                    {"type":155,"value":45,"unit":0},{"type":167,"value":85,"unit":0},
+                    {"type":158,"value":84,"unit":0},{"type":159,"value":81,"unit":0},
+                    {"type":196,"value":0,"unit":0},{"type":229,"value":731,"unit":-1},
+                    {"type":173,"position":3,"value":4100,"unit":-3},{"type":174,"position":"3","value":9,"unit":-1},
+                    {"type":175,"position":3,"value":35,"unit":-1},{"type":175,"position":2,"value":37,"unit":-1},
+                    {"type":175,"value":3,"unit":0},{"type":272,"value":80,"unit":0}]},
+                  {"grpid":6,"date":1700000000,"measures":[{"type":196,"value":101,"unit":0},
+                    {"type":167,"value":-1,"unit":0},{"type":6,"value":200,"unit":0},{"type":273,"value":49,"unit":0}]}]}}
+                """);
+        });
+        var group = Assert.Single(await Client(http).ReadAsync(Grant, Now, Now.AddMinutes(1), default));
+        Assert.Equal(80, group.WeightKg);
+        var details = Assert.IsType<WithingsDetails>(group.Details);
+        Assert.Equal("Body Scan", details.Model);
+        Assert.Equal(0, details.Attribution);
+        var expected = new Dictionary<string, double> {
+            ["heightCm"] = 175, ["bodyFatPercent"] = 25, ["fatFreeMassKg"] = 60, ["fatMassKg"] = 20,
+            ["muscleMassKg"] = 56, ["extracellularWaterKg"] = 16, ["intracellularWaterKg"] = 24, ["visceralFatIndex"] = 5.5,
+            ["basalMetabolicRate"] = 1620, ["metabolicAge"] = 42, ["pulseWaveVelocity"] = 7.27, ["vascularAge"] = 45,
+            ["leftFootNerveHealth"] = 84, ["rightFootNerveHealth"] = 81,
+            ["nerveHealthScore"] = 85, ["nerveResponseScore"] = 0, ["skinConductance"] = 73.1
+        };
+        Assert.Equal(expected.Count, details.Values.Count);
+        foreach (var (key, value) in expected) Assert.Equal(value, details.Values[key], 4);
+        Assert.Equal([3, 3, 3, 2, null], details.Segments.Select(s => s.Position));
+        Assert.Equal(["fatFreeMassKg", "fatMassKg", "muscleMassKg", "muscleMassKg", "muscleMassKg"],
+            details.Segments.Select(s => s.Metric));
+        Assert.Equal([4.1, .9, 3.5, 3.7, 3], details.Segments.Select(s => Math.Round(s.Kg, 2)));
+    }
+
+    [Fact]
+    public async Task ARejectedDeviceSpecificFilterFallsBackForTheRestOfTheImport()
+    {
+        var calls = 0;
+        using var http = Fake((_, form) =>
+        {
+            var types = form["meastypes"].Split(',');
+            if (++calls == 1)
+            {
+                Assert.Contains("158", types);
+                return Json("""{"status":293,"error":"invalid filter"}""", HttpStatusCode.BadRequest);
+            }
+            Assert.DoesNotContain("158", types);
+            Assert.DoesNotContain("159", types);
+            Assert.Contains("196", types);
+            return Json("""
+                {"status":0,"body":{"measuregrps":[{"grpid":5,"date":1700000000,
+                  "measures":[{"type":1,"value":80,"unit":0}]}]}}
+                """);
+        });
+        var client = Client(http);
+        Assert.Equal(80, Assert.Single(await client.ReadAsync(Grant, Now, Now.AddMinutes(1), default)).WeightKg);
+        Assert.Empty(await client.ReadAsync(Grant, Now.AddDays(-2), Now, default));
+        Assert.Equal(3, calls);
     }
 
     [Theory]

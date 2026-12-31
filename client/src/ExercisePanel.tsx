@@ -4,10 +4,11 @@ import {
 } from '@fluentui/react-icons';
 import { dateLabel, datesEndingOn, reading, type Day } from './health.ts';
 import { recentWorkouts } from './dashboard.ts';
+import { errorText } from './api.ts';
 import { activityName, altitudeLabel, mileMeters, paceLabel, speedLabel, workoutDistance } from './workoutFormat.ts';
 import {
-  calendarMonth, clockLabel, exerciseWeek, workoutActivity, workoutCoverage, workoutMonths, workoutPace, workoutPage, workoutsThrough,
-  type Workout, type WorkoutEntry, type WorkoutSplit,
+  calendarMonth, clockLabel, exerciseWeek, workoutActivity, workoutCoverage, workoutMonths, workoutPace, workoutPage,
+  workoutSource, workoutsThrough, type Workout, type WorkoutEntry, type WorkoutSplit,
 } from './exercise.ts';
 import './exercise.css';
 
@@ -166,6 +167,7 @@ function Splits({ splits, miles }: { splits: WorkoutSplit[]; miles: boolean }) {
 }
 
 export function Measurements({ workout: w, miles }: { workout: Workout; miles: boolean }) {
+  const endurain = workoutSource(w) === 'endurain';
   const details = [
     ['Active time', duration(w.activeSeconds)],
     ['Elapsed time', duration(w.elapsedSeconds)],
@@ -176,13 +178,15 @@ export function Measurements({ workout: w, miles }: { workout: Workout; miles: b
     ['Steps', w.steps == null ? null : number.format(w.steps)],
     ['Elevation gain', w.elevationGainMeters == null ? null : altitudeLabel(w.elevationGainMeters, miles)],
     ['Average speed', w.speedKph == null ? null : speedLabel(w.speedKph, miles)],
-    ['Cadence', w.cadence == null ? null : `${number.format(w.cadence)} steps/min`],
-    ['Stride length', w.strideMeters == null ? null : `${number.format(w.strideMeters)} m`],
+    ['Cadence', w.cadence == null ? null : `${number.format(w.cadence)} ${endurain ? '/min' : 'steps/min'}`],
+    ['Stride length', w.strideMeters == null ? null : miles
+      ? `${number.format(w.strideMeters / .3048)} ft` : `${number.format(w.strideMeters)} m`],
     ['Active Zone Minutes', w.activeZoneMinutes == null ? null : reading('activeZoneMinutes', w.activeZoneMinutes)],
     ['Run VO₂ max', w.runVo2Max == null ? null : reading('vo2Max', w.runVo2Max)],
     ['Swim lengths', w.swimLengths == null ? null : number.format(w.swimLengths)],
     ['Ground contact', w.groundContactMs == null ? null : `${number.format(w.groundContactMs)} ms`],
-    ['Vertical oscillation', w.verticalOscillationCm == null ? null : `${number.format(w.verticalOscillationCm)} cm`],
+    ['Vertical oscillation', w.verticalOscillationCm == null ? null : miles
+      ? `${number.format(w.verticalOscillationCm / 2.54)} in` : `${number.format(w.verticalOscillationCm)} cm`],
   ].filter(([, value]) => value != null);
   return (
     <div className="exercise-measurements">
@@ -193,13 +197,38 @@ export function Measurements({ workout: w, miles }: { workout: Workout; miles: b
       )}
       {w.splits?.length ? <Splits splits={w.splits} miles={miles} /> : null}
       {!details.length && !w.splits?.length && [w.lightSeconds, w.moderateSeconds, w.vigorousSeconds, w.peakSeconds].every(v => v == null) &&
-        <p>No Google measurements were recorded for this workout.</p>}
+        <p>No {endurain ? 'Endurain' : 'Google'} measurements were recorded for this workout.</p>}
     </div>
   );
 }
 
 export type RenderWorkout = (w: WorkoutEntry, compact: boolean) => ReactNode;
-type ExerciseProps = { days: Day[]; date: string; earliest?: string; miles: boolean; renderWorkout: RenderWorkout };
+type Units = { miles: boolean; changeMiles: (miles: boolean) => Promise<void> };
+type ExerciseProps = Units & { days: Day[]; date: string; earliest?: string; renderWorkout: RenderWorkout };
+
+function DistanceUnits({ miles, changeMiles }: Units) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function update(next: boolean) {
+    if (saving || next === miles) return;
+    setError(null);
+    setSaving(true);
+    try { await changeMiles(next); }
+    catch (cause) { setError(errorText(cause)); }
+    finally { setSaving(false); }
+  }
+  return (
+    <>
+      <fieldset className="distance-units" aria-label="Dashboard units" disabled={saving}>
+        <button type="button" aria-pressed={!miles} aria-label="Metric (km)" title="Kilometers, meters and kilograms"
+          onClick={() => update(false)}>km</button>
+        <button type="button" aria-pressed={miles} aria-label="Imperial (mi)" title="Miles, feet and pounds"
+          onClick={() => update(true)}>mi</button>
+      </fieldset>
+      {error && <p role="alert" className="error-text">{error}</p>}
+    </>
+  );
+}
 
 function HistorySummary({ coverage, date, shown }: {
   coverage: ReturnType<typeof workoutCoverage>; date: string; shown?: number;
@@ -248,7 +277,7 @@ function WorkoutRows({ workouts, date, renderWorkout, compact = false, viewDay, 
   );
 }
 
-export function RecentWorkouts({ days, date, earliest, miles, renderWorkout, openLog }: ExerciseProps & { openLog: () => void }) {
+export function RecentWorkouts({ days, date, earliest, miles, changeMiles, renderWorkout, openLog }: ExerciseProps & { openLog: () => void }) {
   const { latest, week, coverage } = useMemo(() => ({
     ...recentWorkouts(days, date), coverage: workoutCoverage(days, date, earliest),
   }), [days, date, earliest]);
@@ -265,6 +294,7 @@ export function RecentWorkouts({ days, date, earliest, miles, renderWorkout, ope
             ].filter(Boolean).join(' · ')}</p>}
           </div>
           <div className="exercise-controls">
+            <DistanceUnits miles={miles} changeMiles={changeMiles} />
             <button type="button" onClick={openLog}>View all in Fitness <ChevronRight20Regular /></button>
           </div>
         </div>
@@ -274,34 +304,40 @@ export function RecentWorkouts({ days, date, earliest, miles, renderWorkout, ope
   );
 }
 
-function WorkoutFilters({ types, periods, activity, period, change }: {
-  types: string[]; periods: string[]; activity: string; period: string;
-  change: (period: string, activity: string) => void;
+function WorkoutFilters({ types, periods, activity, period, source, change }: {
+  types: string[]; periods: string[]; activity: string; period: string; source: string;
+  change: (period: string, activity: string, source: string) => void;
 }) {
   const years = [...new Set(periods.map(p => p.slice(0, 4)))];
   const year = period.slice(0, 4);
   return (
     <div className="exercise-controls exercise-filters">
+      <select aria-label="Filter workouts by source" value={source} onChange={e => change(period, activity, e.target.value)}>
+        <option value="">All sources</option>
+        <option value="google">Google Health only</option>
+        <option value="endurain">Endurain only</option>
+        <option value="both">Matched (both)</option>
+      </select>
       {types.length > 1 && (
-        <select aria-label="Filter workouts by activity" value={activity} onChange={e => change(period, e.target.value)}>
+        <select aria-label="Filter workouts by activity" value={activity} onChange={e => change(period, e.target.value, source)}>
           <option value="">All activities</option>
           {types.map(type => <option key={type} value={type}>{activityName(type)}</option>)}
         </select>
       )}
       {years.length > 1 && (
-        <select aria-label="Filter workouts by year" value={year} onChange={e => change(e.target.value, activity)}>
+        <select aria-label="Filter workouts by year" value={year} onChange={e => change(e.target.value, activity, source)}>
           <option value="">All years</option>
           {years.map(y => <option key={y}>{y}</option>)}
         </select>
       )}
       {periods.length > 1 && (year || years.length === 1) && (
-        <select aria-label="Filter workouts by month" value={period} onChange={e => change(e.target.value, activity)}>
+        <select aria-label="Filter workouts by month" value={period} onChange={e => change(e.target.value, activity, source)}>
           <option value={years.length === 1 ? '' : year}>All months</option>
           {periods.filter(p => p.startsWith(year)).map(p =>
             <option key={p} value={p}>{dateLabel(`${p}-01`, { month: 'long' })}</option>)}
         </select>
       )}
-      {(period || activity) && <button type="button" onClick={() => change('', '')}>Clear filters</button>}
+      {(period || activity || source) && <button type="button" onClick={() => change('', '', '')}>Clear filters</button>}
     </div>
   );
 }
@@ -311,7 +347,7 @@ function focusLog(heading: HTMLHeadingElement | null) {
   heading?.scrollIntoView({ block: 'start' });
 }
 
-export function ExercisePanel({ days, date, earliest, miles, renderWorkout, jumpToLog = false }: ExerciseProps & { jumpToLog?: boolean }) {
+export function ExercisePanel({ days, date, earliest, miles, changeMiles, renderWorkout, jumpToLog = false }: ExerciseProps & { jumpToLog?: boolean }) {
   const { history, coverage, months, types, periods } = useMemo(() => {
     const history = workoutsThrough(days, date);
     const coverage = workoutCoverage(days, date, earliest);
@@ -320,7 +356,7 @@ export function ExercisePanel({ days, date, earliest, miles, renderWorkout, jump
     return { history, coverage, months: workoutMonths(coverage.start, date), types, periods };
   }, [days, date, earliest]);
   const [all, setAll] = useState(jumpToLog);
-  const initial = { date, month: date.slice(0, 7), day: '', dayPage: 1, period: '', activity: '', page: 1 };
+  const initial = { date, month: date.slice(0, 7), day: '', dayPage: 1, period: '', activity: '', source: '', page: 1 };
   const [saved, setSaved] = useState(initial);
   const view = saved.date === date ? saved : initial;
   const update = (next: Partial<typeof view>) => setSaved({ ...view, ...next });
@@ -331,7 +367,9 @@ export function ExercisePanel({ days, date, earliest, miles, renderWorkout, jump
   const active = view.day && history.some(w => w.date === view.day) ? view.day : null;
   const activity = types.includes(view.activity) ? view.activity : '';
   const period = periods.some(p => p.startsWith(view.period)) ? view.period : '';
-  const results = workoutPage(history, active ? { period: active, page: view.dayPage } : { period, activity, page: view.page });
+  const { source } = view;
+  const filtered = !!(period || activity || source);
+  const results = workoutPage(history, active ? { period: active, page: view.dayPage } : { period, activity, source, page: view.page });
   const compact = all || !!active;
   const visible = compact ? results.workouts : history.slice(0, 4);
   function select(day: string, fromList = false) {
@@ -344,9 +382,9 @@ export function ExercisePanel({ days, date, earliest, miles, renderWorkout, jump
     setSaved(showAll ? { ...view, day: '' } : initial);
     heading.current?.focus({ preventScroll: true });
   }
-  function filter(nextPeriod: string, nextActivity: string) {
+  function filter(nextPeriod: string, nextActivity: string, source: string) {
     const target = nextPeriod && periods.find(p => p.startsWith(nextPeriod));
-    update({ period: nextPeriod, activity: nextActivity, page: 1, month: nextPeriod === period ? view.month : target || initial.month });
+    update({ period: nextPeriod, activity: nextActivity, source, page: 1, month: nextPeriod === period ? view.month : target || initial.month });
   }
   function goToPage(page: number) {
     update(active ? { dayPage: page } : { page });
@@ -371,6 +409,7 @@ export function ExercisePanel({ days, date, earliest, miles, renderWorkout, jump
           </div>
           {history.length > 0 && (
             <div className="exercise-controls">
+              <DistanceUnits miles={miles} changeMiles={changeMiles} />
               {(!all || active) && (
                 <button type="button" onClick={() => showList(true)}>
                   {all ? 'Back to results' : `All workouts (${number.format(history.length)})`}
@@ -380,8 +419,10 @@ export function ExercisePanel({ days, date, earliest, miles, renderWorkout, jump
             </div>
           )}
         </div>
-        {all && !active && <WorkoutFilters types={types} periods={periods} period={period} activity={activity} change={filter} />}
-        {compact && results.total > 0 && (results.pages > 1 || (!active && (period || activity))) && (
+        {all && !active && history.length > 0 && (
+          <WorkoutFilters types={types} periods={periods} period={period} activity={activity} source={source} change={filter} />
+        )}
+        {compact && results.total > 0 && (results.pages > 1 || (!active && filtered)) && (
           <output className="exercise-matches">
             {results.pages > 1
               ? `Showing ${number.format(results.offset + 1)}–${number.format(results.offset + visible.length)} of ${countLabel(results.total)}`
@@ -389,7 +430,7 @@ export function ExercisePanel({ days, date, earliest, miles, renderWorkout, jump
           </output>
         )}
         <WorkoutRows workouts={visible} date={date} renderWorkout={renderWorkout} compact={compact}
-          filtered={!!(period || activity)} viewDay={all && !active ? day => select(day, true) : undefined} />
+          filtered={filtered} viewDay={all && !active ? day => select(day, true) : undefined} />
         {compact && results.pages > 1 && (
           <nav className="exercise-controls exercise-pager" aria-label="Workout pages">
             <button type="button" disabled={results.page === 1} onClick={() => goToPage(results.page - 1)}>

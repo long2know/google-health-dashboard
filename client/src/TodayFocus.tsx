@@ -18,7 +18,7 @@ interface Props {
   log: () => void;
   workouts: () => void;
   library: () => void;
-  connect?: () => void;
+  connect?: (metric: Metric) => void;
 }
 
 function GoalRing({ label, detail, percent, click, action }: {
@@ -55,6 +55,7 @@ function FocusPill({ metric, day, layout, selected, shared, explore, connect }: 
 }) {
   const config = metrics[metric];
   const value = shared ? day?.[metric] : null;
+  const amount = shared ? reading(metric, value, layout.workoutMiles) : 'Not shared';
   const sleep = metric === 'mainSleepMinutes' || metric === 'sleepMinutes';
   const readiness = metric === 'estimatedReadiness' || metric === 'readiness';
   const goal = layout.primary === metric ? layout.target : sleep ? layout.sleepTarget : readiness ? 100 : null;
@@ -67,13 +68,13 @@ function FocusPill({ metric, day, layout, selected, shared, explore, connect }: 
     : shared && metric === 'mainSleepMinutes' && day?.sleepIndex != null ? `Index ${day.sleepIndex} · local` : null;
   return (
     <button type="button" className="focus-pill" data-metric={metric} aria-pressed={metric === selected}
-      aria-controls={shared ? 'trend' : undefined} aria-label={score ? `${label}, ${reading(metric, value)}, ${score}` : undefined}
-      disabled={!shared && !connect} onClick={() => shared ? explore(metric) : connect?.()}>
+      aria-controls={shared ? 'trend' : undefined} aria-label={score ? `${label}, ${amount}, ${score}` : undefined}
+      disabled={!shared && !connect} onClick={() => shared ? explore(metric) : connect?.(metric)}>
       {progress != null && <i aria-hidden="true" style={{ width: `${Math.min(progress, 100)}%` }} />}
       <span className="focus-symbol">{shared ? <Icon /> : <LockClosed16Regular />}</span>
       <span>
         {!score && <span>{label}</span>}
-        <strong>{shared ? reading(metric, value) : 'Not shared'}</strong>
+        <strong>{amount}</strong>
         {score && <span>{score}</span>}
       </span>
     </button>
@@ -90,10 +91,11 @@ export function TodayFocus({ data, layout, cards, selected, explore, edit, log, 
     choices.push({ key: 'weeklyCardio' as const, label: 'Est. weekly cardio', detail: `${day.weekLoad} of ${day.weekGoal}`,
       percent: goalProgress(day.weekLoad, day.weekGoal), action: 'Explore', click: () => explore('weeklyCardio') });
   }
-  if (hasMetric(primary, data.grants)) {
+  if (hasMetric(primary, data.grants, data)) {
     const value = day?.[primary];
+    const amount = value == null ? '—' : reading(primary, value, layout.workoutMiles);
     choices.push({ key: primary, label: metrics[primary].label,
-      detail: `${value == null ? '—' : reading(primary, value)} of ${reading(primary, layout.target)}`,
+      detail: `${amount} of ${reading(primary, layout.target, layout.workoutMiles)}`,
       percent: goalProgress(value, layout.target), action: 'Edit primary goal', click: edit });
   }
   if (activity && primary !== 'activeZoneMinutes') {
@@ -110,7 +112,7 @@ export function TodayFocus({ data, layout, cards, selected, explore, edit, log, 
         <div className="focus-stack">
           {cards.slice(0, 3).map(metric => (
             <FocusPill key={metric} metric={metric} day={day} layout={layout} selected={selected}
-              shared={hasMetric(metric, data.grants)} explore={explore} connect={connect} />
+              shared={hasMetric(metric, data.grants, data)} explore={explore} connect={connect} />
           ))}
         </div>
       </div>
@@ -122,7 +124,7 @@ export function TodayFocus({ data, layout, cards, selected, explore, edit, log, 
       )}
       <div className="today-actions">
         <button type="button" onClick={log}><Add20Regular />Log</button>
-        {activity && <button type="button" onClick={workouts}><PersonRunning20Regular />Workouts</button>}
+        {(activity || data.endurainUrl) && <button type="button" onClick={workouts}><PersonRunning20Regular />Workouts</button>}
         <button type="button" onClick={library}><Search20Regular />Data</button>
       </div>
     </section>

@@ -26,6 +26,7 @@ export interface WorkoutSample {
 export interface WorkoutLinks {
   strava: string | null;
   endurain: string | null;
+  separate?: boolean;
 }
 
 export interface WorkoutTelemetry extends WorkoutRoute {
@@ -71,7 +72,7 @@ export function endurainBaseUrl(input?: string | null) {
   return url.origin + url.pathname.replace(/\/$/, '');
 }
 
-export function activityLinks(stravaInput: string, endurainInput: string): WorkoutLinks {
+export function activityLinks(stravaInput: string, endurainInput: string, separate = false): WorkoutLinks {
   const strava = stravaInput.trim();
   const endurain = endurainInput.trim();
   const match = strava.match(/^(?:https:\/\/(?:www\.)?strava\.com\/activities\/)?([1-9]\d{0,18})\/?(?:[?#].*)?$/);
@@ -84,11 +85,17 @@ export function activityLinks(stravaInput: string, endurainInput: string): Worko
     }
     link = url.origin + url.pathname.replace(/\/$/, '');
   }
-  return { strava: match ? `https://www.strava.com/activities/${match[1]}` : null, endurain: link };
+  return { strava: match ? `https://www.strava.com/activities/${match[1]}` : null, endurain: link, ...(separate && { separate }) };
 }
+
+export type WorkoutSource = 'google' | 'endurain' | 'both';
 
 export interface Workout extends WorkoutSplit {
   id?: string | null;
+  source?: WorkoutSource;
+  sourceLinks?: WorkoutLinks | null;
+  endurainName?: string | null;
+  match?: 'link' | 'strava' | 'automatic' | null;
   hasGps?: boolean | null;
   startTime?: string | null;
   type: string;
@@ -118,6 +125,36 @@ export interface ExerciseDetails {
 
 export type WorkoutEntry = Workout & { date: string };
 type ExerciseDay = ExerciseDetails & { date: string };
+
+export function workoutSource({ id, source }: Pick<Workout, 'id' | 'source'>): WorkoutSource {
+  return id?.startsWith('endurain:') ? 'endurain' : source ?? 'google';
+}
+
+export function workoutShortcuts(workout: Workout, saved?: WorkoutLinks, live?: WorkoutLinks): WorkoutLinks {
+  if (saved?.separate) return saved;
+  const cached = workout.sourceLinks;
+  return {
+    strava: saved?.strava ?? live?.strava ?? cached?.strava ?? null,
+    endurain: saved?.endurain ?? live?.endurain ?? cached?.endurain ?? null,
+  };
+}
+
+export function nearbyEndurain(days: ExerciseDay[], target: WorkoutEntry) {
+  const day = Date.parse(target.date);
+  const choices = [];
+  for (const { date, workouts } of days) {
+    if (!workouts?.length) continue;
+    // Include the adjacent civil dates so recordings across midnight can be paired.
+    const minutes = (Date.parse(date) - day) / 60000;
+    if (Math.abs(minutes) > 1440) continue;
+    for (const workout of workouts) {
+      if (workoutSource(workout) !== 'endurain' || !workout.sourceLinks?.endurain) continue;
+      const { strava, endurain } = workout.sourceLinks;
+      choices.push({ date, workout, strava, endurain, difference: Math.abs(minutes + workout.startMinute - target.startMinute) });
+    }
+  }
+  return choices.sort((a, b) => a.difference - b.difference);
+}
 
 export function workoutsThrough(days: ExerciseDay[], date: string): WorkoutEntry[] {
   return days.filter(day => day.date <= date)
@@ -152,13 +189,14 @@ export function workoutMonths(start: string | null, date: string) {
 
 export const workoutActivity = (workout: Workout) => workout.isRun ? 'RUNNING' : workout.type;
 
-export function workoutPage(history: WorkoutEntry[], { activity, period, page = 1 }: {
-  activity?: string; period?: string; page?: number;
+export function workoutPage(history: WorkoutEntry[], { activity, period, source, page = 1 }: {
+  activity?: string; period?: string; source?: string; page?: number;
 }) {
   const size = 20;
   // A civil-date prefix selects a year, month or individual day without changing the dashboard date.
-  const matches = activity || period ? history.filter(w =>
-    (!activity || workoutActivity(w) === activity) && (!period || w.date.startsWith(period))) : history;
+  const matches = activity || period || source ? history.filter(w =>
+    (!activity || workoutActivity(w) === activity) && (!period || w.date.startsWith(period)) &&
+    (!source || workoutSource(w) === source)) : history;
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const current = Math.max(1, Math.min(page, pages));
   const offset = (current - 1) * size;

@@ -71,6 +71,20 @@ test('only applicable goals produce remaining amounts; missing readings are not 
   assert.equal(metricTileData('foodCalories', actual)?.chip, '200 kcal over');
 });
 
+test('distance tiles calculate progress in meters before formatting the reading, goal and remainder', () => {
+  const layout = { ...initialLayout(data.grants), primary: 'distanceMeters' as const, target: 5000, workoutMiles: true };
+  const days = [day(-2, { distanceMeters: 0 }), day(0, { distanceMeters: 3000 })];
+  const tile = metricTileData('distanceMeters', { ...data, layout, days })!;
+  assert.deepEqual(tile.values.slice(-3), [0, null, 3000]);
+  assert.equal(tile.target, 5000);
+  assert.equal(tile.amount, '1.86 mi');
+  assert.equal(tile.chip, '1.24 mi left');
+  assert.match(tile.detail, /^Goal: 3\.11 mi\./);
+  const metric = metricTileData('distanceMeters', { ...data, days, layout: { ...layout, workoutMiles: false } })!;
+  assert.equal(metric.amount, '3 km');
+  assert.equal(metric.chip, '2 km left');
+});
+
 test('90-day trends retain gaps and never carry an old measurement or infer a VO₂ fitness level', () => {
   const days = [
     day(-90, { weightKg: 82 }), day(-89, { weightKg: 80 }), day(-2, { weightKg: 79 }),

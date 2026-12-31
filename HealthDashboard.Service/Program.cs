@@ -121,21 +121,21 @@ internal static class Program
         app.MapGet("/api/dashboard", (HttpContext context, HealthAccounts accounts, SyncWorker worker) =>
         {
             var user = DashboardUser.From(context.User, settings);
-            return accounts.View(user, syncRunning: user != null && worker.IsRunning(user.Owner));
+            return accounts.View(user, sync: worker.State(user?.Owner));
         });
         app.MapGet("/api/sync/status", (HttpContext context, SyncWorker worker, HealthAccounts accounts) =>
         {
             var user = DashboardUser.From(context.User, settings);
-            var syncRunning = user != null && worker.IsRunning(user.Owner);
-            return new { syncRunning, historyProgress = syncRunning ? accounts.Progress(user!.Owner) : null };
+            return accounts.SyncStatus(user?.Owner, worker.State(user?.Owner));
         });
         app.MapPost("/api/google/connect", GoogleSignIn.Start);
         WithingsEndpoints.Map(app, settings);
+        StepLeaderboard.Map(app, settings);
         app.MapPost("/api/workouts/route", (HttpContext context, HealthAccounts accounts, WorkoutRequest request) =>
             GoogleWorkoutAsync(context, accounts, settings, request, false));
         app.MapPost("/api/workouts/telemetry", (HttpContext context, HealthAccounts accounts, WorkoutRequest request) =>
             GoogleWorkoutAsync(context, accounts, settings, request, true));
-        app.MapPost("/api/endurain/connect", async Task<IResult> (HttpContext context, HealthAccounts accounts, EndurainConnection connection) =>
+        app.MapPost("/api/endurain/connect", async Task<IResult> (HttpContext context, HealthAccounts accounts, SyncWorker worker, EndurainConnection connection) =>
         {
             var user = DashboardUser.From(context.User, settings);
             if (user == null) return SignInRequired();
@@ -145,8 +145,26 @@ internal static class Program
                 !connection.ApiKey.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
                 return Results.BadRequest(new { error = "Enter an Endurain API key with activities:read access." });
             return await EndurainAsync(context, async ct =>
-                await accounts.SetEndurainAsync(user.Owner, connection, ct) ? Results.NoContent()
-                    : Results.Conflict(new { error = "Connect Google Health with Activity access first." }));
+            {
+                if (!await accounts.SetEndurainAsync(user.Owner, connection, ct))
+                    return Results.Conflict(new { error = "Sign in to the dashboard first." });
+                _ = worker.StartEndurainAsync(user.Owner);
+                return Results.NoContent();
+            });
+        });
+        app.MapPost("/api/endurain/sync", IResult (HttpContext context, HealthAccounts accounts, SyncWorker worker, SourceSyncRequest? options) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            if (user == null) return SignInRequired();
+            if (options is { Valid: false })
+                return Results.BadRequest(new { error = "Match Google Health or choose 90–7,300 days." });
+            if (!accounts.CanSyncEndurain(user.Owner))
+                return Results.Conflict(new { error = "Connect Endurain in Profile first." });
+            var task = worker.TryStartEndurain(user.Owner, options?.HistoryDays);
+            if (task == null)
+                return Results.Conflict(new { error = "Endurain is already syncing. Change the range after it finishes." });
+            var pending = !task.IsCompleted;
+            return Results.Json(accounts.View(user, sync: worker.State(user.Owner)), statusCode: pending ? 202 : 200);
         });
         app.MapPost("/api/endurain/disconnect", async Task<IResult> (HttpContext context, HealthAccounts accounts) =>
         {
@@ -208,7 +226,7 @@ internal static class Program
             if (!run.IsCompleted && context.Request.Headers["Prefer"] != "respond-async")
                 await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(3), context.RequestAborted));
             var pending = !run.IsCompleted;
-            return Results.Json(accounts.View(user, syncRunning: pending), statusCode: pending ? 202 : 200);
+            return Results.Json(accounts.View(user, sync: worker.State(user.Owner)), statusCode: pending ? 202 : 200);
         });
         app.MapPost("/api/google/disconnect", async Task<IResult> (HttpContext context, HealthAccounts accounts) =>
         {

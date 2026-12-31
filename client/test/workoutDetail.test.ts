@@ -1,8 +1,47 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createApi } from '../src/api.ts';
-import { loadWorkoutDetail } from '../src/workoutDetail.ts';
+import type { Workout, WorkoutLinks } from '../src/exercise.ts';
+import { hasEndurainDetail, loadWorkoutDetail } from '../src/workoutDetail.ts';
 import { fitRoute, samplePosition } from '../src/routeMap.ts';
+
+test('standalone IDs never fall back to Google for empty, missing or unavailable Endurain streams', async () => {
+  const id = 'endurain:753a3454-2ffe-4df8-a0cd-c7b492ad7a83';
+  for (const outcome of ['recorded', 'empty', 'missing', 'offline']) {
+    const calls: unknown[] = [];
+    const api = createApi('', async (url, options) => {
+      calls.push([url, options?.body]);
+      if (outcome === 'offline') throw new TypeError('Failed to fetch');
+      const samples = outcome === 'recorded' ? [{ seconds: 0, bpm: 125 }] : [];
+      return Response.json({ activity: outcome === 'missing' ? null : { name: 'Evening run', samples, maxBpm: 148 } });
+    });
+    const detail = await loadWorkoutDetail(api, id, outcome !== 'offline', new AbortController().signal);
+    assert.deepEqual(calls, [['/api/workouts/endurain', JSON.stringify({ id })]]);
+    assert.equal(detail.samples.length, outcome === 'recorded' ? 1 : 0);
+    assert.doesNotMatch(detail.notice ?? '', /Google/);
+    if (outcome === 'recorded' || outcome === 'empty') {
+      assert.equal(detail.endurain?.name, 'Evening run');
+      assert.equal(detail.maxBpm, 148);
+    } else assert.ok(detail.notice);
+  }
+});
+
+test('only matched and legacy Google rows look up Endurain, respecting Keep separate', async () => {
+  const calls: string[] = [];
+  const api = createApi('', async url => {
+    calls.push(String(url));
+    const samples = [{ seconds: 0, bpm: 118 }];
+    return Response.json(url === '/api/workouts/endurain' ? { activity: { samples } } : { samples, segments: [] });
+  });
+  const legacy = { type: 'RUNNING', startMinute: 320, isRun: true };
+  const read = (workout: Workout, links?: WorkoutLinks) =>
+    loadWorkoutDetail(api, '42', hasEndurainDetail(workout, true, links), new AbortController().signal);
+  await read({ ...legacy, source: 'google' });
+  await read({ ...legacy, source: 'both', match: 'automatic' });
+  await read(legacy);
+  await read(legacy, { endurain: null, strava: null, separate: true });
+  assert.deepEqual(calls, ['/api/workouts/telemetry', '/api/workouts/endurain', '/api/workouts/endurain', '/api/workouts/telemetry']);
+});
 
 test('a matched activity keeps its original links, chart positions and route breaks without a duplicate Google export', async () => {
   const samples = [

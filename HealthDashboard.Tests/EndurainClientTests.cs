@@ -7,6 +7,7 @@ public sealed class EndurainClientTests
 {
     private const string Id = "e2b8db71-4e76-44d5-8a42-030169b4e519";
     private const string OtherId = "7e951022-dd45-4350-b242-231e34371f57";
+    private const string ThirdId = "25fc67c4-dc31-4ed5-9318-717241366d13";
     private const string Strava = "https://www.strava.com/activities/9007199254740993";
     private const string Streams = "/" + Id + "/streams?max_points=2400";
     private static readonly EndurainConnection Connection = new("https://fitness.example.org/apps/endurance", "test-only-key");
@@ -30,6 +31,246 @@ public sealed class EndurainClientTests
         Assert.Empty(http.DefaultRequestHeaders);
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             client.VerifyAsync(Connection with { BaseUrl = "http://localhost" }, default));
+    }
+
+    [Fact]
+    public async Task ReadsOneChangePageInOrderIncludingDeletionsAndMultisportLegsAndRenewsTheCursor()
+    {
+        const string query = "?types=activity&num_records=100";
+        var calls = 0;
+        using var http = Fake(path =>
+        {
+            calls++;
+            return path switch
+            {
+                query => Json($$$"""
+                    {"changes":[
+                      {"type":"activity","id":"{{{Id}}}","record":null},
+                      {"type":"activity","id":"{{{Id}}}","record":{"id":"{{{Id}}}","activity_type":"run",
+                       "start_time":"2026-03-08T07:50:00Z","total_timer_time":1800,"name":"Evening run",
+                       "private_notes":"private-notes","city":"private-place","map_thumbnail_url":"private-map",
+                       "sources":[{"kind":"strava","external_id":"9007199254740993"}]}},
+                      {"type":"activity","id":"{{{OtherId}}}","record":{"id":"{{{OtherId}}}","activity_type":"ride",
+                       "start_time":"2026-03-08T11:00:00Z"}},
+                      {"type":"activity","id":"{{{OtherId}}}","record":null},
+                      {"type":"activity","id":"{{{ThirdId}}}","record":{"id":"{{{ThirdId}}}","parent_activity_id":"{{{Id}}}"}}],
+                     "next_cursor":"next+/=&","has_more":true}
+                    """),
+                query + "&cursor=next%2B%2F%3D%26" => Json("""{"changes":[],"next_cursor":"renewed","has_more":false}"""),
+                _ => throw new InvalidOperationException(path)
+            };
+        }, "sync");
+        var api = new EndurainClient(http);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("America/Los_Angeles");
+        var page = await api.ReadChangesAsync(Connection, null, zone, default);
+        Assert.Equal(1, calls);
+        Assert.True(page.HasMore);
+        Assert.Equal("next+/=&", page.Cursor);
+        Assert.Equal(3, page.Changes.Count);
+        var run = Assert.IsType<EndurainSession>(page.Changes[Guid.Parse(Id)]);
+        Assert.Equal(Date, run.Date);
+        Assert.Equal(Strava, run.Strava);
+        Assert.True(EndurainClient.Matches(run, Run));
+        Assert.Null(page.Changes[Guid.Parse(OtherId)]);
+        Assert.Null(page.Changes[Guid.Parse(ThirdId)]);
+        Assert.DoesNotContain("private", JsonSerializer.Serialize(page));
+        var last = await api.ReadChangesAsync(Connection, page.Cursor, zone, default);
+        Assert.False(last.HasMore);
+        Assert.Empty(last.Changes);
+        Assert.Equal("renewed", last.Cursor);
+    }
+
+    [Theory]
+    [InlineData("""{"changes":[],"has_more":false}""")]
+    [InlineData("""{"changes":[],"next_cursor":"next"}""")]
+    [InlineData("""{"changes":[],"next_cursor":"","has_more":false}""")]
+    [InlineData("""{"changes":[],"next_cursor":"next","has_more":true}""")]
+    [InlineData("""{"changes":[null],"next_cursor":"next","has_more":false}""")]
+    [InlineData($$"""{"changes":[{"id":"{{Id}}","type":"activity"}],"next_cursor":"next","has_more":false}""")]
+    [InlineData($$"""{"changes":[{"id":"{{Id}}","type":"gear","record":null}],"next_cursor":"next","has_more":false}""")]
+    [InlineData($$"""{"changes":[{"id":"{{Id}}","type":"activity","record":null}],"next_cursor":"old","has_more":true}""")]
+    [InlineData($$$"""{"changes":[{"id":"{{{Id}}}","type":"activity","record":{"id":"{{{OtherId}}}","parent_activity_id":"{{{Id}}}"}}],"next_cursor":"next","has_more":false}""")]
+    public async Task RejectsMalformedChangeEnvelopesAndNeverTreatsMissingFieldsAsDeletions(string json)
+    {
+        using var http = Fake(_ => Json(json), "sync");
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new EndurainClient(http).ReadChangesAsync(Connection, "old", TimeZoneInfo.Utc, default));
+    }
+
+    [Fact]
+    public async Task BoundsRawChangeCountEvenWhenChangesReferToTheSameActivity()
+    {
+        var changes = Enumerable.Repeat(new { type = "activity", id = Id, record = (object?)null }, 101);
+        using var http = Fake(_ => Json(JsonSerializer.Serialize(new { changes, next_cursor = "new", has_more = false })), "sync");
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new EndurainClient(http).ReadChangesAsync(Connection, null, TimeZoneInfo.Utc, default));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.Gone)]
+    [InlineData(HttpStatusCode.PartialContent)]
+    public async Task PreservesSyncHttpStatusWithoutReturningProviderText(HttpStatusCode status)
+    {
+        using var http = Fake(_ => new(status) { ReasonPhrase = "private", Content = new StringContent("private") }, "sync");
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            new EndurainClient(http).ReadChangesAsync(Connection, "old", TimeZoneInfo.Utc, default));
+        Assert.Equal(status, error.StatusCode);
+        Assert.DoesNotContain("private", error.ToString());
+    }
+
+    [Fact]
+    public async Task HistoryUsesActivityThenAccountZoneAndCachesOnlyInRangeSummaryFields()
+    {
+        const string range = "&start_date=2026-03-06&end_date=2026-03-09";
+        using var http = Fake(path => path switch
+        {
+            "?num_records=200&page_number=1" + range => Json($$"""
+                {"total":3,"page":1,"num_records":2,"next":2,"items":[
+                  {"id":"{{OtherId}}","activity_type":"mtb_ride","start_time":"2026-03-09T10:00:00Z"},
+                  {"id":"{{Id}}","activity_type":"trail_run","start_time":"2026-03-08T07:50:00Z",
+                   "timezone":"America/Los_Angeles","distance":5000,"total_elapsed_time":1900,"total_timer_time":1800,
+                   "average_speed":2.5,"average_cad":165,"average_hr":143,"pace":0.36,"calories":301,"elevation_gain":120,
+                   "name":"  Evening run  ","strava_activity_id":9007199254740993,"user_id":"private-owner",
+                   "city":"private-city","description":"private-details","private_notes":"private-notes",
+                   "map_thumbnail_url":"private-map","streams":{"heart_rate":"private-stream"} }]}
+                """),
+            "?num_records=200&page_number=2" + range => Json($$"""
+                {"total":3,"page":2,"num_records":2,"next":null,"items":[
+                  {"id":"{{ThirdId}}","activity_type":"indoor_ride","timezone":null,
+                   "start_time":"2026-03-09T03:30:00+00:00","end_time":"2026-03-09T04:10:00Z",
+                   "name":"ride {{Connection.ApiKey}}","strava_activity_id":"../untrusted","average_hr":-10}]}
+                """),
+            _ => throw new InvalidOperationException(path)
+        });
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var rows = await new EndurainClient(http).ReadHistoryAsync(Connection, Date, Date.AddDays(1), zone, default);
+        Assert.Equal(2, rows.Count);
+        var run = rows[0];
+        Assert.Equal((Guid.Parse(Id), Date, "trail_run", "Evening run", Strava),
+            (run.Id, run.Date, run.Sport, run.Name, run.Strava));
+        var workout = run.Workout;
+        Assert.Equal("endurain:" + Id, workout.Id);
+        Assert.True(workout.IsRun);
+        Assert.Equal(1430, workout.StartMinute);
+        Assert.Equal(Run.StartTime, workout.StartTime);
+        Assert.Equal((1800d, 1900d, 5000d, 301d, 143d, 120d), (workout.ActiveSeconds, workout.ElapsedSeconds,
+            workout.DistanceMeters, workout.Calories, workout.AverageBpm, workout.ElevationGainMeters));
+        Assert.Equal((360d, 9d, 165d), (workout.PaceSecondsPerKm, workout.SpeedKph, workout.Cadence));
+        Assert.True(EndurainClient.Matches(run, Run));
+        Assert.False(EndurainClient.Matches(run, Run with { Type = "BIKING" }));
+        Assert.False(EndurainClient.Matches(run, Run with { DistanceMeters = 3000 }));
+        Assert.False(EndurainClient.Matches(run, Run with { StartTime = Run.StartTime?.AddSeconds(91) }));
+        var ride = rows[1];
+        Assert.Equal(Date.AddDays(1), ride.Date);
+        Assert.Equal("STATIONARY_BIKE", ride.Workout.Type);
+        Assert.Equal(1410, ride.Workout.StartMinute);
+        Assert.Equal(2400, ride.Workout.DurationSeconds);
+        Assert.Null(ride.Workout.AverageBpm);
+        Assert.Null(ride.Name);
+        Assert.Null(ride.Strava);
+        var cached = JsonSerializer.Serialize(rows);
+        Assert.DoesNotContain("private", cached);
+        Assert.DoesNotContain(Connection.ApiKey, cached);
+    }
+
+    [Fact]
+    public async Task KeepsAnOffsetlessWallClockWithoutInventingAMatchableInstant()
+    {
+        using var http = Fake(_ => Json($$"""
+            {"page":1,"total":1,"num_records":200,"next":null,"items":[{"id":"{{Id}}","activity_type":"run",
+             "start_time":"2026-03-07T23:50:00","distance":5000,"name":"bad\nname","strava_activity_id":"9007199254740993"}]}
+            """));
+        var row = Assert.Single(await new EndurainClient(http).ReadHistoryAsync(Connection, Date, Date,
+            TimeZoneInfo.FindSystemTimeZoneById("America/Los_Angeles"), default));
+        Assert.Equal(Run.StartMinute, row.Workout.StartMinute);
+        Assert.Null(row.Workout.StartTime);
+        Assert.Null(row.Name);
+        Assert.Equal(Strava, row.Strava);
+        Assert.False(EndurainClient.Matches(row, Run));
+    }
+
+    [Fact]
+    public async Task CompleteEmptyHistoryIsAValidSnapshot()
+    {
+        using var http = Fake(_ => Json("""{"items":[],"total":0,"page":1,"num_records":200,"next":null}"""));
+        Assert.Empty(await new EndurainClient(http).ReadHistoryAsync(Connection, Date, Date, TimeZoneInfo.Utc, default));
+    }
+
+    [Theory]
+    [InlineData("""{"items":[],"page":1,"num_records":200}""")]
+    [InlineData("""{"items":[],"total":1,"page":1,"num_records":200}""")]
+    [InlineData("""{"items":[],"total":0,"page":1,"num_records":200,"next":2}""")]
+    [InlineData("""{"items":[null],"total":1,"page":1,"num_records":1}""")]
+    [InlineData("""{"items":[{}],"total":1,"page":1,"num_records":1}""")]
+    [InlineData($$"""{"items":[{"id":"{{Id}}","activity_type":"run"}],"total":1,"page":1,"num_records":1}""")]
+    [InlineData($$"""{"items":[{"id":"{{Id}}","start_time":"2026-03-07T00:00:00Z"}],"total":1,"page":1,"num_records":1}""")]
+    [InlineData($$"""{"items":[{"id":"{{Id}}","activity_type":"run","start_time":"2026-03-07T01:00:00Z"}],"total":20001,"page":1,"num_records":1,"next":2}""")]
+    public async Task RejectsMalformedIncompleteOrExcessiveHistoryBeforeRequestingMore(string first)
+    {
+        using var http = Fake(path =>
+        {
+            Assert.Contains("page_number=1&", path);
+            return Json(first);
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new EndurainClient(http).ReadHistoryAsync(Connection, Date, Date, TimeZoneInfo.Utc, default));
+    }
+
+    [Theory]
+    [InlineData(2, 2, 1, null, Id)]
+    [InlineData(2, 2, 1, null, "00000000-0000-0000-0000-000000000000")]
+    [InlineData(2, 3, 1, 3, OtherId)]
+    [InlineData(2, 2, 2, null, OtherId)]
+    [InlineData(2, 2, 1, 3, OtherId)]
+    [InlineData(3, 2, 1, null, OtherId)]
+    public async Task InconsistentSecondPageNeverReturnsAPartialSnapshot(int page, int total, int size, int? next, string id)
+    {
+        using var http = Fake(path =>
+        {
+            var first = path.Contains("page_number=1&");
+            if (!first) Assert.Contains("page_number=2&", path);
+            var row = new { id = first ? Id : id, activity_type = "run", start_time = "2026-03-07T12:00:00Z" };
+            return Json(JsonSerializer.Serialize(new { items = new[] { row }, page = first ? 1 : page, total = first ? 2 : total,
+                num_records = first ? 1 : size, next = first ? 2 : next }));
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new EndurainClient(http).ReadHistoryAsync(Connection, Date, Date, TimeZoneInfo.Utc, default));
+    }
+
+    [Fact]
+    public async Task ReadsOnlyTheCachedUuidForDetailAndStreams()
+    {
+        var session = new EndurainSession(Guid.Parse(Id), Date, "run", Run with { Id = "endurain:" + Id }, "Run", null);
+        using var http = Fake(path => path switch
+        {
+            "/" + Id => Json($$"""
+                {"id":"{{Id}}","city":"Bath","average_hr":140,"private_notes":"private",
+                 "sources":[{"kind":"strava","external_id":"9007199254740993"}]}
+                """),
+            Streams => Json("""{"offsets_ms":[0,1500],"heart_rate":[null,147],"distance":[0,4]}"""),
+            _ => throw new InvalidOperationException(path)
+        });
+        var activity = await new EndurainClient(http).ReadActivityAsync(Connection, session, default);
+        Assert.Equal(new WorkoutLinks(Strava, $"{Connection.BaseUrl}/activity/{Id}"), activity.Links);
+        Assert.Equal("Run", activity.Name);
+        Assert.Equal("Bath", activity.Location);
+        Assert.Equal(140, activity.AverageBpm);
+        Assert.Equal([new WorkoutSample(0, 0), new WorkoutSample(1.5, 4, null, 147)], activity.Samples);
+        Assert.DoesNotContain("private", JsonSerializer.Serialize(activity));
+    }
+
+    [Fact]
+    public async Task RejectsMismatchedDetailBeforeReadingAnyStreams()
+    {
+        var session = new EndurainSession(Guid.Parse(Id), Date, "run", Run with { Id = "endurain:" + Id }, null, Strava);
+        using var http = Fake(path =>
+        {
+            Assert.Equal("/" + Id, path);
+            return Json($$"""{"id":"{{OtherId}}"}""");
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new EndurainClient(http).ReadActivityAsync(Connection, session, default));
     }
 
     [Fact]
@@ -210,9 +451,10 @@ public sealed class EndurainClientTests
     }
 
     private static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
-    private static HttpClient Fake(Func<string, HttpResponseMessage> send) => new(new Handler(send));
+    private static HttpClient Fake(Func<string, HttpResponseMessage> send, string endpoint = "activities") =>
+        new(new Handler(send, endpoint));
 
-    private sealed class Handler(Func<string, HttpResponseMessage> send) : HttpMessageHandler
+    private sealed class Handler(Func<string, HttpResponseMessage> send, string endpoint) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -220,7 +462,7 @@ public sealed class EndurainClientTests
             Assert.Null(request.Content);
             Assert.Equal(Connection.ApiKey, Assert.Single(request.Headers.GetValues("X-API-Key")));
             Assert.Null(request.Headers.Authorization);
-            var root = Connection.BaseUrl + "/api/v1/activities";
+            var root = $"{Connection.BaseUrl}/api/v1/{endpoint}";
             var url = request.RequestUri!.AbsoluteUri;
             Assert.StartsWith(root, url);
             Assert.DoesNotContain(Connection.ApiKey, url);

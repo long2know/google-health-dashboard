@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  activityLinks, calendarMonth, clockLabel, endurainBaseUrl, exerciseWeek, sampleExercise,
-  workoutCoverage, workoutMonths, workoutPace, workoutPage, workoutsThrough, type Workout,
+  activityLinks, calendarMonth, clockLabel, endurainBaseUrl, exerciseWeek, nearbyEndurain, sampleExercise,
+  workoutCoverage, workoutMonths, workoutPace, workoutPage, workoutShortcuts, workoutsThrough, type Workout,
 } from '../src/exercise.ts';
 
 const run: Workout = { type: 'RUNNING', isRun: true, startMinute: 400 };
@@ -18,6 +18,34 @@ test('activity shortcuts preserve long IDs and self-hosted paths but drop sharin
   for (const bad of ['javascript:alert(1)', 'https://user:pass@example.org/activity/1', 'https://example.org/settings', endurain.slice(0, -1)]) {
     assert.throws(() => activityLinks('', bad));
   }
+});
+
+test('cached shortcuts work offline and fill gaps in live or manually saved links', () => {
+  const sourceLinks = activityLinks('123', 'https://fitness.example.org/activity/42');
+  const workout: Workout = { ...run, source: 'both', sourceLinks };
+  assert.deepEqual(workoutShortcuts(workout), sourceLinks);
+  const saved = activityLinks('456', '');
+  const live = activityLinks('123', 'https://fitness.example.org/activity/43');
+  assert.deepEqual(workoutShortcuts(workout, saved, live), { strava: saved.strava, endurain: live.endurain });
+  assert.deepEqual(workoutShortcuts(workout, undefined, { ...live, strava: null }), { ...live, strava: sourceLinks.strava });
+  const separate = activityLinks('456', '', true);
+  assert.equal(workoutShortcuts(workout, separate, live).endurain, null);
+  assert.deepEqual(activityLinks('', '', true), { strava: null, endurain: null, separate: true });
+  assert.deepEqual(activityLinks('', '', false), { strava: null, endurain: null });
+});
+
+test('the link editor offers only nearby standalone activities, nearest first across midnight', () => {
+  const target = { ...run, date: '2025-12-31', startMinute: 1439 };
+  const imported = (startMinute: number, id: string): Workout => ({
+    ...run, startMinute, source: 'endurain', sourceLinks: activityLinks(id, `https://fitness.example.org/activity/${id}`),
+  });
+  const choices = nearbyEndurain([
+    { date: '2025-12-31', workouts: [target, imported(480, '1'), { ...imported(1438, '2'), source: 'both' }] },
+    { date: '2026-01-01', workouts: [imported(1, '3'), { ...imported(2, '4'), sourceLinks: null }] },
+    { date: '2026-01-02', workouts: [imported(0, '5')] },
+  ], target);
+  assert.deepEqual(choices.map(row => row.endurain), ['https://fitness.example.org/activity/3', 'https://fitness.example.org/activity/1']);
+  assert.equal(choices[0]?.strava, 'https://www.strava.com/activities/3');
 });
 
 test('Endurain day lookup keeps the installation prefix, but not credentials, query state or activity paths', () => {
@@ -85,6 +113,27 @@ test('activity and date filters apply before paging, with direct access to an ol
   assert.deepEqual(february.workouts.map(w => w.date), ['2020-02-29', '2020-02-28']);
   const day = workoutPage(history, { period: '2020-02-29' });
   assert.deepEqual(day.workouts.map(w => w.type), ['WALKING', 'TRAIL_RUN']);
+});
+
+test('source filters combine with activity and date before pagination and count legacy rows as Google', () => {
+  const paired: Workout = { ...run, source: 'both' };
+  const imported: Workout = { ...run, source: 'endurain' };
+  const walk: Workout = { ...paired, isRun: false, type: 'WALKING' };
+  const history = workoutsThrough([
+    { date: '2025-12-31', workouts: [paired, { ...run, source: 'google' }] },
+    ...calendarMonth('2026-01').dates.map(date => ({ date, workouts: [run, imported, paired, walk] })),
+  ], '2026-01-31');
+  const filters = { source: 'both', activity: 'RUNNING', period: '2026' };
+  const first = workoutPage(history, filters);
+  const last = workoutPage(history, { ...filters, page: 9 });
+  assert.equal(first.total, 31);
+  assert.equal(last.page, 2);
+  assert.equal(last.offset, first.workouts.length);
+  assert.deepEqual([...first.workouts, ...last.workouts],
+    history.filter(w => w.source === 'both' && w.isRun && w.date.startsWith('2026')));
+  assert.equal(workoutPage(history, { source: 'google' }).total, 32);
+  assert.equal(workoutPage(history, { source: 'endurain' }).total, 31);
+  assert.equal(workoutPage(history, { source: 'endurain', activity: 'WALKING' }).total, 0);
 });
 
 test('empty or incomplete history does not count future sessions or invent a coverage start', () => {

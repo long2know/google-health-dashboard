@@ -1,0 +1,322 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace HealthDashboard.Tests;
+
+public sealed partial class SignInTests
+{
+    private const string Site = "https://fitness.example.org";
+    private const string ImportedId = "c6486239-d626-49a7-9c5f-e39ab89f61bd";
+    private const string SecondId = "862647aa-5b70-43bd-884d-41782269d8bf";
+
+    private static HttpResponseMessage Reply(object value) => new(HttpStatusCode.OK) { Content = JsonContent.Create(value) };
+
+    private static object Activity(string id, int ago) => new
+    {
+        id, activity_type = "ride", start_time = DateTime.UtcNow.Date.AddDays(-ago).AddHours(10),
+        distance = 4200, total_elapsed_time = 1200, name = "Private bike ride", city = "Private city"
+    };
+
+    private static HttpResponseMessage Changes(string cursor, bool more, params (string Id, int? Ago)[] rows) =>
+        Reply(new
+        {
+            changes = rows.Select(r => new { id = r.Id, type = "activity", record = r.Ago is int ago ? Activity(r.Id, ago) : null }),
+            next_cursor = cursor, has_more = more
+        });
+
+    private async Task WaitForImports()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while ((await Dashboard()).GetProperty("syncRunning").GetBoolean())
+            await Task.Delay(10, timeout.Token);
+    }
+
+    private async Task ConnectEndurain()
+    {
+        google.ExpectedKey = "test-only-activity-access";
+        using var result = await Send("api/endurain/connect", HttpMethod.Post, content:
+            JsonContent.Create(new { baseUrl = Site, apiKey = google.ExpectedKey }));
+        Assert.Equal(HttpStatusCode.NoContent, result.StatusCode);
+        await WaitForImports();
+    }
+
+    private async Task<JsonElement> SyncActivities()
+    {
+        using var result = await Send("api/endurain/sync", HttpMethod.Post);
+        result.EnsureSuccessStatusCode();
+        await WaitForImports();
+        return await Dashboard();
+    }
+
+    [Fact]
+    public async Task EndurainOnlyActivitiesCanBeOpenedWithoutGoogleActivityAccess()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send("api/endurain/sync", HttpMethod.Post)).StatusCode);
+        await SignIn("alice");
+        await ConnectEndurain();
+        var view = await Dashboard();
+        Assert.DoesNotContain("activity", view.GetProperty("grants").GetRawText());
+        var day = Assert.Single(view.GetProperty("days").EnumerateArray());
+        Assert.Equal(15, day.GetProperty("workoutMinutes").GetDouble());
+        Assert.Equal(JsonValueKind.Null, day.GetProperty("steps").ValueKind);
+        var workout = Assert.Single(day.GetProperty("workouts").EnumerateArray());
+        var id = workout.GetProperty("id").GetString();
+        Assert.Equal("endurain:" + ImportedId, id);
+        Assert.Equal("endurain", workout.GetProperty("source").GetString());
+        Assert.Equal(Site + "/activity/" + ImportedId, workout.GetProperty("sourceLinks").GetProperty("endurain").GetString());
+        using var detail = await Send("api/workouts/endurain", HttpMethod.Post, content: JsonContent.Create(new { id }));
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        Assert.Contains("142", await detail.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.NotFound, (await Send("api/workouts/telemetry", HttpMethod.Post, content: JsonContent.Create(new { id }))).StatusCode);
+        var before = google.EndurainCalls;
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("bob");
+        var other = await Send("api/workouts/endurain", HttpMethod.Post, content: JsonContent.Create(new { id }));
+        Assert.Equal(JsonValueKind.Null, (await other.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("activity").ValueKind);
+        Assert.Equal(before, google.EndurainCalls);
+    }
+
+    [Fact]
+    public async Task GoogleCanCatchUpAndDisappearWithoutDuplicatingOrErasingTheImportedWorkout()
+    {
+        google.IncludeActivity = true;
+        google.HideWorkouts = true;
+        await SignIn("alice");
+        await ConnectEndurain();
+
+        static JsonElement RunDay(JsonElement dashboard) => Assert.Single(dashboard.GetProperty("days").EnumerateArray(),
+            day => day.GetProperty("workouts").ValueKind == JsonValueKind.Array);
+        static JsonElement Run(JsonElement day) => Assert.Single(day.GetProperty("workouts").EnumerateArray(),
+            workout => workout.GetProperty("isRun").GetBoolean());
+
+        var original = RunDay(await Dashboard(sync: true));
+        Assert.Equal(1, original.GetProperty("workoutCount").GetDouble());
+        Assert.Equal("endurain", Run(original).GetProperty("source").GetString());
+        google.HideWorkouts = false;
+        var combined = RunDay(await Dashboard(sync: true));
+        Assert.Equal(2, combined.GetProperty("workoutCount").GetDouble()); // Run + Google yoga.
+        Assert.Equal(30, combined.GetProperty("workoutMinutes").GetDouble());
+        Assert.Equal(FakeGoogle.RunId, Run(combined).GetProperty("id").GetString());
+        Assert.Equal("both", Run(combined).GetProperty("source").GetString());
+        Assert.Equal("automatic", Run(combined).GetProperty("match").GetString());
+        var saved = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(saved.Owners());
+        Assert.Single(saved.ReadWithActivities(owner)!.ImportedActivities);
+        Assert.All(saved.Read(owner)!.Days.SelectMany(d => d.Workouts ?? []), w => Assert.Null(w.Source));
+
+        async Task<JsonElement> Link(WorkoutLinks links)
+        {
+            using var response = await Send("api/workouts/links", HttpMethod.Post, content:
+                JsonContent.Create(new { id = FakeGoogle.RunId, links }));
+            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+            return RunDay(await Dashboard());
+        }
+        var split = await Link(new(null, null, Separate: true));
+        Assert.Equal(3, split.GetProperty("workoutCount").GetDouble());
+        var paired = await Link(new("https://www.strava.com/activities/4832123456789876", null));
+        Assert.Equal("strava", Run(paired).GetProperty("match").GetString());
+        paired = await Link(new(null, Site + "/activity/" + ImportedId));
+        Assert.Equal("link", Run(paired).GetProperty("match").GetString());
+        google.HideWorkouts = true;
+        var remaining = RunDay(await Dashboard(sync: true));
+        Assert.Equal("endurain", Run(remaining).GetProperty("source").GetString());
+        google.HideWorkouts = false;
+        await Dashboard(sync: true);
+        using var disconnect = await Send("api/endurain/disconnect", HttpMethod.Post);
+        Assert.Equal(HttpStatusCode.NoContent, disconnect.StatusCode);
+        var after = RunDay(await Dashboard());
+        Assert.Equal(FakeGoogle.RunId, Run(after).GetProperty("id").GetString());
+        Assert.DoesNotContain(ImportedId, after.GetRawText());
+        Assert.Empty(saved.ReadWithActivities(owner)!.ImportedActivities);
+    }
+
+    [Fact]
+    public async Task ActivityEditsAndDeletesResumeAtTheLastCommittedPageAndExpiredCursorsRebuildSafely()
+    {
+        await SignIn("alice");
+        var attempts = 0;
+        google.ReadEndurain = (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.EndsWith("/activities")) return Task.FromResult(Reply(new { items = Array.Empty<object>() }));
+            Assert.Equal("/api/v1/sync", uri.AbsolutePath);
+            var query = QueryHelpers.ParseQuery(uri.Query);
+            Assert.Equal("activity", query["types"].ToString());
+            return Task.FromResult((++attempts, query.GetValueOrDefault("cursor").ToString()) switch
+            {
+                (1, "") => Changes("cursor-a", true, (ImportedId, 8), (SecondId, 5)),
+                (2, "cursor-a") => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+                (3, "cursor-a") => Changes("cursor-b", false, (ImportedId, 35), (SecondId, null)),
+                (4, "cursor-b") => new HttpResponseMessage(HttpStatusCode.Gone),
+                (5, "") => Changes("cursor-c", true, (SecondId, 86)),
+                (6, "cursor-c") => Reply(new { changes = Array.Empty<object>() }),
+                (7, "cursor-c") => Changes("cursor-d", false),
+                _ => throw new InvalidOperationException("Unexpected cursor")
+            });
+        };
+        await ConnectEndurain();
+        var store = new AccountStore(app.Services.GetRequiredService<DashboardSettings>());
+        var owner = Assert.Single(store.Owners());
+        var interrupted = store.ReadWithActivities(owner)!;
+        Assert.Equal(2, interrupted.ImportedActivities.Count);
+        Assert.Equal("cursor-a", interrupted.EndurainSync!.Cursor);
+        Assert.NotNull(interrupted.EndurainSync.Error);
+        var edited = await SyncActivities();
+        var reading = Assert.Single(store.ReadWithActivities(owner)!.ImportedActivities);
+        Assert.Equal(DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-35), reading.Date);
+        Assert.Equal(ImportedId, reading.Id.ToString());
+        Assert.DoesNotContain("cursor-b", edited.GetRawText());
+        Assert.DoesNotContain("Private city", edited.GetRawText());
+        var partial = await SyncActivities();
+        Assert.Equal(2, partial.GetProperty("endurain").GetProperty("imported").GetInt32());
+        Assert.NotNull(partial.GetProperty("endurain").GetProperty("error").GetString());
+        var completed = await SyncActivities();
+        Assert.Equal(7, attempts);
+        Assert.Null(completed.GetProperty("endurain").GetProperty("error").GetString());
+        Assert.Equal(SecondId, Assert.Single(store.ReadWithActivities(owner)!.ImportedActivities).Id.ToString());
+        var disk = Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Database));
+        foreach (var text in new[] { "Private bike ride", SecondId, "cursor-d" }) Assert.DoesNotContain(text, disk);
+    }
+
+    [Fact]
+    public async Task ALongSnapshotResumesAfterThePageBudgetWithoutDroppingRowsOrClaimingCoverage()
+    {
+        await SignIn("alice");
+        var pages = 0;
+        google.ReadEndurain = (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.EndsWith("/activities")) return Task.FromResult(Reply(new { items = Array.Empty<object>() }));
+            var cursor = QueryHelpers.ParseQuery(uri.Query).GetValueOrDefault("cursor").ToString();
+            Assert.Equal(pages == 0 ? "" : $"delta-{pages}", cursor);
+            pages++;
+            return Task.FromResult(Changes($"delta-{pages}", pages < 81, (pages == 81 ? SecondId : ImportedId, 7)));
+        };
+        await ConnectEndurain();
+        var first = (await Dashboard()).GetProperty("endurain");
+        Assert.Equal(80, pages);
+        Assert.Equal(1, first.GetProperty("imported").GetInt32());
+        Assert.True(first.GetProperty("pending").GetBoolean());
+        Assert.Equal(0, first.GetProperty("checkedDays").GetInt32());
+        Assert.Equal(JsonValueKind.Null, first.GetProperty("lastSyncedAt").ValueKind);
+        var complete = (await SyncActivities()).GetProperty("endurain");
+        Assert.Equal(81, pages);
+        Assert.Equal(2, complete.GetProperty("imported").GetInt32());
+        Assert.False(complete.GetProperty("pending").GetBoolean());
+        Assert.Equal(90, complete.GetProperty("checkedDays").GetInt32());
+        Assert.Equal(JsonValueKind.Null, complete.GetProperty("error").ValueKind);
+    }
+
+    [Fact]
+    public async Task OwnerListsFillHistoryGapsWithoutReplacingAnIncompleteRange()
+    {
+        await SignIn("alice");
+        var filters = new List<(DateOnly Start, DateOnly End)>();
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var incomplete = false;
+        var feedRequests = 0;
+        google.ReadEndurain = (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath == "/api/v1/sync")
+            {
+                feedRequests++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+            var query = QueryHelpers.ParseQuery(uri.Query);
+            if (!query.ContainsKey("start_date"))
+                return Task.FromResult(Reply(new { items = Array.Empty<object>() }));
+            var start = DateOnly.Parse(query["start_date"].ToString());
+            var end = DateOnly.Parse(query["end_date"].ToString());
+            filters.Add((start, end));
+            var items = new List<object>();
+            if (start <= today.AddDays(-3) && end >= today.AddDays(-3) && !incomplete) items.Add(Activity(ImportedId, 3));
+            if (start <= today.AddDays(-52) && end >= today.AddDays(-52)) items.Add(Activity(SecondId, 52));
+            return Task.FromResult(Reply(new { items, page = 1, total = items.Count + (incomplete ? 1 : 0), num_records = 200 }));
+        };
+        await ConnectEndurain();
+        Assert.Equal(2, (await Dashboard()).GetProperty("endurain").GetProperty("imported").GetInt32());
+        Assert.True(filters.Count >= 3);
+        filters.Clear();
+        incomplete = true;
+        var partial = await SyncActivities();
+        Assert.NotNull(partial.GetProperty("endurain").GetProperty("error").GetString());
+        Assert.Equal(2, partial.GetProperty("endurain").GetProperty("imported").GetInt32());
+        Assert.Equal((today.AddDays(-7), today.AddDays(1)), Assert.Single(filters));
+        Assert.Equal(1, feedRequests);
+    }
+
+    [Fact]
+    public async Task OlderEndurainHistoryIsIndependentOfGoogleAndCanBeShortenedAgain()
+    {
+        await SignIn("alice");
+        await Dashboard(sync: true);
+        var feed = 0;
+        google.ReadEndurain = (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath == "/api/v1/sync")
+                return Task.FromResult(Changes($"delta-{++feed}", false, (ImportedId, 1)));
+            return Task.FromResult(Reply(new { items = new[] { Activity(SecondId, 145) }, total = 1, page = 1, num_records = 200 }));
+        };
+        await ConnectEndurain();
+        var originalCalls = google.SleepFilters.Count;
+        using var response = await Send("api/endurain/sync", HttpMethod.Post, content: JsonContent.Create(new { historyDays = 180 }));
+        response.EnsureSuccessStatusCode();
+        await WaitForImports();
+        Assert.Equal(originalCalls, google.SleepFilters.Count);
+        var expanded = await Dashboard(sync: true);
+        Assert.Equal(180, expanded.GetProperty("calendarDays").GetInt32());
+        Assert.Equal(90, expanded.GetProperty("historyDays").GetInt32());
+        Assert.Contains(SecondId, expanded.GetRawText());
+        Assert.False(expanded.GetProperty("endurain").GetProperty("followsGoogle").GetBoolean());
+        using var reset = await Send("api/endurain/sync", HttpMethod.Post, content: JsonContent.Create(new { historyDays = 0 }));
+        reset.EnsureSuccessStatusCode();
+        await WaitForImports();
+        var trimmed = await Dashboard();
+        Assert.Equal(90, trimmed.GetProperty("calendarDays").GetInt32());
+        Assert.True(trimmed.GetProperty("endurain").GetProperty("followsGoogle").GetBoolean());
+        Assert.DoesNotContain(SecondId, trimmed.GetRawText());
+        Assert.Contains(ImportedId, trimmed.GetRawText());
+    }
+
+    [Fact]
+    public async Task InFlightEndurainChangesCannotRestoreADisconnectedSource()
+    {
+        await SignIn("alice");
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        google.ReadEndurain = async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/activities")) return Reply(new { items = Array.Empty<object>() });
+            blocked.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return Changes("invalidated", false, (ImportedId, 2));
+        };
+        google.ExpectedKey = "test-only-activity-access";
+        using var response = await Send("api/endurain/connect", HttpMethod.Post, content:
+            JsonContent.Create(new { baseUrl = Site, apiKey = google.ExpectedKey }));
+        await blocked.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        try
+        {
+            var status = await (await Send("api/sync/status")).Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(status.GetProperty("syncRunning").GetBoolean());
+            Assert.False(status.GetProperty("googleRunning").GetBoolean());
+            Assert.True(status.GetProperty("endurainRunning").GetBoolean());
+            Assert.Equal(0, status.GetProperty("endurain").GetProperty("checkedDays").GetInt32());
+            Assert.Equal(HttpStatusCode.Conflict, (await Send("api/endurain/sync", HttpMethod.Post)).StatusCode);
+            using var disconnect = await Send("api/endurain/disconnect", HttpMethod.Post).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(HttpStatusCode.NoContent, disconnect.StatusCode);
+        }
+        finally { release.SetResult(); }
+        await WaitForImports();
+        var view = await Dashboard();
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("endurainUrl").ValueKind);
+        Assert.Empty(view.GetProperty("days").EnumerateArray());
+        Assert.DoesNotContain(ImportedId, view.GetRawText());
+    }
+}

@@ -12,7 +12,7 @@ import {
 import { consumeConnection, createApi, errorText, initialDashboard } from './api.ts';
 import { AppearanceSwitch, useAppearance } from './Appearance.tsx';
 import { ConnectionPanel, Setup, type Panel } from './Connection.tsx';
-import { connectionState, sampleData, syncLabel, type AndroidReadings, type Dashboard, type HealthData, type HistoryProgress, type Layout } from './health.ts';
+import { connectionState, sampleData, syncLabel, type AndroidReadings, type Dashboard, type HealthData, type Layout } from './health.ts';
 import { Overview } from './Overview.tsx';
 import { initialLayout } from './dashboard.ts';
 import { Profile } from './Profile.tsx';
@@ -59,7 +59,7 @@ function syncErrorAction(action: Dashboard['syncAction'], reconnect: ReactNode) 
   }
 }
 
-type Action = 'sync' | 'disconnect' | 'logout' | 'history';
+type Action = 'sync' | 'withings' | 'endurain' | 'disconnect' | 'logout' | 'history';
 
 function App() {
   const appearance = useAppearance();
@@ -72,7 +72,8 @@ function App() {
   const [deleted, setDeleted] = useState(false);
   const [profile, setProfile] = useState(connection === 'withings-connected');
   const [profileVersion, setProfileVersion] = useState(0);
-  const [progress, setProgress] = useState<HistoryProgress | null>(null);
+  const [statusUpdate, setStatusUpdate] = useState<Awaited<ReturnType<typeof api.syncStatus>>>();
+  const progress = statusUpdate?.historyProgress ?? null;
 
   useEffect(() => {
     initial.then(result => {
@@ -90,8 +91,10 @@ function App() {
       try {
         const status = await api.syncStatus(controller.signal);
         if (controller.signal.aborted) return;
-        if (status.historyProgress) setProgress(status.historyProgress);
-        if (!status.syncRunning) {
+        setStatusUpdate(status);
+        if (!status.syncRunning || !!dashboard?.googleRunning !== !!status.googleRunning ||
+            !!dashboard?.withingsRunning !== !!status.withingsRunning ||
+            !!dashboard?.endurainRunning !== !!status.endurainRunning) {
           const next = await api.dashboard();
           if (!controller.signal.aborted) {
             setDashboard(next);
@@ -107,8 +110,8 @@ function App() {
       if (!controller.signal.aborted) timer = window.setTimeout(check, failures ? 6000 : 2500);
     }
     timer = window.setTimeout(check, 1000);
-    return () => { controller.abort(); window.clearTimeout(timer); setProgress(null); };
-  }, [dashboard?.syncRunning, dashboard?.userName]);
+    return () => { controller.abort(); window.clearTimeout(timer); setStatusUpdate(undefined); };
+  }, [dashboard?.syncRunning, dashboard?.googleRunning, dashboard?.withingsRunning, dashboard?.endurainRunning, dashboard?.userName]);
 
   function openPanel(panel: Panel) {
     setDialog({ panel, open: true });
@@ -144,14 +147,15 @@ function App() {
   async function saveLinks(id: string, links: WorkoutLinks) {
     function update<T extends HealthData>(data: T): T {
       const workoutLinks = { ...data.workoutLinks };
-      if (links.strava || links.endurain) workoutLinks[id] = links;
+      if (links.strava || links.endurain || links.separate) workoutLinks[id] = links;
       else delete workoutLinks[id];
       return { ...data, workoutLinks };
     }
     if (sample) setSample(current => current && update(current));
     else {
       await api.saveWorkoutLinks(id, links);
-      setDashboard(current => current && current.userName === dashboard?.userName ? update(current) : current);
+      const latest = await api.dashboard();
+      setDashboard(current => current && current.userName === dashboard?.userName ? latest : current);
     }
   }
 
@@ -180,6 +184,10 @@ function App() {
         if (latest.signedIn) openPanel('history');
         return;
       }
+      if (action === 'withings' || action === 'endurain') {
+        setDashboard(action === 'withings' ? await api.syncWithings(options?.historyDays) : await api.syncEndurain(options?.historyDays));
+        return;
+      }
       setDashboard(action === 'sync' ? await api.sync(options) : await api.disconnect());
       if (action === 'disconnect') {
         closePanel();
@@ -190,7 +198,7 @@ function App() {
         setDeleteError(errorText(cause));
       } else {
         setError(errorText(cause));
-        if (action === 'sync') {
+        if (action === 'sync' || action === 'withings' || action === 'endurain') {
           // A failed sync can also change the server's reconnect status.
           await api.dashboard().then(setDashboard).catch(() => {});
         }
@@ -207,7 +215,7 @@ function App() {
   const status = (
     <div className="sync-controls">
       <output>{dashboard && syncLabel(dashboard)}
-        {dashboard?.syncRunning && progress && progress.checked < progress.total &&
+        {dashboard?.googleRunning && progress && progress.checked < progress.total &&
           ` · History ${Math.floor(100 * progress.checked / progress.total)}%`}</output>
       <Button disabled={!!busy} icon={<History20Regular />} onClick={() => run('history')} aria-label="Sync history" title="Sync history">
         <span className="sync-caption">Sync history</span>
@@ -295,11 +303,14 @@ function App() {
               }>{error}</Notice>
             )}
             {deleted && <Notice tone="success">Disconnected. Your local tokens and chart data have been deleted.</Notice>}
-            {dashboard.syncError && !dashboard.syncRunning && (
+            {dashboard.syncError && !dashboard.googleRunning && (
               <Notice tone="error" action={syncErrorAction(access?.errorAction, reconnect)}>{dashboard.syncError}</Notice>
             )}
-            {dashboard.withings?.error && !dashboard.syncRunning && (
+            {dashboard.withings?.error && !dashboard.withingsRunning && (
               <Notice tone="error" action={<Button onClick={() => setProfile(true)}>Profile</Button>}>{dashboard.withings.error}</Notice>
+            )}
+            {dashboard.endurain?.error && !dashboard.endurainRunning && (
+              <Notice tone="error" action={<Button onClick={() => setProfile(true)}>Profile</Button>}>{dashboard.endurain.error}</Notice>
             )}
             {access?.linked ? (
               <>
@@ -310,9 +321,9 @@ function App() {
                 ) : access.reconnectHint && (
                   <Notice tone="info" action={reconnect}>{access.reconnectHint}</Notice>
                 )}
-                <Overview key={dashboard.userName} data={dashboard} controls={status} saveLayout={saveLayout} saveAndroid={saveAndroid}
+                <Overview key={dashboard.userName} data={dashboard} api={api} controls={status} saveLayout={saveLayout} saveAndroid={saveAndroid}
                   renderWorkout={renderWorkout} openHistory={() => run('history')}
-                  connect={() => openPanel('reconnect')} />
+                  connect={() => openPanel('reconnect')} openProfile={() => setProfile(true)} />
               </>
             ) : (
               <Setup api={api} dashboard={dashboard} openSetup={() => openPanel('setup')}
@@ -331,14 +342,16 @@ function App() {
       {profile && dashboard?.signedIn && (
         <Profile key={dashboard.userName} dashboard={dashboard} api={api} close={() => setProfile(false)}
           updateDashboard={setDashboard}
-          changed={endurainUrl => {
+          changed={latest => {
             setProfileVersion(version => version + 1);
-            setDashboard(current => current && current.userName === dashboard.userName ? { ...current, endurainUrl } : current);
+            setDashboard(current => current && current.userName === dashboard.userName ? latest : current);
           }} />
       )}
       {dashboard && (
         <ConnectionPanel {...dialog} dashboard={dashboard} api={api} close={closePanel}
           progress={progress} sync={options => run('sync', options)} busy={!!busy} syncError={error}
+          withingsProgress={statusUpdate?.withings ?? undefined} endurainProgress={statusUpdate?.endurain}
+          syncSource={(source, historyDays) => run(source, { historyDays })}
           disconnect={() => run('disconnect')} deleting={busy === 'disconnect'} deleteError={deleteError} />
       )}
     </FluentProvider>

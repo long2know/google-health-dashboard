@@ -1,5 +1,7 @@
 import { errorText, type Api } from './api.ts';
-import type { EndurainActivity, Workout, WorkoutSample, WorkoutTelemetry } from './exercise.ts';
+import {
+  workoutSource, type EndurainActivity, type Workout, type WorkoutLinks, type WorkoutSample, type WorkoutTelemetry,
+} from './exercise.ts';
 import { routeSegments } from './routeMap.ts';
 
 export interface WorkoutDetail extends WorkoutTelemetry {
@@ -8,22 +10,33 @@ export interface WorkoutDetail extends WorkoutTelemetry {
   googleFallback?: boolean;
 }
 
+export function hasEndurainDetail(workout: Workout, connected: boolean, saved?: WorkoutLinks) {
+  const source = workoutSource(workout);
+  // Only older dashboards need a live match attempt for a workout with no source metadata.
+  return source === 'endurain' || (!saved?.separate && (source === 'both' || (workout.source == null && connected)));
+}
+
 export async function loadWorkoutDetail(api: Api, id: string, endurain: boolean, signal: AbortSignal): Promise<WorkoutDetail> {
+  signal.throwIfAborted();
+  const standalone = workoutSource({ id }) === 'endurain';
   let notice: string | undefined;
   let summary: EndurainActivity | undefined;
-  if (endurain) {
+  if (standalone || endurain) {
     try {
       const activity = await api.endurainActivity(id, signal);
-      if (activity?.samples.length) return {
+      signal.throwIfAborted();
+      if (activity && (standalone || activity.samples.length)) return {
         endurain: activity, samples: activity.samples, maxBpm: activity.maxBpm,
         segments: routeSegments(activity.samples),
       };
+      if (standalone) return { segments: [], samples: [], notice: 'This Endurain activity is unavailable. Showing the saved summary.' };
       summary = activity ?? undefined;
       notice = activity ? 'Endurain matched this activity but returned no samples. Charts use Google Health.'
         : 'No unique match in Endurain. Save a direct link to choose an activity.';
     } catch (cause) {
       signal.throwIfAborted();
       notice = errorText(cause);
+      if (standalone) return { segments: [], samples: [], notice };
     }
   }
   signal.throwIfAborted();

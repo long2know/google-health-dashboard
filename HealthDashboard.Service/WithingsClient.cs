@@ -14,7 +14,7 @@ internal sealed record WithingsGrant(string AccessToken, string RefreshToken, Da
 }
 
 internal sealed record WithingsMeasurement(string GroupId, DateTimeOffset At, double? Systolic, double? Diastolic,
-    double? BoneMassKg, double? BodyWaterKg);
+    double? BoneMassKg, double? BodyWaterKg, double? WeightKg = null, WithingsDetails? Details = null);
 
 internal sealed class WithingsException(string reason, bool reconnectRequired = false)
     : Exception($"Withings request failed: {reason}.")
@@ -29,6 +29,8 @@ internal sealed class WithingsClient(HttpClient http, string clientId, string cl
     private const string Scope = "user.metrics";
     private const int MaxPages = 100, MaxBytes = 4 * 1024 * 1024;
     private static readonly JsonSerializerOptions Json = new() { AllowDuplicateProperties = false };
+    private string requestedTypes = WithingsMetrics.Types;
+    internal bool CoreOnly => requestedTypes == WithingsMetrics.CoreTypes;
 
     internal string AuthorizationUrl(string redirectUri, string state) =>
         QueryHelpers.AddQueryString("https://account.withings.com/oauth2_user/authorize2", new Dictionary<string, string?>
@@ -103,7 +105,7 @@ internal sealed class WithingsClient(HttpClient http, string clientId, string cl
         if (first > last) return [];
         var form = new Dictionary<string, string>
         {
-            ["action"] = "getmeas", ["meastypes"] = "9,10,77,88", ["category"] = "1",
+            ["action"] = "getmeas", ["meastypes"] = requestedTypes, ["category"] = "1",
             ["startdate"] = first.ToString(CultureInfo.InvariantCulture),
             ["enddate"] = last.ToString(CultureInfo.InvariantCulture)
         };
@@ -113,7 +115,7 @@ internal sealed class WithingsClient(HttpClient http, string clientId, string cl
         {
             if (grant.ExpiresAt <= clock.GetUtcNow())
                 throw new WithingsException(WithingsException.AccessExpired);
-            var body = await PostAsync("measure", form, ct, grant.AccessToken);
+            var body = await ReadPageAsync(form, grant.AccessToken, ct);
             var groups = Field(body, "measuregrps");
             if (groups.ValueKind != JsonValueKind.Array)
                 throw new WithingsException("INVALID_RESPONSE");
@@ -135,6 +137,24 @@ internal sealed class WithingsClient(HttpClient http, string clientId, string cl
         return results.Values.Select(x => x.Reading).OrderBy(x => x.At).ThenBy(x => x.GroupId, StringComparer.Ordinal).ToArray();
     }
 
+    private async Task<JsonElement> ReadPageAsync(Dictionary<string, string> form, string token, CancellationToken ct)
+    {
+        // Keep the same filter throughout pagination. Never replace a partial window with a narrower result.
+        while (true)
+        {
+            try { return await PostAsync("measure", form, ct, token); }
+            catch (WithingsException e) when (!form.ContainsKey("offset") && !CoreOnly)
+            {
+                if (requestedTypes == WithingsMetrics.Types && e.Reason is "INVALID_PARAMETERS" or "API_ERROR" or "MISSING_SCOPE")
+                    requestedTypes = WithingsMetrics.StandardTypes;
+                else if (e.Reason == "MISSING_SCOPE")
+                    requestedTypes = WithingsMetrics.CoreTypes;
+                else throw;
+                form["meastypes"] = requestedTypes;
+            }
+        }
+    }
+
     private static long CeilingSecond(DateTimeOffset time) =>
         time.ToUnixTimeSeconds() + (time.Ticks % TimeSpan.TicksPerSecond == 0 ? 0 : 1);
 
@@ -145,23 +165,41 @@ internal sealed class WithingsClient(HttpClient http, string clientId, string cl
             Number(group, "category") is not (null or 1) ||
             Field(group, "measures") is not { ValueKind: JsonValueKind.Array } measures) return null;
 
-        double? systolic = null, diastolic = null, bone = null, water = null;
+        double? systolic = null, diastolic = null, bone = null, water = null, weight = null;
+        var values = new Dictionary<string, double>(StringComparer.Ordinal);
+        var segments = new List<WithingsSegment>();
         foreach (var measure in measures.EnumerateArray())
         {
-            if (Number(measure, "value") is not long raw || Number(measure, "unit") is not long unit) continue;
+            if (Number(measure, "value") is not long raw || Number(measure, "unit") is not long unit || unit is < -9 or > 9 ||
+                Number(measure, "type") is not long code || code is < 1 or > int.MaxValue ||
+                !WithingsMetrics.Fields.TryGetValue((int)code, out var field)) continue;
             var value = raw * Math.Pow(10, unit);
-            if (value <= 0 || !double.IsFinite(value)) continue;
-            switch (Number(measure, "type"))
+            if (!WithingsMetrics.Valid((int)code, value)) continue;
+            switch (code)
             {
+                case 1: weight = value; break;
                 case 9: diastolic = value; break;
                 case 10: systolic = value; break;
                 case 77: water = value; break;
                 case 88: bone = value; break;
+                case 173 or 174 or 175:
+                    var position = Number(measure, "position");
+                    segments.Add(new(position is >= 0 and <= int.MaxValue ? (int)position : null, field, value));
+                    break;
+                default: values[field] = code == 4 ? value * 100 : value; break;
             }
         }
-        if (systolic == null && diastolic == null && bone == null && water == null) return null;
+        if (systolic == null && diastolic == null && bone == null && water == null && weight == null &&
+            values.Count == 0 && segments.Count == 0) return null;
+        var model = Text(group, "model")?.Trim();
+        if (model is not { Length: > 0 and <= 48 } || model.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not (' ' or '+' or '-' or '.')))
+            model = null;
+        var attribution = Number(group, "attrib") is long codeValue and (0 or 1 or 2 or 4 or 5 or 7 or 8 or 15)
+            ? (int?)codeValue : null;
+        var details = model != null || attribution != null || values.Count > 0 || segments.Count > 0
+            ? new WithingsDetails(values, [.. segments], model, attribution) : null;
         return new(id.ToString(CultureInfo.InvariantCulture), DateTimeOffset.FromUnixTimeSeconds(time),
-            systolic, diastolic, bone, water);
+            systolic, diastolic, bone, water, weight, details);
     }
 
     private async Task<JsonElement> PostAsync(string path, Dictionary<string, string> form, CancellationToken ct,
@@ -213,6 +251,8 @@ internal sealed class WithingsClient(HttpClient http, string clientId, string cl
             };
         if (operation == "getmeas" && (httpStatus == HttpStatusCode.Forbidden || status is 214 or 403 or 2553 or 2555))
             return new("MISSING_SCOPE", true);
+        if (operation == "getmeas" && httpStatus is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
+            return new("INVALID_PARAMETERS");
         if ((int)httpStatus is < 200 or >= 300) return new("HTTP_ERROR");
         return new(status == null ? "INVALID_RESPONSE" : "API_ERROR");
     }

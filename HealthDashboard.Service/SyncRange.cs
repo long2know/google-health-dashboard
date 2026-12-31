@@ -1,5 +1,10 @@
 namespace HealthDashboard;
 
+internal sealed record SourceSyncRequest(int? HistoryDays = null)
+{
+    internal bool Valid => HistoryDays is null or 0 or (>= HealthAccounts.DefaultDays and <= HealthAccounts.MaxDays);
+}
+
 internal sealed record SyncRequest(int? HistoryDays = null, bool RecheckWorkouts = false)
 {
     internal bool ChangesHistory => HistoryDays != null || RecheckWorkouts;
@@ -9,6 +14,21 @@ internal sealed record SyncRequest(int? HistoryDays = null, bool RecheckWorkouts
 internal sealed record SyncRange(DateOnly From, DateOnly Through)
 {
     internal int Days => Through.DayNumber - From.DayNumber + 1;
+
+    internal static (DateOnly? From, DateOnly? Through, int Checked) Progress(SyncRange[]? coverage, DateOnly today, int days)
+    {
+        var oldest = today.AddDays(1 - days);
+        (DateOnly? From, DateOnly? Through, int Checked) result = default;
+        foreach (var range in coverage ?? [])
+        {
+            if (range.Through < oldest || range.From > today) continue;
+            var from = range.From < oldest ? oldest : range.From;
+            var through = range.Through > today ? today : range.Through;
+            // Show only the most recent continuous interval; earlier islands count toward progress.
+            result = (from, through, result.Checked + through.DayNumber - from.DayNumber + 1);
+        }
+        return result;
+    }
 
     internal SyncRange[] Include(IEnumerable<SyncRange> previous, DateOnly oldest)
     {

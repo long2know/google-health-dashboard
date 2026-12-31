@@ -5,12 +5,14 @@ import {
   Run24Regular, Sport24Regular, Steps24Regular, SwimmingPool24Regular, VehicleBicycle24Regular,
 } from '@fluentui/react-icons';
 import type { Api } from './api.ts';
-import { ActivityLinks } from './ActivityLinks.tsx';
+import { ActivityLinks, ActivityShortcuts } from './ActivityLinks.tsx';
 import { Measurements } from './ExercisePanel.tsx';
 import { dateLabel, type HealthData } from './health.ts';
-import { workoutPace, type EndurainActivity, type WorkoutEntry, type WorkoutLinks, type WorkoutSample } from './exercise.ts';
+import {
+  workoutPace, workoutShortcuts, workoutSource, type EndurainActivity, type WorkoutEntry, type WorkoutLinks, type WorkoutSample,
+} from './exercise.ts';
 import { altitudeLabel, elapsedLabel, paceLabel, speedLabel, workoutDistance, workoutTitle } from './workoutFormat.ts';
-import { loadWorkoutDetail, sampleWorkoutDetail, type WorkoutDetail } from './workoutDetail.ts';
+import { hasEndurainDetail, loadWorkoutDetail, sampleWorkoutDetail, type WorkoutDetail } from './workoutDetail.ts';
 import { hasWorkoutCharts, workoutClock, workoutHeart, type WorkoutHeart } from './workoutCharts.ts';
 import { WorkoutCharts } from './WorkoutCharts.tsx';
 import { WorkoutMap } from './WorkoutMap.tsx';
@@ -111,19 +113,24 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
   const [googleOnly, setGoogleOnly] = useState(false);
   const [loaded, setLoaded] = useState<{ key: string; detail: WorkoutDetail }>();
   const id = w.id;
-  const links = id ? data.workoutLinks?.[id] : undefined;
+  const source = workoutSource(w);
+  const standalone = source === 'endurain';
+  const links = id && !standalone ? data.workoutLinks?.[id] : undefined;
+  const endurain = hasEndurainDetail(w, !!data.endurainUrl, links);
   const miles = !!data.layout?.workoutMiles;
   const streets = !!data.layout?.workoutStreets;
-  const canMap = !!id && (data.grants.includes('location') || !!data.endurainUrl);
+  const canMap = !!id && (endurain || data.grants.includes('location'));
   const preview = !compact && canMap && (showMap ?? (!!data.layout?.previewRoutes && w.hasGps === true));
   const requested = preview || open;
-  const provider = googleOnly ? null : data.endurainUrl;
-  const key = JSON.stringify([id, provider, links?.strava, links?.endurain, w.startTime, data.grants]);
+  const preferEndurain = endurain && !googleOnly;
+  const key = JSON.stringify([id, source, preferEndurain, data.endurainUrl, links, w.sourceLinks, w.startTime, data.grants]);
   const sample = useMemo(() => !api && requested ? sampleWorkoutDetail(w) : undefined, [api, requested, w]);
   const detail = sample ?? (requested && loaded?.key === key ? loaded.detail : undefined);
   const activity = detail?.endurain;
-  const heart = open ? workoutHeart(w, data.days.find(day => day.date === w.date)?.heartZones, activity) : null;
-  const title = activity?.name ?? workoutTitle(w);
+  const shortcuts = workoutShortcuts(w, links, activity?.links);
+  const heart = !open ? null : standalone ? { ...workoutHeart(w, undefined, activity), source: 'Endurain' }
+    : workoutHeart(w, data.days.find(day => day.date === w.date)?.heartZones, activity);
+  const title = activity?.name ?? (googleOnly ? null : w.endurainName) ?? workoutTitle(w);
   const time = `${String(Math.floor(w.startMinute / 60)).padStart(2, '0')}:${String(w.startMinute % 60).padStart(2, '0')}`;
   const when = `${dateLabel(w.date, { day: 'numeric', month: 'short', year: 'numeric' })} · ${time}`;
   const Icon = w.isRun ? Run24Regular : w.type.includes('WALK') ? Steps24Regular
@@ -133,13 +140,13 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
   useEffect(() => {
     if (!requested || !id || !api) return;
     const controller = new AbortController();
-    loadWorkoutDetail(api, id, !!provider, controller.signal).then(detail => {
+    loadWorkoutDetail(api, id, preferEndurain, controller.signal).then(detail => {
       if (!controller.signal.aborted) setLoaded({ key, detail });
     }).catch(() => {
       if (!controller.signal.aborted) setLoaded({ key, detail: { samples: [], segments: [], notice: 'Could not load this workout.' } });
     });
     return () => controller.abort();
-  }, [api, id, key, provider, requested]);
+  }, [api, id, key, preferEndurain, requested]);
 
   function close() {
     setOpen(false);
@@ -147,6 +154,19 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
     if (!preview) setLoaded(undefined);
   }
 
+  const paired = source === 'both' || (!standalone && !!activity);
+  const badge = (
+    <span className="exercise-source" data-source={paired ? 'both' : source}>
+      {paired ? 'Google Health + Endurain' : standalone ? 'Endurain' : 'Google Health'}
+    </span>
+  );
+  const match = links?.separate ? 'Kept separate' : w.match === 'automatic' ? 'Matched automatically'
+    : w.match === 'strava' ? 'Matched via Strava' : w.match === 'link' ? 'Matched by saved link' : null;
+  const quickLinks = (shortcuts.endurain || shortcuts.strava) && (
+    <div className="workout-links workout-shortcuts">
+      <ActivityShortcuts links={shortcuts} compactLabel={`${title} · ${when}`} />
+    </div>
+  );
   const heading = (
     <button type="button" className="workout-heading" aria-haspopup="dialog" onClick={() => setOpen(true)}>
       <span className="exercise-icon" data-run={w.isRun}><Icon /></span>
@@ -154,6 +174,7 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
         {compact && <time dateTime={`${w.date}T${time}`}>{dateLabel(w.date, { weekday: 'short', month: 'short', day: 'numeric' })}</time>}
         <strong>{title}{w.hasGps && <span className="exercise-gps"><Map16Regular /> GPS</span>}</strong>
         {!compact && <time dateTime={`${w.date}T${time}`}>{when}{activity?.location && ` · ${activity.location}`}</time>}
+        {badge}
       </span>
       {compact && <span className="exercise-brief">
         {[workoutClock(w.startMinute), elapsedLabel(w.activeSeconds ?? w.elapsedSeconds), workoutDistance(w.distanceMeters, miles)]
@@ -168,7 +189,7 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
 
   return (
     <>
-      {compact ? heading : (
+      {compact ? <div className="workout-row">{heading}{quickLinks}</div> : (
         <article className="workout-card">
           {heading}
           {highlights}
@@ -182,6 +203,7 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
                 {preview ? 'Hide route' : w.hasGps ? 'Show route' : 'Check for route'}
               </button>
             )}
+            {quickLinks}
           </div>
         </article>
       )}
@@ -193,12 +215,15 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
                 {title}
               </DialogTitle>
               <DialogContent className="workout-body">
-                <p>{when}{activity?.location && ` · ${activity.location}`}</p>
+                <p className="workout-attribution">
+                  <time dateTime={`${w.date}T${time}`}>{when}{activity?.location && ` · ${activity.location}`}</time>
+                  {badge}{match && <span>{match}</span>}
+                </p>
                 {highlights}
                 <div className="workout-tools">
-                  <ActivityLinks workout={w} links={links} matched={activity?.links} preview={!api} save={saveLinks}
+                  <ActivityLinks workout={w} days={data.days} miles={miles} links={links} shortcuts={shortcuts} preview={!api} save={saveLinks}
                     endurainBase={data.endurainUrl ?? data.layout?.endurainBaseUrl} />
-                  {data.endurainUrl && id && (
+                  {endurain && !standalone && id && (
                     <button type="button" className="workout-source" onClick={() => setGoogleOnly(!googleOnly)}>
                       {googleOnly ? 'Look up in Endurain' : 'Use Google Health only'}
                     </button>
@@ -208,16 +233,16 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
                   <>
                     {detail.notice && <p className="workout-notice" role="alert">{detail.notice}</p>}
                     <h3>{detail.googleFallback ? 'Endurain summary · Google Health charts'
-                      : activity ? 'Endurain activity' : api ? 'Google Health activity' : 'Sample activity'}</h3>
+                      : activity || standalone ? 'Endurain activity' : api ? 'Google Health activity' : 'Sample activity'}</h3>
                     {activity && <RecordedMetrics activity={activity} miles={miles} />}
-                    {!detail.segments.length && (api && !data.grants.includes('location') && w.hasGps !== false
+                    {!detail.segments.length && (api && !standalone && !data.grants.includes('location') && w.hasGps !== false
                       ? <div className="route-access"><button type="button" onClick={() => { close(); reconnect(); }}>Enable maps</button>
                         <p>To see Google GPS tracks, reconnect with Workout routes and Activity.</p></div> : noMap)}
                     <Trace key={key} detail={detail} heart={heart} miles={miles} streets={streets} />
                   </>
                 )}
                 <WorkoutZones heart={heart} />
-                <h3>Google Health summary</h3>
+                <h3>{standalone ? 'Endurain' : 'Google Health'} summary</h3>
                 <Measurements workout={w} miles={miles} />
               </DialogContent>
             </DialogBody>

@@ -60,6 +60,7 @@ const permissionIcons = {
   ecg: HeartPulse24Regular,
   rhythm: HeartPulse24Regular,
   android: HeartPulse24Regular,
+  withings: HeartPulse24Regular,
 };
 
 function Permissions({ dashboard }: { dashboard?: Dashboard }) {
@@ -210,10 +211,11 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
                 <p>Google identifies your account for sign-in. This dashboard requests <strong>read-only access</strong> to show your personal trends. Choose at least one data category on Google’s consent screen.</p>
                 <Permissions dashboard={linked ? dashboard : undefined} />
                 <p>This server encrypts your Google tokens, personal layout and goals, {dashboard.historyDays ?? 90} days of readings (including any Android values you enter), workout summaries and sleep stages, and the last 20 Google sync attempts. You can extend retention to 7,300 days in Sync history. Signing out leaves scheduled syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
-                <p>Connecting Withings in Profile also stores encrypted Withings tokens, blood pressure, bone mass and body water for the selected history. Disconnect Withings in Profile to remove those imports without affecting Google readings or manual entries.</p>
+                <p>Connecting Withings in Profile stores encrypted tokens and a separate history of available body composition, heart, nerve, blood pressure, glucose and temperature readings with measurement times and device models. Disconnect Withings to remove its imports without affecting Google readings or manual entries.</p>
                 <p>Minute heart rate and steps are used during sync for estimated load. Only day totals and coverage are saved. Local estimates aren’t Google scores.</p>
                 <p>Opening workout details or enabling map previews loads available GPS and sensor samples in memory. Locations aren’t saved. If you enable streets, your browser requests tiles from OpenStreetMap, revealing the displayed area, your IP and this site’s origin. Tiles may be cached.</p>
-                <p>Manual links and an optional Endurain key are encrypted on this server. Matching requests your own activities near the selected date from your Endurain site. It does not upload a workout or contact Strava. Disconnect in Profile to remove the stored key.</p>
+                <p>Manual links and optional Endurain credentials and workout summaries are encrypted on this server. Matching happens locally. No workout is uploaded or sent to Strava. Disconnect in Profile to remove the stored key and imported summaries.</p>
+                <p>The step leaderboard is private by default. Only when you create or join a board do other members see your nickname, step totals, recorded day counts and rank. Leave from Today to stop sharing.</p>
                 <p>Server logs include failed operations and safe error codes, not account names, tokens or readings. Only the appearance setting is saved in browser local storage.</p>
                 {panel === 'reconnect' && dashboard.configured && <ConnectForm api={api} dashboard={dashboard} optional />}
                 <p>This dashboard’s use of Google Health data adheres to the <Link

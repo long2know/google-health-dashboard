@@ -9,7 +9,7 @@ import {
 } from './activity.ts';
 import './activity.css';
 
-type PanelProps = { days: Day[]; date: string; firstHour: number; lastHour: number };
+type PanelProps = { days: Day[]; date: string; firstHour: number; lastHour: number; miles?: boolean };
 type Week = ReturnType<typeof activityWeek>;
 const clock = (hour: number) => `${String(hour).padStart(2, '0')}:00`;
 const hourCenter = (hour: number) => `${100 * (hour + .5) / 24}%`;
@@ -85,13 +85,16 @@ function HourlyChart({ values, goals }: {
   );
 }
 
-function Steps({ day, firstHour, lastHour }: { day: Day; firstHour: number; lastHour: number }) {
+function Steps({ day, firstHour, lastHour, miles }: { day: Day; firstHour: number; lastHour: number; miles: boolean }) {
   const { values, hours, count, missing } = activeHours(day.hourlySteps, firstHour, lastHour);
   return (
     <section className="activity-card activity-steps">
       <div className="activity-heading">
         <h2><Steps24Regular />Hourly steps</h2>
-        <strong>{day.steps == null ? 'No daily total' : `${reading('steps', day.steps)} steps`}</strong>
+        <strong>
+          {day.steps == null ? 'No daily step total' : `${reading('steps', day.steps)} steps`}
+          {day.distanceMeters != null && ` · ${reading('distanceMeters', day.distanceMeters, miles)}`}
+        </strong>
       </div>
       <HourlyChart key={day.date} values={values} goals={{ firstHour, hours }} />
       <div className="activity-window">
@@ -178,7 +181,7 @@ function Energy({ day }: { day: Day }) {
   );
 }
 
-function WeeklyActivity({ summary, period }: { summary: Week; period: string }) {
+function WeeklyActivity({ summary, period, miles }: { summary: Week; period: string; miles: boolean }) {
   const { week, activeMinutes, steps, distanceMeters } = summary;
   const max = Math.max(1, ...week.map(day => day.activeMinutes ?? 0));
   const total = activeMinutes.total == null ? 'No active minutes recorded' : `${reading('activeMinutes', activeMinutes.total)} active`;
@@ -198,24 +201,24 @@ function WeeklyActivity({ summary, period }: { summary: Week; period: string }) 
       </ol>
       <dl className="activity-facts">
         <div><dt>Steps · {steps.count}/7 days</dt><dd>{steps.total == null ? '—' : reading('steps', steps.total)}</dd></div>
-        <div><dt>Distance · {distanceMeters.count}/7 days</dt><dd>{distanceMeters.total == null ? '—' : reading('distanceMeters', distanceMeters.total)}</dd></div>
+        <div><dt>Distance · {distanceMeters.count}/7 days</dt><dd>{distanceMeters.total == null ? '—' : reading('distanceMeters', distanceMeters.total, miles)}</dd></div>
       </dl>
     </section>
   );
 }
 
-export function ActivityPanel({ days, date, firstHour, lastHour }: PanelProps) {
+export function ActivityPanel({ days, date, firstHour, lastHour, miles = false }: PanelProps) {
   const summary = activityWeek(days, date);
   const day = summary.week.at(-1)!;
   const period = `${dateLabel(summary.week[0]!.date)} – ${dateLabel(date)}`;
   return (
     <div className="activity-panel">
       <div className="activity-grid">
-        <Steps day={day} firstHour={firstHour} lastHour={lastHour} />
+        <Steps day={day} firstHour={firstHour} lastHour={lastHour} miles={miles} />
         <ZoneTimes day={day} />
         <ZoneProgress minutes={summary.activeZoneMinutes} period={period} />
         <Energy day={day} />
-        <WeeklyActivity summary={summary} period={period} />
+        <WeeklyActivity summary={summary} period={period} miles={miles} />
       </div>
     </div>
   );

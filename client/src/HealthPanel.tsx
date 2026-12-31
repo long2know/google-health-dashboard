@@ -4,7 +4,7 @@ import {
   BowlSalad24Regular, DataLine24Regular, HeartPulse24Regular, LeafTwo24Regular,
   LockClosed24Regular, Pulse24Regular, WeatherMoon24Regular,
 } from '@fluentui/react-icons';
-import { dateLabel, metrics, permissions, reading, type Day, type Grant, type Metric } from './health.ts';
+import { dateLabel, kgPerPound, metrics, permissions, reading, readingSource, type Day, type Grant, type Metric } from './health.ts';
 import { recoverySignals, wellnessSummary } from './wellness.ts';
 import './wellness.css';
 
@@ -19,17 +19,18 @@ const labels: Partial<Record<Metric, string>> = {
   bmi: 'BMI', carbsGrams: 'Carbs',
 };
 
-function amount(metric: Metric, value: number | null) {
+function amount(metric: Metric, value: number | null, imperial = false) {
   if (value == null) return <span className="wellness-missing" title="No reading">—</span>;
   if (metric === 'restingBpm' || metric === 'hrvMs') return `${decimal.format(value)} ${metrics[metric].unit}`;
   if (metric === 'mindfulMinutes' && value > 0 && value < 1) return '<1 min';
-  return reading(metric, value);
+  return reading(metric, value, imperial);
 }
 
-function difference(metric: Metric, value: number) {
+function difference(metric: Metric, value: number, imperial = false) {
   const unit = metrics[metric].unit;
   if (unit === 'time') return `${whole.format(value)} min`;
   if (unit === '%') return `${signed.format(value)} pts`;
+  if (unit === 'kg' && imperial) return `${signed.format(value / kgPerPound)} lb`;
   return unit === 'BMI' ? signed.format(value) : `${signed.format(value)} ${unit}`;
 }
 
@@ -107,24 +108,25 @@ function Vitals({ rows, date }: { rows: NonNullable<Summary['vitals']>; date: st
   );
 }
 
-function BodyTrends({ rows, date }: { rows: NonNullable<Summary['body']>; date: string }) {
+function BodyTrends({ rows, date, imperial, days }: { rows: NonNullable<Summary['body']>; date: string; imperial?: boolean; days: Day[] }) {
   return (
     <section className="wellness-card wellness-body">
       <Heading icon={<DataLine24Regular />} title="Body trends" detail={`Latest readings in the 30 days through ${date}`} />
       <dl className="wellness-measures">
         {rows.map(({ metric, latest, since, change }) => (
           <div key={metric}>
-            <dt>{labels[metric] ?? metrics[metric].label}
+            <dt>{labels[metric] ?? metrics[metric].label}{latest && readingSource(metric, days.find(d => d.date === latest.date))}
               {latest && <time dateTime={latest.date}>{dateLabel(latest.date)}</time>}
             </dt>
-            <dd>{amount(metric, latest?.value ?? null)}</dd>
+            <dd>{amount(metric, latest?.value ?? null, imperial)}</dd>
             <dd className="wellness-caption">{since && change != null
-              ? <><strong>{difference(metric, change)}</strong> since {dateLabel(since)}</>
+              ? <><strong>{difference(metric, change, imperial)}</strong> since {dateLabel(since)}</>
               : latest ? 'One reading' : 'No readings'}</dd>
           </div>
         ))}
       </dl>
-      <p>Local estimates: BMI = weight (kg) ÷ height (m)². Lean mass = weight × (1 − body fat % ÷ 100).</p>
+      <p>BMI uses weight and height in metric units regardless of display units. Lean mass uses Withings fat-free
+        mass or a calculation from weight and body fat within the same source.</p>
     </section>
   );
 }
@@ -219,8 +221,8 @@ function HeartRecords({ records, date }: { records: Summary['records']; date: st
   );
 }
 
-export function HealthPanel({ days, date, grants, foodTarget, connect }: PanelProps & {
-  foodTarget: number | null; connect: () => void;
+export function HealthPanel({ days, date, grants, foodTarget, connect, imperial }: PanelProps & {
+  foodTarget: number | null; connect: () => void; imperial?: boolean;
 }) {
   const { vitals, body, food, mindfulness, records } = wellnessSummary(days, date, grants, foodTarget);
   const label = dateLabel(date);
@@ -229,10 +231,10 @@ export function HealthPanel({ days, date, grants, foodTarget, connect }: PanelPr
   const missing = categories.filter(grant => !grants.includes(grant));
   return (
     <div className="wellness-panels">
-      {vitals && body && (
+      {(vitals || body) && (
         <div className="wellness-pair">
-          <Vitals rows={vitals} date={label} />
-          <BodyTrends rows={body} date={label} />
+          {vitals && <Vitals rows={vitals} date={label} />}
+          {body && <BodyTrends rows={body} date={label} imperial={imperial} days={days} />}
         </div>
       )}
       {(food || mindfulness || records.length > 0) && (
