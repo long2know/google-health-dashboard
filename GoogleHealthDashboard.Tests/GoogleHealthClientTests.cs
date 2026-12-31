@@ -165,6 +165,39 @@ public sealed class GoogleHealthClientTests
     }
 
     [Fact]
+    public async Task DeniedSecondPageKeepsCachedStepsButSuccessfulEmptyDistanceClearsStaleData()
+    {
+        using var http = FakeResponse((request, body) =>
+        {
+            if (body.TryGetProperty("pageToken", out _))
+                return Reply(HttpStatusCode.Forbidden, """{"error":{"details":[{"reason":"DATA_ACCESS_DENIED"}]}}""");
+            return Reply(HttpStatusCode.OK, request.RequestUri!.AbsolutePath == Root + "steps/dataPoints:dailyRollUp"
+                ? """
+                  {"rollupDataPoints":[{"civilStartTime":{"date":{"year":2026,"month":3,"day":7}},"steps":{"countSum":"20"}}],
+                   "nextPageToken":"another-page"}
+                  """
+                : "{}");
+        });
+        var result = await new GoogleHealthClient(http).ReadAsync("sample", new HashSet<string> { GoogleScopes.Activity },
+            Start, Start, CancellationToken.None, [new HealthDay(Start, Steps: 1000, DistanceMeters: 345)]);
+        Assert.Equal("steps", Assert.Single(result.Denied).Operation);
+        Assert.Equal(new HealthDay(Start, Steps: 1000), Assert.Single(result.Days));
+    }
+
+    [Theory]
+    [InlineData("""{"error":{"errors":[{"reason":"accessNotConfigured"}]}}""", "SERVICE_DISABLED")]
+    [InlineData("""{"error":{"details":[{"reason":"private-value"}]}}""", "PERMISSION_DENIED")]
+    [InlineData("private-value", "PERMISSION_DENIED")]
+    public async Task OnlyKnownGoogleReasonsCanAppearInDiagnostics(string payload, string expected)
+    {
+        using var response = Reply(HttpStatusCode.Forbidden, payload);
+        var denial = await Assert.ThrowsAsync<GoogleHealthAccessException>(() =>
+            GoogleHealthAccessException.EnsureSuccessAsync(response, "sleep", CancellationToken.None));
+        Assert.Equal(expected, denial.Reason);
+        Assert.DoesNotContain("private-value", denial.Message);
+    }
+
+    [Fact]
     public async Task RepeatedPageTokenStopsTheRead()
     {
         var calls = 0;
@@ -191,8 +224,8 @@ public sealed class GoogleHealthClientTests
         await Assert.ThrowsAsync<InvalidDataException>(() => Read(http, GoogleScopes.Sleep, Start, Start));
     }
 
-    private static Task<IReadOnlyList<HealthDay>> Read(HttpClient http, string scope, DateOnly from, DateOnly through) =>
-        new GoogleHealthClient(http).ReadAsync("sample", new HashSet<string> { scope }, from, through, CancellationToken.None);
+    private static async Task<IReadOnlyList<HealthDay>> Read(HttpClient http, string scope, DateOnly from, DateOnly through) =>
+        (await new GoogleHealthClient(http).ReadAsync("sample", new HashSet<string> { scope }, from, through, CancellationToken.None)).Days;
 
     private static DateOnly Boundary(JsonElement body, string key)
     {
@@ -201,19 +234,22 @@ public sealed class GoogleHealthClientTests
     }
 
     private static HttpClient Fake(Func<HttpRequestMessage, JsonElement, string> respond, HttpStatusCode status = HttpStatusCode.OK)
-        => new(new Handler(respond, status)) { BaseAddress = new Uri("https://health.googleapis.com/v4/") };
+        => FakeResponse((request, body) => Reply(status, respond(request, body)));
 
-    private sealed class Handler(Func<HttpRequestMessage, JsonElement, string> respond, HttpStatusCode status) : HttpMessageHandler
+    private static HttpResponseMessage Reply(HttpStatusCode status, string json)
+        => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private static HttpClient FakeResponse(Func<HttpRequestMessage, JsonElement, HttpResponseMessage> respond)
+        => new(new Handler(respond)) { BaseAddress = new Uri("https://health.googleapis.com/v4/") };
+
+    private sealed class Handler(Func<HttpRequestMessage, JsonElement, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Assert.Equal("Bearer sample", request.Headers.Authorization?.ToString());
             Assert.DoesNotContain("sample", request.RequestUri!.AbsoluteUri);
             using var body = request.Content == null ? null : JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
-            return new HttpResponseMessage(status)
-            {
-                Content = new StringContent(respond(request, body?.RootElement ?? default), Encoding.UTF8, "application/json")
-            };
+            return respond(request, body?.RootElement ?? default);
         }
     }
 }

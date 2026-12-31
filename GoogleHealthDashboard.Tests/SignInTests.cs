@@ -53,35 +53,110 @@ public sealed class SignInTests : IAsyncLifetime
     public async Task AuthenticatesWithReadOnlyConsentAndKeepsAccountsAndTokensPrivate()
     {
         Assert.Equal("?connection=connected", await SignIn("alice"));
-        var response = await Send("api/sync", HttpMethod.Post);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var alice = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var alice = await Dashboard(sync: true);
         Assert.True(alice.GetProperty("signedIn").GetBoolean());
         Assert.Equal("alice@example.test", alice.GetProperty("userName").GetString());
         Assert.Equal("sleep", Assert.Single(alice.GetProperty("grants").EnumerateArray()).GetString());
         Assert.Contains(alice.GetProperty("days").EnumerateArray(), d => d.GetProperty("sleepMinutes").ToString() == "412");
-        Assert.DoesNotContain("private-refresh", alice.ToString());
         var disk = Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Database));
         Assert.DoesNotContain("private-refresh", disk);
         Assert.DoesNotContain("alice@example.test", disk);
         Assert.DoesNotContain("SleepMinutes", disk);
 
         google.Unavailable = true;
-        var stale = await (await Send("api/sync", HttpMethod.Post)).Content.ReadFromJsonAsync<JsonElement>();
+        var stale = await Dashboard(sync: true);
         Assert.Equal(alice.GetProperty("days").ToString(), stale.GetProperty("days").ToString());
         Assert.NotEmpty(stale.GetProperty("syncError").GetString()!);
+        Assert.NotEmpty(stale.GetProperty("syncHistory").EnumerateArray());
         Assert.Equal(HttpStatusCode.OK, (await Send("api/logout", HttpMethod.Post)).StatusCode);
-        var anonymous = await (await Send("api/dashboard")).Content.ReadFromJsonAsync<JsonElement>();
+        var anonymous = await Dashboard();
         Assert.False(anonymous.GetProperty("signedIn").GetBoolean());
         Assert.Empty(anonymous.GetProperty("days").EnumerateArray());
+        Assert.Empty(anonymous.GetProperty("syncHistory").EnumerateArray());
+        Assert.Null(anonymous.GetProperty("syncError").GetString());
 
         Assert.Equal("?connection=connected", await SignIn("bob"));
-        var bob = await (await Send("api/dashboard")).Content.ReadFromJsonAsync<JsonElement>();
+        var bob = await Dashboard();
         Assert.Empty(bob.GetProperty("days").EnumerateArray());
+        Assert.Empty(bob.GetProperty("syncHistory").EnumerateArray());
+        Assert.Null(bob.GetProperty("syncError").GetString());
         Assert.Equal(HttpStatusCode.OK, (await Send("api/google/disconnect", HttpMethod.Post)).StatusCode);
         Assert.True(google.Revoked);
         Assert.Single(app.Services.GetRequiredService<AccountStore>().Owners());
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send("api/sync", HttpMethod.Post)).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("SERVICE_DISABLED", "enable-api")]
+    [InlineData("ACCOUNT_NOT_LINKED", "link-account")]
+    public async Task DeniedReadCanBeRetriedWithoutSigningInAgainAndStaysInHistory(string reason, string action)
+    {
+        var denial = ("sleep", reason);
+        google.Denied = denial;
+        Assert.Equal("?connection=connected", await SignIn("alice"));
+        var denied = await Dashboard(sync: true);
+        Assert.True(denied.GetProperty("signedIn").GetBoolean());
+        if (reason == "ACCOUNT_NOT_LINKED")
+            Assert.False(denied.GetProperty("connected").GetBoolean());
+        Assert.False(denied.GetProperty("reconnectRequired").GetBoolean());
+        Assert.Equal(action, denied.GetProperty("syncAction").GetString());
+        Assert.NotEmpty(denied.GetProperty("syncError").GetString()!);
+        Assert.Null(denied.GetProperty("lastSyncedAt").GetString());
+        Assert.Empty(denied.GetProperty("days").EnumerateArray());
+        AssertHistory(denied, denial, "failed");
+
+        // The test client sends no session cookie unless Send adds it.
+        var anonymous = await browser.GetFromJsonAsync<JsonElement>("api/dashboard");
+        Assert.False(anonymous.GetProperty("signedIn").GetBoolean());
+        Assert.Null(anonymous.GetProperty("syncAction").GetString());
+        Assert.Null(anonymous.GetProperty("syncError").GetString());
+        Assert.Empty(anonymous.GetProperty("syncHistory").EnumerateArray());
+
+        google.Denied = null;
+        var recovered = await Dashboard(sync: true);
+        Assert.True(recovered.GetProperty("connected").GetBoolean());
+        Assert.Null(recovered.GetProperty("syncAction").GetString());
+        Assert.Null(recovered.GetProperty("syncError").GetString());
+        Assert.Contains(recovered.GetProperty("days").EnumerateArray(), d => d.GetProperty("sleepMinutes").ToString() == "412");
+        Assert.Equal(0, google.RefreshCount);
+        AssertHistory(await Dashboard(), denial, "success", "failed");
+    }
+
+    [Fact]
+    public async Task DeniedMetricKeepsItsPriorValueWhileOtherMetricsAdvanceUntilFullRecovery()
+    {
+        google.IncludeMetrics = true;
+        Assert.Equal("?connection=connected", await SignIn("alice"));
+        var first = await Dashboard(sync: true);
+        var lastFull = first.GetProperty("lastSyncedAt").GetDateTimeOffset();
+        AssertMeasurements(first, sleep: 412, bpm: 62, hrv: 38);
+
+        var denial = ("daily-resting-heart-rate", "DATA_ACCESS_DENIED");
+        google.Change = 1;
+        google.Denied = denial;
+        var partial = await Dashboard(sync: true);
+        Assert.True(partial.GetProperty("partialSync").GetBoolean());
+        Assert.NotEmpty(partial.GetProperty("syncError").GetString()!);
+        Assert.Equal(lastFull, partial.GetProperty("lastSyncedAt").GetDateTimeOffset());
+        AssertMeasurements(partial, sleep: 413, bpm: 62, hrv: 39);
+        AssertHistory(partial, denial, "partial", "success");
+
+        google.Denied = null;
+        var recovered = await Dashboard(sync: true);
+        Assert.False(recovered.GetProperty("partialSync").GetBoolean());
+        Assert.Null(recovered.GetProperty("syncError").GetString());
+        Assert.True(recovered.GetProperty("lastSyncedAt").GetDateTimeOffset() > lastFull);
+        AssertMeasurements(recovered, sleep: 413, bpm: 63, hrv: 39);
+        AssertHistory(recovered, denial, "success", "partial", "success");
+
+        static void AssertMeasurements(JsonElement view, int sleep, int bpm, int hrv)
+        {
+            var day = Assert.Single(view.GetProperty("days").EnumerateArray(),
+                d => d.GetProperty("sleepMinutes").ValueKind == JsonValueKind.Number);
+            Assert.Equal(sleep, day.GetProperty("sleepMinutes").GetInt32());
+            Assert.Equal(bpm, day.GetProperty("restingBpm").GetInt32());
+            Assert.Equal(hrv, day.GetProperty("hrvMs").GetInt32());
+        }
     }
 
     [Theory]
@@ -126,6 +201,10 @@ public sealed class SignInTests : IAsyncLifetime
         reopened.Save(owner, saved with { Grant = saved.Grant with { ExpiresAt = DateTimeOffset.UnixEpoch } });
         var denied = await (await Send("api/sync", HttpMethod.Post)).Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(denied.GetProperty("reconnectRequired").GetBoolean());
+        var failure = Assert.Single(denied.GetProperty("syncHistory")[0].GetProperty("issues").EnumerateArray());
+        Assert.Equal("token refresh", failure.GetProperty("operation").GetString());
+        Assert.Equal(400, failure.GetProperty("status").GetInt32());
+        Assert.Equal("RECONNECT_REQUIRED", failure.GetProperty("reason").GetString());
         Assert.Equal(first.GetProperty("days").ToString(), denied.GetProperty("days").ToString());
         await Send("api/sync", HttpMethod.Post);
         Assert.Equal(2, google.RefreshCount);
@@ -140,6 +219,45 @@ public sealed class SignInTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await Send("/api/dashboard")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Send("/google-health-dashboard-other/api/dashboard")).StatusCode);
         Assert.Empty(app.Services.GetRequiredService<AccountStore>().Owners());
+    }
+
+    private async Task<JsonElement> Dashboard(bool sync = false)
+    {
+        using var response = sync ? await Send("api/sync", HttpMethod.Post) : await Send("api/dashboard");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var view = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var json = view.GetRawText();
+        foreach (var value in new[] { "raw Google message", "private-metadata", "987654321000", "healthUserId",
+                     "\"1234\"", "example-access", "private-refresh" })
+            Assert.DoesNotContain(value, json);
+        return view;
+    }
+
+    private static void AssertHistory(JsonElement view, (string Operation, string Reason) denial, params string[] outcomes)
+    {
+        var history = view.GetProperty("syncHistory");
+        Assert.Equal(outcomes.Length, history.GetArrayLength());
+        var previous = DateTimeOffset.MaxValue;
+        for (var i = 0; i < outcomes.Length; i++)
+        {
+            var entry = history[i];
+            var at = entry.GetProperty("at").GetDateTimeOffset();
+            Assert.InRange(at, DateTimeOffset.UnixEpoch, previous);
+            previous = at;
+            Assert.Equal("manual", entry.GetProperty("trigger").GetString());
+            Assert.Equal(outcomes[i], entry.GetProperty("outcome").GetString());
+            Assert.True(entry.GetProperty("durationMs").GetDouble() >= 0);
+            var issues = entry.GetProperty("issues").EnumerateArray();
+            if (outcomes[i] == "success")
+                Assert.Empty(issues);
+            else
+            {
+                var issue = Assert.Single(issues);
+                Assert.Equal(denial.Operation, issue.GetProperty("operation").GetString());
+                Assert.Equal(denial.Reason == "ACCOUNT_NOT_LINKED" ? 400 : 403, issue.GetProperty("status").GetInt32());
+                Assert.Equal(denial.Reason, issue.GetProperty("reason").GetString());
+            }
+        }
     }
 
     private async Task<string> SignIn(string account)
@@ -193,11 +311,15 @@ public sealed class SignInTests : IAsyncLifetime
     {
         private const string Issuer = "https://accounts.google.com";
         private readonly RSA rsa = RSA.Create(2048);
+        private readonly DateTime yesterday = DateTime.UtcNow.AddDays(-1);
         internal string Nonce { get; set; } = "";
         internal string Account { get; set; } = "";
         internal bool Verified { get; set; } = true;
         internal bool Revoked { get; private set; }
         internal bool Unavailable { get; set; }
+        internal bool IncludeMetrics { get; set; }
+        internal int Change { get; set; }
+        internal (string Operation, string Reason)? Denied { get; set; }
         internal bool ShortLived { get; set; }
         internal int RefreshCount { get; private set; }
 
@@ -254,15 +376,42 @@ public sealed class SignInTests : IAsyncLifetime
                     access_token = "example-access",
                     refresh_token = "private-refresh",
                     expires_in = ShortLived ? 5 : 3600,
-                    scope = "openid email " + GoogleScopes.Sleep
+                    scope = "openid email " + GoogleScopes.Sleep + (IncludeMetrics ? " " + GoogleScopes.Metrics : "")
                 });
             }
-            Assert.EndsWith("/sleep/dataPoints:reconcile", request.RequestUri.AbsolutePath);
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var path = request.RequestUri.AbsolutePath;
+            if (Denied is { } denied && path == Reconcile(denied.Operation))
+                return Denial(denied.Reason);
             if (Unavailable)
                 return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
-            var date = DateTime.UtcNow.AddDays(-1);
-            var interval = new { civilEndTime = new { date = new { date.Year, date.Month, date.Day } } };
-            return Json(new { dataPoints = new[] { new { sleep = new { interval, summary = new { minutesAsleep = 412 } } } } });
+            var date = new { yesterday.Year, yesterday.Month, yesterday.Day };
+            if (path == Reconcile("daily-resting-heart-rate"))
+                return Point(new { dailyRestingHeartRate = new { date, beatsPerMinute = 62 + Change } });
+            if (path == Reconcile("daily-heart-rate-variability"))
+                return Point(new { dailyHeartRateVariability = new { date, averageHeartRateVariabilityMilliseconds = 38 + Change } });
+            Assert.Equal(Reconcile("sleep"), path);
+            var interval = new { civilEndTime = new { date } };
+            return Point(new { sleep = new { interval, summary = new { minutesAsleep = 412 + Change } } });
+
+            static string Reconcile(string metric) => $"/v4/users/me/dataTypes/{metric}/dataPoints:reconcile";
+            static HttpResponseMessage Point(object point) => Json(new { dataPoints = new[] { point } });
+        }
+
+        private static HttpResponseMessage Denial(string reason)
+        {
+            var info = new Dictionary<string, object>
+            {
+                ["@type"] = "type.googleapis.com/google.rpc.ErrorInfo",
+                ["reason"] = reason,
+                ["domain"] = "health.googleapis.com",
+                ["metadata"] = new { consumer = "projects/987654321000", service = "private-metadata", healthUserId = "1234" }
+            };
+            var unlinked = reason == "ACCOUNT_NOT_LINKED";
+            var code = unlinked ? HttpStatusCode.BadRequest : HttpStatusCode.Forbidden;
+            var status = unlinked ? "FAILED_PRECONDITION" : "PERMISSION_DENIED";
+            var error = new { code = (int)code, status, message = "raw Google message", details = new[] { info } };
+            return new HttpResponseMessage(code) { Content = JsonContent.Create(new { error }) };
         }
 
         private static HttpResponseMessage Json<T>(T value) =>

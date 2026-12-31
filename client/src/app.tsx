@@ -2,16 +2,17 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Avatar, Button, FluentProvider, Menu, MenuItem, MenuList, MenuPopover,
-  MenuTrigger, Spinner, createLightTheme,
+  MenuTrigger, Spinner,
 } from '@fluentui/react-components';
 import {
   ArrowSync20Regular, CheckmarkCircle20Regular, ChevronDown16Regular, Dismiss20Regular,
-  Eye20Regular, Info20Regular, LinkDismiss20Regular, ShieldCheckmark20Regular,
+  Eye20Regular, History20Regular, Info20Regular, LinkDismiss20Regular, ShieldCheckmark20Regular,
   SignOut20Regular, Warning20Regular,
 } from '@fluentui/react-icons';
 import { consumeConnection, createApi, errorText, initialDashboard } from './api.ts';
+import { AppearanceSwitch, useAppearance } from './Appearance.tsx';
 import { ConnectionPanel, Setup, type Panel } from './Connection.tsx';
-import { grants, permissions, sampleData, syncLabel, type Dashboard, type HealthData } from './health.ts';
+import { connectionState, sampleData, syncLabel, type Dashboard, type HealthData } from './health.ts';
 import { Overview } from './Overview.tsx';
 import './app.css';
 
@@ -21,20 +22,6 @@ const connection = consumeConnection(new URL(window.location.href), url => {
   window.history.replaceState(window.history.state, '', url);
 });
 const initial = initialDashboard(api, connection);
-
-const theme = {
-  ...createLightTheme({
-    10: '#021713', 20: '#08251f', 30: '#0a322b', 40: '#0c4037',
-    50: '#0c4d43', 60: '#0a5b4e', 70: '#086658', 80: '#087565',
-    90: '#158675', 100: '#279785', 110: '#45a998', 120: '#67baaa',
-    130: '#8bcbbd', 140: '#addcd0', 150: '#ccebe2', 160: '#e4f6ef',
-  }),
-  fontFamilyBase: 'Manrope, "Segoe UI", system-ui, sans-serif',
-  colorNeutralForeground1: '#162e2b',
-  borderRadiusMedium: '10px',
-  borderRadiusLarge: '14px',
-  borderRadiusXLarge: '22px',
-};
 
 const noticeIcons = {
   info: Info20Regular, error: Warning20Regular, sample: Eye20Regular, success: CheckmarkCircle20Regular,
@@ -53,9 +40,23 @@ function Notice({ tone, children, action }: {
   );
 }
 
-type Action = 'sync' | 'disconnect' | 'logout';
+function syncErrorAction(action: Dashboard['syncAction'], reconnect: ReactNode) {
+  switch (action) {
+    case 'enable-api':
+      return <Button as="a" href="https://console.cloud.google.com/apis/library/health.googleapis.com"
+        target="_blank" rel="noopener noreferrer">Enable API</Button>;
+    case 'link-account':
+      return <Button as="a" href="https://fitbit.google.com/auth/signup"
+        target="_blank" rel="noopener noreferrer">Link account</Button>;
+    case 'reconnect':
+      return reconnect;
+  }
+}
+
+type Action = 'sync' | 'disconnect' | 'logout' | 'history';
 
 function App() {
+  const appearance = useAppearance();
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [sample, setSample] = useState<HealthData | null>(null);
   const [dialog, setDialog] = useState<{ panel: Panel; open: boolean }>({ panel: 'privacy', open: false });
@@ -91,6 +92,12 @@ function App() {
         window.location.reload();
         return;
       }
+      if (action === 'history') {
+        const latest = await api.dashboard();
+        setDashboard(latest);
+        if (latest.signedIn) openPanel('history');
+        return;
+      }
       setDashboard(await api[action]());
       if (action === 'disconnect') {
         closePanel();
@@ -111,14 +118,17 @@ function App() {
     }
   }
 
-  const linked = dashboard?.signedIn && (dashboard.connected || dashboard.reconnectRequired);
-  const missing = grants.filter(grant => !dashboard?.grants.includes(grant));
-  const needsAccess = dashboard?.reconnectRequired || missing.length === grants.length;
-  const canSync = dashboard?.configured && !needsAccess;
+  const access = dashboard && connectionState(dashboard);
+  const reconnect = access?.linked && dashboard?.configured && (
+    <Button onClick={() => openPanel('reconnect')} disabled={!!busy}>Reconnect</Button>
+  );
   const status = (
     <div className="sync-controls">
       <output>{dashboard && syncLabel(dashboard)}</output>
-      {canSync && (
+      <Button disabled={!!busy} icon={<History20Regular />} onClick={() => run('history')}>
+        Sync history
+      </Button>
+      {access?.canSync && (
         <Button appearance="primary" disabled={!!busy} onClick={() => run('sync')}
           icon={busy === 'sync' ? <Spinner size="tiny" /> : <ArrowSync20Regular />}>
           {busy === 'sync' ? 'Syncing…' : 'Sync now'}
@@ -128,7 +138,7 @@ function App() {
   );
 
   return (
-    <div className="page">
+    <FluentProvider theme={appearance.theme} className="page">
       <header>
         <div className="wrap header-inner">
           <div className="brand">
@@ -138,7 +148,7 @@ function App() {
                 strokeLinejoin="round" strokeWidth="3.3" fill="none" />
               <circle cx="32" cy="19" r="3" fill="#ffcb73" />
             </svg>
-            Health dashboard
+            <span>Health <span>dashboard</span></span>
           </div>
           <div className="header-actions">
             <Button className="privacy-button" appearance="subtle" icon={<ShieldCheckmark20Regular />}
@@ -156,10 +166,10 @@ function App() {
                 </MenuTrigger>
                 <MenuPopover>
                   <MenuList>
-                    {linked && dashboard.configured && (
+                    {access?.linked && dashboard.configured && (
                       <MenuItem icon={<ArrowSync20Regular />} onClick={() => openPanel('reconnect')}>Reconnect Google Health</MenuItem>
                     )}
-                    {linked && (
+                    {access?.linked && (
                       <MenuItem icon={<LinkDismiss20Regular />} onClick={() => openPanel('disconnect')}>Disconnect and delete data</MenuItem>
                     )}
                     <MenuItem icon={<SignOut20Regular />} onClick={() => run('logout')}>Sign out</MenuItem>
@@ -168,6 +178,7 @@ function App() {
               </Menu>
             )}
           </div>
+          <AppearanceSwitch {...appearance} />
         </div>
       </header>
       <main className="wrap">
@@ -190,24 +201,23 @@ function App() {
           </>
         ) : (
           <>
-            {error && (
+            {error && error !== dashboard.syncError && (
               <Notice tone="error" action={
                 <Button appearance="subtle" aria-label="Dismiss error" icon={<Dismiss20Regular />} onClick={() => setError(null)} />
               }>{error}</Notice>
             )}
             {deleted && <Notice tone="success">Disconnected. Your local tokens and chart data have been deleted.</Notice>}
-            {dashboard.syncError && dashboard.syncError !== error && <Notice tone="error">{dashboard.syncError}</Notice>}
-            {linked ? (
+            {dashboard.syncError && (
+              <Notice tone="error" action={syncErrorAction(access?.errorAction, reconnect)}>{dashboard.syncError}</Notice>
+            )}
+            {access?.linked ? (
               <>
                 {!dashboard.configured ? (
                   <Notice tone="info" action={<Button onClick={() => openPanel('setup')}>Setup guide</Button>}>
                     Google Health isn’t configured. Syncing is unavailable.
                   </Notice>
-                ) : (needsAccess || missing.length > 0) && (
-                  <Notice tone="info" action={<Button onClick={() => openPanel('reconnect')} disabled={!!busy}>Reconnect</Button>}>
-                    {needsAccess ? 'Reconnect Google Health to resume syncing.'
-                      : `Not shared: ${missing.map(grant => permissions[grant].name).join(', ')}. Reconnect to change permissions.`}
-                  </Notice>
+                ) : access.reconnectHint && (
+                  <Notice tone="info" action={reconnect}>{access.reconnectHint}</Notice>
                 )}
                 <Overview data={dashboard} controls={status} />
               </>
@@ -226,8 +236,8 @@ function App() {
         <ConnectionPanel {...dialog} dashboard={dashboard} api={api} close={closePanel}
           disconnect={() => run('disconnect')} deleting={busy === 'disconnect'} deleteError={deleteError} />
       )}
-    </div>
+    </FluentProvider>
   );
 }
 
-createRoot(root).render(<FluentProvider theme={theme}><App /></FluentProvider>);
+createRoot(root).render(<App />);

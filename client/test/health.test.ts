@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { datesEndingOn, reading, segments, seriesFor, type Day, type HealthData } from '../src/health.ts';
+import {
+  connectionState, datesEndingOn, reading, segments, seriesFor, syncLabel,
+  type Dashboard, type Day, type HealthData,
+} from '../src/health.ts';
 
 const day = (date: string, steps: number | null): Day => ({
   date, steps, distanceMeters: null, activeZoneMinutes: null,
@@ -13,6 +16,38 @@ const data: HealthData = {
   grants: ['activity'],
   days: [day('2024-03-01', 0), day('2024-03-02', null), day('2024-02-27', 4321), day('2024-02-12', 10000)],
 };
+
+const dashboard: Dashboard = {
+  ...data, signedIn: true, userName: 'Test', version: '1', configured: true,
+  connected: false, reconnectRequired: false, lastSyncedAt: null, syncError: null,
+};
+
+test('pending grants keep the account manageable and sync retryable until reconnect is required', () => {
+  const pending = connectionState({ ...dashboard, syncError: 'Link your account.', syncAction: 'link-account' });
+  assert.ok(pending.linked && pending.canSync);
+  assert.equal(pending.errorAction, 'link-account');
+  assert.equal(connectionState({ ...dashboard, grants: [] }).linked, false);
+
+  const expired = connectionState({ ...dashboard, reconnectRequired: true, syncError: 'Access expired.' });
+  assert.ok(expired.linked && !expired.canSync);
+  assert.equal(expired.errorAction, 'reconnect');
+  assert.equal(expired.reconnectHint, null);
+});
+
+test('a reconnect action replaces the missing-grants notice without blocking a permitted retry', () => {
+  const denied = connectionState({ ...dashboard, syncError: 'Steps access denied.', syncAction: 'reconnect' });
+  assert.ok(denied.canSync);
+  assert.equal(denied.errorAction, 'reconnect');
+  assert.equal(denied.reconnectHint, null);
+  assert.match(connectionState(dashboard).reconnectHint!, /Not shared: Sleep, Heart metrics/);
+});
+
+test('partial sync identifies the last full sync, including when none has succeeded', () => {
+  const previous = { ...dashboard, lastSyncedAt: '2024-03-02T01:00:00Z' };
+  assert.equal(syncLabel({ ...dashboard, partialSync: true }), 'Partial sync · No full sync yet');
+  assert.match(syncLabel({ ...previous, partialSync: true }), /^Partial sync · Last full sync Mar 1,/);
+  assert.match(syncLabel(previous), /^Last synced Mar 1,/);
+});
 
 test('calendar windows include leap days and cross DST without skipping dates', () => {
   assert.deepEqual(datesEndingOn(data.today, 7), [

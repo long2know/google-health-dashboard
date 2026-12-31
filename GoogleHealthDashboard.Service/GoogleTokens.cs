@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
@@ -5,7 +6,8 @@ namespace GoogleHealthDashboard;
 
 internal sealed class GoogleTokens(IHttpClientFactory http, DashboardSettings settings, TimeProvider clock)
 {
-    internal sealed class ReconnectException : Exception;
+    internal sealed class ReconnectException(HttpStatusCode? status = null)
+        : HttpRequestException("Google authorization needs to be renewed.", null, status);
 
     internal static string[] ReadScopes(string? granted) => (granted ?? "")
         .Split(' ', StringSplitOptions.RemoveEmptyEntries)
@@ -31,12 +33,19 @@ internal sealed class GoogleTokens(IHttpClientFactory http, DashboardSettings se
             ["grant_type"] = "refresh_token"
         });
         using var response = await client.PostAsync("token", content, ct);
-        var result = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
-        if (!response.IsSuccessStatusCode && result.TryGetProperty("error", out var error)
-            && error.GetString() == "invalid_grant")
-            throw new ReconnectException();
+        JsonElement result;
+        try { result = await response.Content.ReadFromJsonAsync<JsonElement>(ct); }
+        catch (JsonException) when (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException("Google token refresh failed.", null, response.StatusCode);
+        }
+        if (!response.IsSuccessStatusCode && result.ValueKind == JsonValueKind.Object &&
+            result.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String &&
+            error.GetString() == "invalid_grant")
+            throw new ReconnectException(response.StatusCode);
         response.EnsureSuccessStatusCode();
-        if (!result.TryGetProperty("access_token", out var access) || access.GetString() is not { Length: > 0 } token ||
+        if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("access_token", out var access) ||
+            access.ValueKind != JsonValueKind.String || access.GetString() is not { Length: > 0 } token ||
             !result.TryGetProperty("expires_in", out var expires) || !expires.TryGetInt32(out var lifetime))
             throw new JsonException("Incomplete token response.");
         var scopes = result.TryGetProperty("scope", out var scope) ? ReadScopes(scope.GetString()) : grant.Scopes;

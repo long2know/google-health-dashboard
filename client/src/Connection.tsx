@@ -7,22 +7,23 @@ import {
   PersonWalking24Regular, Settings20Regular, ShieldCheckmark20Regular, WeatherMoon24Regular,
 } from '@fluentui/react-icons';
 import type { Api } from './api.ts';
-import { grants, permissions, type Dashboard } from './health.ts';
+import { connectionState, grants, permissions, type Dashboard } from './health.ts';
 import { Landscape } from './Landscape.tsx';
+import { SyncHistory } from './SyncHistory.tsx';
 
-export type Panel = 'privacy' | 'reconnect' | 'setup' | 'disconnect';
+export type Panel = 'privacy' | 'reconnect' | 'setup' | 'disconnect' | 'history';
 
 const titles = {
   privacy: 'Data & privacy',
   reconnect: 'Reconnect Google Health',
   setup: 'Set up Google sign-in',
   disconnect: 'Disconnect and delete data?',
+  history: 'Sync history',
 };
 
 function ConnectForm({ api, dashboard }: { api: Api; dashboard: Dashboard }) {
-  const { signedIn, connected, reconnectRequired } = dashboard;
-  const action = !signedIn ? 'Continue with Google'
-    : connected || reconnectRequired ? 'Reconnect Google Health' : 'Connect Google Health';
+  const action = !dashboard.signedIn ? 'Continue with Google'
+    : connectionState(dashboard).linked ? 'Reconnect Google Health' : 'Connect Google Health';
   return (
     <form method="post" action={api.connectAction}>
       <input type="hidden" name="timeZone" value={Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'} />
@@ -82,7 +83,8 @@ export function Setup({ api, dashboard, preview, openSetup }: SetupProps) {
                 <><strong>Read-only access.</strong> Choose what to share with this dashboard. It syncs and stores up to 90 days of encrypted readings on this server to show your trends.</>
               ) : (
                 <><strong>Google sign-in isn’t set up yet.</strong> Explore with fictional readings, or configure read-only Google Health access to see your own data.</>
-              )}
+              )}{' '}
+              First, set up the Google Health mobile app with the same personal Google Account you’ll use here.
             </p>
           </div>
           <div className="hero-actions">
@@ -102,27 +104,45 @@ export function Setup({ api, dashboard, preview, openSetup }: SetupProps) {
   );
 }
 
-function SetupGuide({ api }: { api: Api }) {
+function SetupGuide({ redirectUri }: { redirectUri: string }) {
   return (
     <>
-      <p>The dashboard owner can enable sign-in with these server settings. Keep secret values on the server.</p>
+      <p>Use the <strong>same Google Cloud project</strong> for all steps. Google sign-in can succeed even if the Health API is off.</p>
       <ol className="setup-guide">
         <li>
-          Enable the Google Health API and create a Google OAuth web client. Register this exact redirect URI:
-          <code>{window.location.origin}{api.callbackPath}</code>
+          In <Link href="https://console.cloud.google.com/apis/library/health.googleapis.com" target="_blank" rel="noopener noreferrer">Google Health API</Link>,
+          click <strong>Enable</strong>. If you see Manage, it’s already enabled.
         </li>
         <li>
-          Configure the client credentials and encryption key:
+          In Google Auth Platform, set up Branding, choose External and add your personal Google Health account
+          under Audience → Test users while in Testing. In Data Access, add OpenID, email and the read-only
+          Google Health scopes for activity and fitness, sleep, and health metrics and measurements.
+        </li>
+        <li>
+          Under <Link href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer">Clients</Link>,
+          create a Web application. Add this exact URL to <strong>Authorized redirect URIs</strong>, not JavaScript origins:
+          <code>{redirectUri}</code>
+        </li>
+        <li>
+          In the Compose <strong>.env</strong> file, set the public URL or mount path, then copy the client ID and secret from Google:
+          <code>GOOGLE_HEALTH_DASHBOARD_BASE_URL</code>
           <code>GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_ID</code>
           <code>GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET</code>
-          <code>GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY</code>
         </li>
         <li>
-          List the email addresses allowed to sign in, separated by commas. Use * only to allow any Google account.
+          List allowed email addresses separated by commas, or use * for all eligible accounts.
           <code>GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS</code>
         </li>
-        <li>Restart the dashboard and refresh this page.</li>
+        <li>
+          For a new installation only, run <strong>openssl rand -hex 32</strong> on the server and paste the result into:
+          <code>GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY</code>
+          Keep the same key on upgrades. Existing 32-byte Base64 keys also work.
+        </li>
+        <li>Recreate the service and open the public address.
+          <code>docker compose up -d --force-recreate --wait google-health-dashboard</code>
+        </li>
       </ol>
+      <Link href="https://github.com/long2know/google-health-dashboard#google-sign-in" target="_blank" rel="noopener noreferrer">Full setup and troubleshooting guide</Link>
     </>
   );
 }
@@ -139,11 +159,11 @@ interface PanelProps {
 }
 
 export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect, deleting, deleteError }: PanelProps) {
-  const linked = dashboard.signedIn && (dashboard.connected || dashboard.reconnectRequired);
+  const { linked } = connectionState(dashboard);
   const confirmDelete = panel === 'disconnect';
   return (
     <Dialog open={open} onOpenChange={(_, { open }) => { if (!open && !deleting) close(); }}>
-      <DialogSurface className="connection-panel">
+      <DialogSurface className={`connection-panel ${panel}-panel`}>
         <DialogBody>
           <DialogTitle action={
             <Button appearance="subtle" aria-label="Close" icon={<Dismiss20Regular />} onClick={close} disabled={deleting} />
@@ -151,9 +171,11 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
             {titles[panel]}
           </DialogTitle>
           <DialogContent className="panel-content">
-            {panel === 'setup' ? <SetupGuide api={api} /> : confirmDelete ? (
+            {panel === 'history' ? <SyncHistory dashboard={dashboard} /> : panel === 'setup' ? (
+              <SetupGuide redirectUri={dashboard.redirectUri ?? window.location.origin + api.callbackPath} />
+            ) : confirmDelete ? (
               <>
-                <p>Syncing will stop and you’ll be signed out. This permanently deletes your local Google tokens and up to 90 days of encrypted chart data from this server.</p>
+                <p>Syncing will stop and you’ll be signed out. This deletes your Google tokens, sync history and up to 90 days of encrypted chart data from this server.</p>
                 <p>Your original Google Health data won’t change. If you only sign out, the server keeps syncing.</p>
                 {deleteError && <p className="error-text" role="alert">{deleteError}</p>}
               </>
@@ -161,7 +183,8 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
               <>
                 <p>Google identifies your account for sign-in. This dashboard requests <strong>read-only access</strong> to show your personal trends. Choose at least one data category on Google’s consent screen.</p>
                 <Permissions dashboard={linked ? dashboard : undefined} />
-                <p>This server stores your Google tokens and up to 90 days of encrypted chart data. Signing out leaves server syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
+                <p>This server encrypts your Google tokens, up to 90 days of chart data and your last 20 sync attempts. Signing out leaves scheduled syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
+                <p>Server logs include failed operations and safe error codes, not account names, tokens or readings. Only the appearance setting is saved in browser local storage.</p>
                 <p>This dashboard’s use of Google Health data adheres to the <Link
                   href="https://developers.google.com/health/policies/health-api-developer-user-data-policy"
                   target="_blank" rel="noopener noreferrer"
@@ -170,7 +193,7 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
             )}
           </DialogContent>
           <DialogActions>
-            <Button onClick={close} disabled={deleting}>{panel === 'privacy' || panel === 'setup' ? 'Done' : 'Cancel'}</Button>
+            <Button onClick={close} disabled={deleting}>{confirmDelete || panel === 'reconnect' ? 'Cancel' : 'Done'}</Button>
             {confirmDelete && (
               <Button className="delete-button" appearance="primary" onClick={disconnect} disabled={deleting}
                 icon={deleting ? <Spinner size="tiny" /> : undefined}>

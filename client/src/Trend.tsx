@@ -36,13 +36,13 @@ function Plot({ metric, dates, values }: Series & { metric: Metric }) {
     return () => observer.disconnect();
   }, []);
 
-  const height = 208;
+  const height = Math.round(Math.min(360, Math.max(208, width * .2)));
   const { min, max, ticks } = axis(metric, values.filter(value => value !== null));
   const interval = width / dates.length;
-  const barWidth = Math.min(48, interval * .64);
+  const barWidth = Math.min(80, interval * .64);
   const x = (i: number) => (i + .5) * interval;
   const y = (v: number) => (max - v) / (max - min) * height;
-  const labels = dates.length === 7 ? 7 : width < 420 ? 4 : 7;
+  const labels = dates.length === 7 ? 7 : width < 420 ? 4 : width > 1100 ? 10 : 7;
   const focus = active ?? dates.length - 1;
   const date = dateLabel(dates[focus]!, { weekday: 'short', month: 'short', day: 'numeric' });
   const value = reading(metric, values[focus]!);
@@ -56,7 +56,7 @@ function Plot({ metric, dates, values }: Series & { metric: Metric }) {
         <svg aria-hidden="true" width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
           {ticks.map((tick, i) => (
             <line key={tick} x2={width} transform={`translate(0, ${i * height / (ticks.length - 1)})`}
-              stroke="#d9e2df" strokeDasharray={i < ticks.length - 1 ? '3 4' : ''} />
+              stroke="var(--grid)" strokeDasharray={i < ticks.length - 1 ? '3 4' : ''} />
           ))}
           {metrics[metric].chart === 'bar' ? values.map((v, i) => v === null ? null : (
             <rect key={i} x={x(i) - barWidth / 2} y={Math.min(y(v), height - 2)}
@@ -77,7 +77,7 @@ function Plot({ metric, dates, values }: Series & { metric: Metric }) {
                     <polygon points={`${x(start)},${height} ${points} ${x(end)},${height}`} fill={`url(#${fillId})`} />
                     <polyline points={points} fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round" />
                     {line.map(p => (line.length < 8 || p.index === active) && (
-                      <circle key={p.index} cx={x(p.index)} cy={y(p.value)} r="4" fill="currentColor" stroke="white" strokeWidth="1.5" />
+                      <circle key={p.index} cx={x(p.index)} cy={y(p.value)} r="4" fill="currentColor" stroke="var(--surface)" strokeWidth="1.5" />
                     ))}
                   </g>
                 );

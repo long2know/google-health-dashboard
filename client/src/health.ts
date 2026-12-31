@@ -28,15 +28,44 @@ export interface HealthData {
   days: Day[];
 }
 
+export interface SyncAttempt {
+  at: string;
+  trigger: 'manual' | 'scheduled';
+  outcome: 'success' | 'partial' | 'failed';
+  durationMs: number;
+  issues: { operation: string; status: number | null; reason: string }[];
+}
+
 export interface Dashboard extends HealthData {
   signedIn: boolean;
   userName: string;
   version: string;
   configured: boolean;
+  redirectUri?: string;
   connected: boolean;
   reconnectRequired: boolean;
   lastSyncedAt: string | null;
   syncError: string | null;
+  syncAction?: 'enable-api' | 'link-account' | 'reconnect' | null;
+  partialSync?: boolean;
+  syncHistory?: SyncAttempt[];
+}
+
+export function connectionState(dashboard: Dashboard) {
+  const { signedIn, configured, connected, reconnectRequired, grants: shared, syncError, syncAction } = dashboard;
+  const linked = signedIn && (connected || reconnectRequired || shared.length > 0);
+  const canSync = linked && configured && !reconnectRequired && shared.length > 0;
+  const errorAction = syncError ? syncAction ?? (reconnectRequired ? 'reconnect' : null) : null;
+
+  let reconnectHint = null;
+  if (linked && configured && errorAction !== 'reconnect') {
+    const missing = grants.filter(grant => !shared.includes(grant));
+    if (!canSync) reconnectHint = 'Reconnect Google Health to resume syncing.';
+    else if (missing.length) {
+      reconnectHint = `Not shared: ${missing.map(grant => permissions[grant].name).join(', ')}. Reconnect to change permissions.`;
+    }
+  }
+  return { linked, canSync, errorAction, reconnectHint };
 }
 
 // These are calendar dates in the dashboard's zone, not instants in the browser's zone.
@@ -97,10 +126,11 @@ export function dateLabel(date: string, options: Intl.DateTimeFormatOptions = { 
 }
 
 export function syncLabel(dashboard: Dashboard): string {
-  const { lastSyncedAt, timeZone } = dashboard;
-  if (!lastSyncedAt) return 'Not synced yet';
+  const { lastSyncedAt, timeZone, partialSync } = dashboard;
+  if (!lastSyncedAt) return partialSync ? 'Partial sync · No full sync yet' : 'Not synced yet';
   const date = new Date(lastSyncedAt);
-  return 'Last synced ' + date.toLocaleString('en-US', {
+  const prefix = partialSync ? 'Partial sync · Last full sync ' : 'Last synced ';
+  return prefix + date.toLocaleString('en-US', {
     timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
   });
 }

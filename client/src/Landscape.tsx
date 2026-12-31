@@ -3,12 +3,12 @@ export function Landscape() {
     <svg className="landscape" viewBox="0 0 560 450" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
         <linearGradient id="sky" x2="0" y2="1">
-          <stop stopColor="#bce5df" />
-          <stop offset=".6" stopColor="#fff0cd" />
+          <stop stopColor="var(--sky, #bce5df)" />
+          <stop offset=".6" stopColor="var(--horizon, #fff0cd)" />
         </linearGradient>
         <linearGradient id="trail" x2="0" y2="1">
-          <stop stopColor="#ffdda0" />
-          <stop offset="1" stopColor="#f2ad6e" />
+          <stop stopColor="var(--path-lit, #ffdda0)" />
+          <stop offset="1" stopColor="var(--path-shade, #f2ad6e)" />
         </linearGradient>
         <g id="pine">
           <path d="M-2 0v-86h4V0z" />
@@ -20,15 +20,15 @@ export function Landscape() {
         </g>
       </defs>
       <path fill="url(#sky)" d="M0 0h560v450H0z" />
-      <circle cx="398" cy="113" r="104" fill="#fff4d4" opacity=".35" />
-      <circle cx="398" cy="113" r="76" fill="#fff4d4" opacity=".7" />
-      <circle cx="398" cy="113" r="53" fill="#ffc365" />
-      <path fill="#fffbed" opacity=".95" d="M23 105q8-13 32-12 10-29 49-15 18-38 61-13 12 7 14 21 23-5 40 19zm303 32q8-15 29-12 23-35 56-1 26-6 36 13z" />
-      <path fill="none" stroke="#2a6764" strokeWidth="3" strokeLinecap="round" d="M232 56q10-3 17 6 4-11 16-13m25 34q6-2 11 3 1-6 11-9m-40-41q7 0 10 4 2-7 10-7" />
-      <path fill="#9ccbc0" d="M0 178q56-25 134 22T276 195Q384 121 488 171L560 145v157H0z" />
-      <path fill="#6bafa3" d="M0 139q54 10 97 52t122 51q65 1 142-37t199-42v119H0z" />
+      <circle cx="398" cy="113" r="104" fill="var(--halo, #fff4d4)" opacity=".35" />
+      <circle cx="398" cy="113" r="76" fill="var(--halo, #fff4d4)" opacity=".7" />
+      <circle cx="398" cy="113" r="53" fill="var(--sun, #ffc365)" />
+      <path fill="var(--cloud, #fffbed)" opacity=".95" d="M23 105q8-13 32-12 10-29 49-15 18-38 61-13 12 7 14 21 23-5 40 19zm303 32q8-15 29-12 23-35 56-1 26-6 36 13z" />
+      <path fill="none" stroke="var(--birds, #2a6764)" strokeWidth="3" strokeLinecap="round" d="M232 56q10-3 17 6 4-11 16-13m25 34q6-2 11 3 1-6 11-9m-40-41q7 0 10 4 2-7 10-7" />
+      <path fill="var(--ridge, #9ccbc0)" d="M0 178q56-25 134 22T276 195Q384 121 488 171L560 145v157H0z" />
+      <path fill="var(--hill, #6bafa3)" d="M0 139q54 10 97 52t122 51q65 1 142-37t199-42v119H0z" />
       <path fill="#398d82" d="M0 229q72-56 160 1t206-1 194-42v132H0z" />
-      <path fill="#aeddd1" d="M0 269h560v89H0z" />
+      <path fill="var(--lake, #aeddd1)" d="M0 269h560v89H0z" />
       <path stroke="#e8f1cf" strokeLinecap="round" strokeWidth="3" d="M64 277h86m-39 9h62m185-4h67m-107 9h54" />
       <g fill="#236e65">
         <use href="#pine" transform="translate(38 298) scale(1.42)" />
@@ -38,7 +38,7 @@ export function Landscape() {
         <use href="#pine" transform="translate(504 279) scale(1.09)" />
         <use href="#pine" transform="translate(552 271) scale(1.51)" />
       </g>
-      <path fill="#87ba76" d="M0 255q92 17 181 56t223-15 156-61v215H0z" />
+      <path fill="var(--meadow, #87ba76)" d="M0 255q92 17 181 56t223-15 156-61v215H0z" />
       <path fill="url(#trail)" d="M214 300q281 14 127 58-127 36 121 92H68q-36-48 149-83t-3-67" />
       <path fill="#388c70" d="M0 275q75 1 130 56t87 36Q92 384 68 450H0zm560-13q-60 5-103 44t-116 52q30 0 78 20t141 5z" />
       <ellipse cx="271" cy="346" rx="96" ry="7" fill="#bd784c" opacity=".28" />

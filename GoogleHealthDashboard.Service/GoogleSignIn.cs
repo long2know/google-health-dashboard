@@ -92,6 +92,7 @@ internal static class GoogleSignIn
                         StringComparison.OrdinalIgnoreCase) ||
                     (properties.Items.TryGetValue(Owner, out var owner) && user.Owner != owner))
                 {
+                    LogFailure(context.HttpContext, "forbidden");
                     context.HandleResponse();
                     context.Response.Redirect(root + "?connection=forbidden");
                     return;
@@ -99,6 +100,8 @@ internal static class GoogleSignIn
                 var tokens = (OpenIdConnectMessage)context.HttpContext.Items[typeof(OpenIdConnectMessage)]!;
                 var accounts = context.HttpContext.RequestServices.GetRequiredService<HealthAccounts>();
                 var result = await accounts.LinkAsync(user, properties.Items[Zone]!, tokens, context.HttpContext.RequestAborted);
+                if (result != "connected")
+                    LogFailure(context.HttpContext, result);
                 context.ReturnUri = root + "?connection=" + result;
                 properties.Items.Clear();
                 properties.IsPersistent = true;
@@ -107,11 +110,16 @@ internal static class GoogleSignIn
             {
                 context.HandleResponse();
                 var result = context.Request.Query["error"] == "access_denied" ? "denied" : "failed";
+                LogFailure(context.HttpContext, result);
                 context.Response.Redirect(root + "?connection=" + result);
                 return Task.CompletedTask;
             };
         });
     }
+
+    private static void LogFailure(HttpContext context, string reason) =>
+        context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("GoogleHealthDashboard.SignIn")
+            .LogWarning("Google sign-in did not complete: {Reason}", reason);
 
     internal static async Task<IResult> Start(HttpContext context, DashboardSettings settings)
     {

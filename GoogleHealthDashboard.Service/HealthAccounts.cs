@@ -6,8 +6,10 @@ using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 namespace GoogleHealthDashboard;
 
 internal sealed class HealthAccounts(
-    AccountStore store, GoogleTokens tokens, IHttpClientFactory http, DashboardSettings settings, TimeProvider clock)
+    AccountStore store, GoogleTokens tokens, IHttpClientFactory http, DashboardSettings settings, TimeProvider clock,
+    ILogger<HealthAccounts> logger)
 {
+    private const int HistoryLimit = 20;
     internal static readonly string Version = typeof(HealthAccounts).Assembly.GetName().Version!.ToString(3);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> locks = new(StringComparer.Ordinal);
 
@@ -27,11 +29,15 @@ internal sealed class HealthAccounts(
             userName = user?.Email ?? "",
             version = Version,
             configured = settings.Configured,
-            connected = account != null,
+            redirectUri = settings.RedirectUri,
+            connected = account != null && account.SyncAction != "link-account",
             reconnectRequired = account?.ReconnectRequired ?? false,
             grants = account?.Grant.Scopes.Select(s => GoogleScopes.Names[s]) ?? [],
             lastSyncedAt = account?.LastSyncedAt,
             syncError = notice ?? account?.SyncError,
+            syncAction = account?.SyncAction,
+            partialSync = account?.SyncHistory?.FirstOrDefault()?.Outcome == "partial",
+            syncHistory = account?.SyncHistory ?? [],
             today,
             timeZone = zone,
             days = account?.Days.Where(day => day.Date > today.AddDays(-90) && day.Date <= today) ?? []
@@ -54,8 +60,8 @@ internal sealed class HealthAccounts(
             if (grant == null)
                 return "expired";
             var account = previous != null && previous.TimeZone == zone && previous.Grant.Scopes.SequenceEqual(grant.Scopes)
-                ? previous with { Grant = grant, Email = user.Email, ReconnectRequired = false, SyncError = null }
-                : new HealthAccount(grant, user.Email, zone, []);
+                ? previous with { Grant = grant, Email = user.Email, ReconnectRequired = false, SyncError = null, SyncAction = null }
+                : new HealthAccount(grant, user.Email, zone, [], SyncHistory: previous?.SyncHistory);
             store.Save(user.Owner, account);
             return "connected";
         }
@@ -72,7 +78,10 @@ internal sealed class HealthAccounts(
             if (account == null)
                 return true;
             store.Delete(owner);
-            return await tokens.RevokeAsync(account.Grant.RefreshToken);
+            var revoked = await tokens.RevokeAsync(account.Grant.RefreshToken);
+            if (!revoked)
+                logger.LogWarning("Google authorization revocation failed after local data deletion.");
+            return revoked;
         }
         finally { gate.Release(); }
     }
@@ -89,42 +98,103 @@ internal sealed class HealthAccounts(
             var now = clock.GetUtcNow();
             if (scheduled && (settings.SyncMinutes == 0 || account.LastAttempt > now.AddMinutes(-settings.SyncMinutes)))
                 return;
+            var started = clock.GetTimestamp();
+            var issues = new List<SyncIssue>();
+            var outcome = "failed";
+            var refreshing = false;
+            using var client = http.CreateClient("health");
+            var reader = new GoogleHealthClient(client);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(60));
             try
             {
-                var refresh = account.Grant.ExpiresAt <= now.AddMinutes(2);
-                if (refresh)
-                    account = await RefreshAsync(owner, account, timeout.Token);
+                var renewed = account.Grant.ExpiresAt <= now.AddMinutes(2);
+                if (renewed)
+                    await RenewAsync();
+                HealthRead read;
                 try
                 {
-                    account = await FetchAsync(account, scheduled, timeout.Token);
+                    read = await FetchAsync(reader, account, scheduled, timeout.Token);
                 }
-                catch (HttpRequestException e) when (!refresh && e.StatusCode == HttpStatusCode.Unauthorized)
+                catch (HttpRequestException e) when (!renewed && e.StatusCode == HttpStatusCode.Unauthorized)
                 {
-                    account = await RefreshAsync(owner, account, timeout.Token);
-                    account = await FetchAsync(account, scheduled, timeout.Token);
+                    await RenewAsync();
+                    read = await FetchAsync(reader, account, scheduled, timeout.Token);
+                }
+                if (read.Denied.Count == 0)
+                {
+                    outcome = "success";
+                    account = account with { Days = read.Days, LastSyncedAt = clock.GetUtcNow(), SyncError = null, SyncAction = null };
+                }
+                else
+                {
+                    if (read.Completed > 0)
+                    {
+                        outcome = "partial";
+                        account = account with { Days = read.Days };
+                    }
+                    account = Denied(account, read.Denied, issues, outcome == "partial");
                 }
             }
-            catch (Exception e) when (e is GoogleTokens.ReconnectException or HttpRequestException or
-                InvalidDataException or JsonException or OperationCanceledException)
+            catch (GoogleHealthAccessException e)
+            {
+                account = Denied(account, [e], issues, false);
+            }
+            catch (Exception e) when (e is HttpRequestException or InvalidDataException or JsonException or OperationCanceledException)
             {
                 ct.ThrowIfCancellationRequested();
                 var reconnect = e is GoogleTokens.ReconnectException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized };
+                var status = (int?)(e as HttpRequestException)?.StatusCode;
+                var reason = e switch
+                {
+                    _ when reconnect => "RECONNECT_REQUIRED",
+                    OperationCanceledException => "TIMEOUT",
+                    InvalidDataException or JsonException => "INVALID_RESPONSE",
+                    HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => "RATE_LIMIT_EXCEEDED",
+                    HttpRequestException { StatusCode: null } => "NETWORK_ERROR",
+                    _ => "HTTP_ERROR"
+                };
+                issues.Add(new SyncIssue(refreshing ? "token refresh" : reader.Operation, status, reason));
                 var error = e switch
                 {
                     _ when reconnect => "Google access expired. Reconnect Google Health to resume syncing.",
-                    HttpRequestException { StatusCode: HttpStatusCode.Forbidden } =>
-                        "Google denied a read. Check the enabled Health API and granted permissions.",
                     HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } =>
                         "Google's request limit was reached. Try syncing later.",
-                    _ => "Google Health could not sync. Please try again later."
+                    _ => "Google Health could not sync. See Sync history for details and try again later."
                 };
-                account = account with { ReconnectRequired = reconnect, SyncError = error };
+                account = account with { ReconnectRequired = reconnect, SyncError = error, SyncAction = reconnect ? "reconnect" : null };
             }
-            store.Save(owner, account with { LastAttempt = now });
+            var attempt = new SyncAttempt(now, scheduled ? "scheduled" : "manual", outcome,
+                (long)clock.GetElapsedTime(started).TotalMilliseconds, issues);
+            foreach (var issue in issues)
+                logger.LogWarning("Health sync {Trigger} {Outcome}: {Operation}, HTTP {Status}, {Reason} ({DurationMs} ms)",
+                    attempt.Trigger, outcome, issue.Operation, issue.Status, issue.Reason, attempt.DurationMs);
+            store.Save(owner, account with
+            {
+                LastAttempt = now,
+                SyncHistory = [attempt, .. (account.SyncHistory ?? []).Take(HistoryLimit - 1)]
+            });
+
+            async Task RenewAsync()
+            {
+                refreshing = true;
+                account = await RefreshAsync(owner, account, timeout.Token);
+                refreshing = false;
+            }
         }
         finally { gate.Release(); }
+    }
+
+    private static HealthAccount Denied(HealthAccount account, List<GoogleHealthAccessException> errors,
+        List<SyncIssue> issues, bool partial)
+    {
+        issues.AddRange(errors.Select(e => new SyncIssue(e.Operation, (int?)e.StatusCode, e.Reason)));
+        var primary = errors.FirstOrDefault(e => e.Action != null) ?? errors[0];
+        var operations = string.Join(", ", errors.Select(e => e.Operation.Replace('-', ' ')));
+        var prefix = partial ? "Partial sync. Google denied access to" : "Google Health could not update";
+        var detail = errors.All(e => e.Reason == primary.Reason) ? primary.Reason : "see Sync history";
+        var message = $"{prefix} {operations} (HTTP {(int)primary.StatusCode!}, {detail}). {primary.Guidance}";
+        return account with { SyncError = message, SyncAction = primary.Action };
     }
 
     private async Task<HealthAccount> RefreshAsync(string owner, HealthAccount account, CancellationToken ct)
@@ -132,22 +202,22 @@ internal sealed class HealthAccounts(
         var grant = await tokens.RefreshAsync(account.Grant, ct);
         var updated = account.Grant.Scopes.SequenceEqual(grant.Scopes)
             ? account with { Grant = grant }
-            : new HealthAccount(grant, account.Email, account.TimeZone, []);
+            : new HealthAccount(grant, account.Email, account.TimeZone, [], SyncHistory: account.SyncHistory);
         // A rotated refresh token must survive even if the following data read fails.
         store.Save(owner, updated);
         return updated;
     }
 
-    private async Task<HealthAccount> FetchAsync(HealthAccount account, bool scheduled, CancellationToken ct)
+    private async Task<HealthRead> FetchAsync(GoogleHealthClient reader, HealthAccount account, bool scheduled, CancellationToken ct)
     {
         var today = Today(account.TimeZone);
         var start = today.AddDays(-89);
-        var from = scheduled && account.LastSyncedAt > clock.GetUtcNow().AddDays(-6) ? today.AddDays(-6) : start;
-        using var client = http.CreateClient("health");
-        var fresh = await new GoogleHealthClient(client).ReadAsync(account.Grant.AccessToken,
-            account.Grant.Scopes.ToHashSet(StringComparer.Ordinal), from, today, ct);
-        var days = account.Days.Where(d => d.Date >= start && d.Date < from).Concat(fresh).OrderBy(d => d.Date).ToArray();
-        return account with { Days = days, LastSyncedAt = clock.GetUtcNow(), SyncError = null };
+        var from = scheduled && account.SyncError == null && account.LastSyncedAt > clock.GetUtcNow().AddDays(-6)
+            ? today.AddDays(-6) : start;
+        var fresh = await reader.ReadAsync(account.Grant.AccessToken, account.Grant.Scopes.ToHashSet(StringComparer.Ordinal),
+            from, today, ct, account.Days);
+        fresh.Days.InsertRange(0, account.Days.Where(d => d.Date >= start && d.Date < from));
+        return fresh;
     }
 }
 

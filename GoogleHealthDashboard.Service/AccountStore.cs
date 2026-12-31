@@ -6,6 +6,8 @@ using Microsoft.Data.Sqlite;
 namespace GoogleHealthDashboard;
 
 internal sealed record GoogleGrant(string AccessToken, string RefreshToken, DateTimeOffset ExpiresAt, string[] Scopes);
+internal sealed record SyncIssue(string Operation, int? Status, string Reason);
+internal sealed record SyncAttempt(DateTimeOffset At, string Trigger, string Outcome, long DurationMs, IReadOnlyList<SyncIssue> Issues);
 
 internal sealed record HealthAccount(
     GoogleGrant Grant,
@@ -15,7 +17,9 @@ internal sealed record HealthAccount(
     DateTimeOffset? LastSyncedAt = null,
     DateTimeOffset? LastAttempt = null,
     string? SyncError = null,
-    bool ReconnectRequired = false);
+    bool ReconnectRequired = false,
+    string? SyncAction = null,
+    IReadOnlyList<SyncAttempt>? SyncHistory = null);
 
 internal sealed class AccountStore
 {

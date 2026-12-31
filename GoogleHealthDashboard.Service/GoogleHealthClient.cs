@@ -6,6 +6,13 @@ using System.Text.Json.Serialization;
 
 namespace GoogleHealthDashboard;
 
+internal sealed class HealthRead
+{
+    internal List<HealthDay> Days { get; } = [];
+    internal List<GoogleHealthAccessException> Denied { get; } = [];
+    internal int Completed { get; set; }
+}
+
 internal sealed class GoogleHealthClient(HttpClient http)
 {
     private const int WindowDays = 90;
@@ -18,40 +25,61 @@ internal sealed class GoogleHealthClient(HttpClient http)
         RespectRequiredConstructorParameters = true
     };
 
-    internal async Task<IReadOnlyList<HealthDay>> ReadAsync(string accessToken, IReadOnlySet<string> scopes,
-        DateOnly from, DateOnly through, CancellationToken ct)
+    internal string Operation { get; private set; } = "Google Health";
+
+    internal async Task<HealthRead> ReadAsync(string accessToken, IReadOnlySet<string> scopes,
+        DateOnly from, DateOnly through, CancellationToken ct, IReadOnlyList<HealthDay>? cached = null)
     {
         ct.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfLessThan(through, from);
         var end = through.AddDays(1);
-        var days = new List<HealthDay>();
+        var result = new HealthRead();
+        var previous = cached?.ToDictionary(d => d.Date);
         while (from < end)
         {
             var until = DateOnly.FromDayNumber(Math.Min(from.DayNumber + WindowDays, end.DayNumber));
-            days.AddRange(await ReadWindowAsync(accessToken, scopes, from, until, ct));
+            await ReadWindowAsync(accessToken, scopes, from, until, result, previous, ct);
             from = until;
         }
-        return days;
+        return result;
     }
 
-    private async Task<HealthDay[]> ReadWindowAsync(string accessToken, IReadOnlySet<string> scopes,
-        DateOnly start, DateOnly end, CancellationToken ct)
+    private async Task ReadWindowAsync(string accessToken, IReadOnlySet<string> scopes, DateOnly start, DateOnly end,
+        HealthRead result, IReadOnlyDictionary<DateOnly, HealthDay>? previous, CancellationToken ct)
     {
         var days = Enumerable.Range(0, end.DayNumber - start.DayNumber)
-            .Select(i => new HealthDay(start.AddDays(i))).ToArray();
+            .Select(i => start.AddDays(i)).Select(date => previous?.GetValueOrDefault(date) ?? new HealthDay(date)).ToArray();
 
-        void Update(DateOnly date, Func<HealthDay, HealthDay> merge)
+        // Commit a metric only after its last page. A denied page keeps the previous
+        // readings, while a successful response with no readings clears stale values.
+        async Task ReadMetric<T>(string type, Func<string?, HttpRequestMessage> request,
+            Func<T, (DateOnly Date, double? Value)?> project, Func<HealthDay, double?, HealthDay> set) where T : class
         {
-            if (date < start || date >= end) return;
-            var index = date.DayNumber - start.DayNumber;
-            days[index] = merge(days[index]);
+            Operation = type;
+            var values = new double?[days.Length];
+            try
+            {
+                await ReadPagesAsync<T>(accessToken, request, point =>
+                {
+                    if (project(point) is not { } sample || sample.Date < start || sample.Date >= end) return;
+                    var i = sample.Date.DayNumber - start.DayNumber;
+                    values[i] = type == "sleep" ? (values[i] ?? 0) + sample.Value : sample.Value;
+                }, ct);
+                for (var i = 0; i < days.Length; i++)
+                    days[i] = set(days[i], values[i]);
+                result.Completed++;
+            }
+            catch (GoogleHealthAccessException e) when (!e.Global)
+            {
+                result.Denied.Add(e);
+            }
         }
 
         if (scopes.Contains(GoogleScopes.Activity))
         {
-            await RollUp("steps", (day, p) => day with { Steps = Value(p.Steps?.CountSum) });
-            await RollUp("distance", (day, p) => day with { DistanceMeters = Value(p.Distance?.MillimetersSum) / 1000 });
-            await RollUp("active-zone-minutes", (day, p) => day with { ActiveZoneMinutes = p.ActiveZoneMinutes?.Total() });
+            await RollUp("steps", p => Value(p.Steps?.CountSum), (day, n) => day with { Steps = n });
+            await RollUp("distance", p => Value(p.Distance?.MillimetersSum) / 1000, (day, n) => day with { DistanceMeters = n });
+            await RollUp("active-zone-minutes", p => p.ActiveZoneMinutes?.Total(), (day, n) => day with { ActiveZoneMinutes = n });
         }
         if (scopes.Contains(GoogleScopes.Sleep))
         {
@@ -59,38 +87,38 @@ internal sealed class GoogleHealthClient(HttpClient http)
             await Reconcile("sleep", p =>
             {
                 var sleep = p.Sleep ?? throw InvalidResponse();
-                if (sleep.Summary?.MinutesAsleep is not { } minutes) return;
-                if (p.DataPointName is { Length: > 0 } name && !sessions.Add(name)) return;
-                Update(sleep.Interval.WakeDate(), day => day with { SleepMinutes = (day.SleepMinutes ?? 0) + Value(minutes) });
-            });
+                if (sleep.Summary?.MinutesAsleep is not { } minutes) return null;
+                if (p.DataPointName is { Length: > 0 } name && !sessions.Add(name)) return null;
+                return (sleep.Interval.WakeDate(), Value(minutes));
+            }, (day, n) => day with { SleepMinutes = n });
         }
         if (scopes.Contains(GoogleScopes.Metrics))
         {
             await Reconcile("daily-resting-heart-rate", p =>
             {
                 var rate = p.DailyRestingHeartRate ?? throw InvalidResponse();
-                Update(rate.Date.ToDateOnly(), day => day with { RestingBpm = Value(rate.BeatsPerMinute) });
-            });
+                return (rate.Date.ToDateOnly(), Value(rate.BeatsPerMinute));
+            }, (day, n) => day with { RestingBpm = n });
             await Reconcile("daily-heart-rate-variability", p =>
             {
                 var hrv = p.DailyHeartRateVariability ?? throw InvalidResponse();
-                Update(hrv.Date.ToDateOnly(), day => day with { HrvMs = Value(hrv.AverageHeartRateVariabilityMilliseconds) });
-            });
+                return (hrv.Date.ToDateOnly(), Value(hrv.AverageHeartRateVariabilityMilliseconds));
+            }, (day, n) => day with { HrvMs = n });
         }
-        return days;
+        result.Days.AddRange(days);
 
-        Task RollUp(string type, Func<HealthDay, Rollup, HealthDay> merge)
+        Task RollUp(string type, Func<Rollup, double?> value, Func<HealthDay, double?, HealthDay> set)
         {
             // CivilDateTime without a time is local midnight, including on DST change days.
             var range = new { start = CivilTime.Midnight(start), end = CivilTime.Midnight(end) };
-            return ReadPagesAsync<Rollup>(accessToken, pageToken =>
+            return ReadMetric<Rollup>(type, pageToken =>
                 new HttpRequestMessage(HttpMethod.Post, $"users/me/dataTypes/{type}/dataPoints:dailyRollUp")
                 {
                     Content = JsonContent.Create(new { range, windowSizeDays = 1, pageSize = WindowDays, pageToken }, options: Json)
-                }, p => Update(p.CivilStartTime.Date.ToDateOnly(), day => merge(day, p)), ct);
+                }, p => (p.CivilStartTime.Date.ToDateOnly(), value(p)), set);
         }
 
-        Task Reconcile(string type, Action<Point> merge)
+        Task Reconcile(string type, Func<Point, (DateOnly, double?)?> project, Func<HealthDay, double?, HealthDay> set)
         {
             var sleep = type == "sleep";
             var field = sleep ? "sleep.interval.civil_end_time" : type.Replace('-', '_') + ".date";
@@ -98,8 +126,8 @@ internal sealed class GoogleHealthClient(HttpClient http)
             var url = $"users/me/dataTypes/{type}/dataPoints:reconcile?filter={Uri.EscapeDataString(filter)}&pageSize={(sleep ? 25 : WindowDays)}";
             if (sleep)
                 url += "&fields=nextPageToken,dataPoints(dataPointName,sleep(interval(civilEndTime,endTime,endUtcOffset),summary(minutesAsleep)))";
-            return ReadPagesAsync<Point>(accessToken, token => new HttpRequestMessage(HttpMethod.Get,
-                token == null ? url : url + "&pageToken=" + Uri.EscapeDataString(token)), merge, ct);
+            return ReadMetric<Point>(type, token => new HttpRequestMessage(HttpMethod.Get,
+                token == null ? url : url + "&pageToken=" + Uri.EscapeDataString(token)), project, set);
         }
     }
 
@@ -113,8 +141,7 @@ internal sealed class GoogleHealthClient(HttpClient http)
             using var request = create(token);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             using var response = await http.SendAsync(request, ct);
-            if (!response.IsSuccessStatusCode)
-                throw new HttpRequestException("Google Health request failed.", null, response.StatusCode);
+            await GoogleHealthAccessException.EnsureSuccessAsync(response, Operation, ct);
 
             var page = await response.Content.ReadFromJsonAsync<Page<T>>(Json, ct) ?? throw InvalidResponse();
             var (points, unexpected) = request.Method == HttpMethod.Post
