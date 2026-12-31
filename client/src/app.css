@@ -81,7 +81,8 @@ h1 { font-size: 36px; letter-spacing: -.045em; }
 h2 { font-size: 23px; letter-spacing: -.035em; }
 p { line-height: 1.6; color: var(--muted); }
 
-.page.fui-FluentProvider {
+/* Fluent also copies the provider's classes onto menu and dialog portals. */
+#root > .page {
   min-height: 100vh;
   min-height: 100dvh;
   background: radial-gradient(ellipse at 90% 5%, var(--glow), transparent 55%), var(--paper);
