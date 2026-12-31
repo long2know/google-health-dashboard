@@ -95,6 +95,8 @@ export interface Workout extends WorkoutSplit {
   source?: WorkoutSource;
   sourceLinks?: WorkoutLinks | null;
   endurainName?: string | null;
+  endurainAverageBpm?: number | null;
+  maxBpm?: number | null;
   match?: 'link' | 'strava' | 'automatic' | null;
   hasGps?: boolean | null;
   startTime?: string | null;

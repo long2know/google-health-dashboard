@@ -266,7 +266,7 @@ internal sealed class EndurainClient(HttpClient http)
                 Valid(Pace, 0, 60) * 1000, Valid(AverageSpeed, 0, 150) * 3.6, Valid(AverageCad, 0, 500),
                 null, null, null, null, null, null, null, null, null, null, null)
             {
-                Id = $"endurain:{Id:D}", StartTime = instant
+                Id = $"endurain:{Id:D}", StartTime = instant, MaxBpm = Valid(MaxHr, 1, 254)
             };
             return new(Id, DateOnly.FromDateTime(local), sport, workout, Text(Name, connection), StravaUrl);
         }

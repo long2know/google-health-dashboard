@@ -18,7 +18,7 @@ public sealed class WorkoutLogTests
         var id = Guid.NewGuid();
         return new(id, Today, "run", Run($"endurain:{id:D}", 55) with
         {
-            StartMinute = 0, DistanceMeters = 3000, AverageBpm = 145, Calories = 187
+            StartMinute = 0, DistanceMeters = 3000, AverageBpm = 145, MaxBpm = 172, Calories = 187
         }, "Evening run", Strava);
     }
 
@@ -46,8 +46,19 @@ public sealed class WorkoutLogTests
         Assert.Equal(3020, day.WorkoutDistanceMeters);
         Assert.Equal(3020, day.RunningDistanceMeters);
         Assert.Equal(145, run.AverageBpm);
+        Assert.Equal(172, run.MaxBpm);
         Assert.Equal(187, day.WorkoutCalories);
         Assert.Equal((3022d, 6901d, 1789d, 381d), (day.Steps, day.DistanceMeters, day.TotalCalories, day.ActiveCalories));
+    }
+
+    [Fact]
+    public void MatchedHeartHighlightsKeepBothSourceAveragesAndTheActivityPeak()
+    {
+        var log = Log([Run("11") with { AverageBpm = 142 }], [Import()]);
+        var workout = Assert.Single(Assert.Single(log.Days).Workouts!);
+        Assert.Equal(142, workout.AverageBpm);
+        Assert.Equal(145, workout.EndurainAverageBpm);
+        Assert.Equal(172, workout.MaxBpm);
     }
 
     [Fact]

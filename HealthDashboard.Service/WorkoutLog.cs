@@ -89,6 +89,8 @@ internal sealed record WorkoutLog(HealthDay[] Days, Dictionary<string, EndurainS
                 Calories = primary.Calories ?? imported.Calories,
                 ElevationGainMeters = primary.ElevationGainMeters ?? imported.ElevationGainMeters,
                 AverageBpm = primary.AverageBpm ?? imported.AverageBpm,
+                EndurainAverageBpm = method == null ? null : imported.AverageBpm,
+                MaxBpm = primary.MaxBpm ?? imported.MaxBpm,
                 ActiveSeconds = primary.ActiveSeconds ?? imported.ActiveSeconds,
                 ElapsedSeconds = primary.ElapsedSeconds ?? imported.ElapsedSeconds,
                 HasGps = primary.HasGps == true || imported.HasGps == true ? true : primary.HasGps

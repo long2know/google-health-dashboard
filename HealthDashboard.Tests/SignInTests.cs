@@ -889,6 +889,7 @@ public sealed partial class SignInTests : IAsyncLifetime
         internal bool RejectFirstExport { get; set; }
         internal int EndurainCalls { get; private set; }
         internal Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ReadEndurain { get; set; }
+        internal Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ReadHealth { get; set; }
         internal string? ExpectedKey { get; set; }
         internal int RouteCount { get; private set; }
         internal const string RunId = "2026443605080188808";
@@ -940,6 +941,7 @@ public sealed partial class SignInTests : IAsyncLifetime
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.RequestUri!.Host == "health.googleapis.com" && ReadHealth != null) return await ReadHealth(request, ct);
             if (request.RequestUri!.Host == "wbsapi.withings.net")
             {
                 var form = QueryHelpers.ParseQuery(await request.Content!.ReadAsStringAsync(ct));

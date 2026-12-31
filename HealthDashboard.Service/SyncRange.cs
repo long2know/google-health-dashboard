@@ -5,7 +5,7 @@ internal sealed record SourceSyncRequest(int? HistoryDays = null)
     internal bool Valid => HistoryDays is null or 0 or (>= HealthAccounts.DefaultDays and <= HealthAccounts.MaxDays);
 }
 
-internal sealed record SyncRequest(int? HistoryDays = null, bool RecheckWorkouts = false)
+internal sealed record SyncRequest(int? HistoryDays = null, bool RecheckWorkouts = false, bool ResumeHistory = false)
 {
     internal bool ChangesHistory => HistoryDays != null || RecheckWorkouts;
 }
@@ -70,11 +70,15 @@ internal sealed record SyncRange(DateOnly From, DateOnly Through)
         if (eligible.Contains("electrocardiogram") && LatestGap(coverage["electrocardiogram"], Days) is { } ecg)
             return (ecg, ["electrocardiogram"]);
 
-        var gaps = eligible.Select(type => (Type: type, Gap: LatestGap(coverage[type], 28)))
+        // Checkpoint one parallel group at a time. Minute estimates depend on the daily streams.
+        var gaps = eligible.Where(type => type != "cardio estimate")
+            .Select(type => (Type: type, Gap: LatestGap(coverage[type], 28)))
             .Where(item => item.Gap != null).OrderByDescending(item => item.Gap!.Through).ToArray();
-        if (gaps.Length == 0) return null;
+        if (gaps.Length == 0)
+            return eligible.Contains("cardio estimate") && LatestGap(coverage["cardio estimate"], 6) is { } cardio
+                ? (cardio, ["cardio estimate"]) : null;
         var end = gaps[0].Gap!.Through;
-        var latest = gaps.TakeWhile(item => item.Gap!.Through == end).ToArray();
+        var latest = gaps.TakeWhile(item => item.Gap!.Through == end).Take(3).ToArray();
         var start = latest.Max(item => item.Gap!.From);
         return (new(start, end), latest.Select(item => item.Type).ToHashSet(StringComparer.Ordinal));
     }

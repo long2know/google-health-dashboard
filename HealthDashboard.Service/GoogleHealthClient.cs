@@ -16,7 +16,8 @@ internal sealed class HealthRead
     internal int Completed => Succeeded.Count;
 }
 
-internal sealed partial class GoogleHealthClient(HttpClient http, Action? retrying = null, RateLimiter? quota = null)
+internal sealed partial class GoogleHealthClient(HttpClient http, Action? retrying = null, RateLimiter? quota = null,
+    bool isolateFailures = false)
 {
     private const int WindowDays = 90;
     private const int MaxPages = 100;
@@ -95,12 +96,12 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
                 Issue(e.StatusCode, e.StatusCode is null ? "NETWORK_ERROR" :
                     e.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout ? "TIMEOUT" : "HTTP_ERROR");
             }
-            catch (HttpRequestException e) when (stream.Supplemental && e is not GoogleHealthAccessException &&
+            catch (HttpRequestException e) when ((isolateFailures || stream.Supplemental) && e is not GoogleHealthAccessException &&
                 e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound)
             {
                 Issue(e.StatusCode, "UNAVAILABLE_STREAM");
             }
-            catch (Exception e) when (stream.Supplemental && e is JsonException or InvalidDataException)
+            catch (Exception e) when ((isolateFailures || stream.Supplemental) && e is JsonException or InvalidDataException)
             {
                 Issue(HttpStatusCode.OK, "INVALID_RESPONSE");
             }
@@ -220,9 +221,10 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
         {
             result.Denied.Add(new GoogleHealthAccessException(null, "sync", "SYNC_DEADLINE"));
         }
-        catch (HttpRequestException e) when (result.Completed > 0 && e.StatusCode == HttpStatusCode.TooManyRequests)
+        catch (HttpRequestException e) when (result.Completed > 0 &&
+            (e.StatusCode == HttpStatusCode.TooManyRequests || e is GoogleHealthAccessException { Reason: "RATE_LIMIT_EXCEEDED" }))
         {
-            result.Denied.Add(new GoogleHealthAccessException(e.StatusCode, Operation, "RATE_LIMIT_EXCEEDED"));
+            result.Denied.Add(e as GoogleHealthAccessException ?? new GoogleHealthAccessException(e.StatusCode, Operation, "RATE_LIMIT_EXCEEDED"));
         }
         result.Days.AddRange(days);
 

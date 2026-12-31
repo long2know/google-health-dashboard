@@ -38,7 +38,8 @@ internal sealed partial class HealthAccounts
             var now = clock.GetUtcNow();
             var source = account.EndurainSync ?? new EndurainHistory(Guid.NewGuid(), []);
             if (scheduled && (settings.SyncMinutes == 0 || source.LastAttempt > now.AddMinutes(-settings.SyncMinutes))) return;
-            if (recheck) source = new(source.ConnectionId, [], LastSyncedAt: source.LastSyncedAt, HistoryDays: source.HistoryDays);
+            // Older cursors won't return unchanged activities whose saved summaries omitted the peak.
+            if (recheck || !source.IncludesMaxBpm) source = source.Restart();
             if (historyDays is { } requested) source = source with { HistoryDays = requested == 0 ? null : requested };
             account = account with { EndurainSync = source };
             store.SaveMetadata(owner, account);
@@ -68,7 +69,7 @@ internal sealed partial class HealthAccounts
                     catch (HttpRequestException e) when (Current() && !initial && pages == 0 &&
                         e.StatusCode is HttpStatusCode.Gone or HttpStatusCode.BadRequest)
                     {
-                        source = new(source.ConnectionId, [], LastSyncedAt: source.LastSyncedAt, HistoryDays: source.HistoryDays);
+                        source = source.Restart();
                         continue;
                     }
                     catch (HttpRequestException e) when (Current() && pages == 0 &&

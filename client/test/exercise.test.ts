@@ -4,8 +4,21 @@ import {
   activityLinks, calendarMonth, clockLabel, endurainBaseUrl, exerciseWeek, nearbyEndurain, sampleExercise,
   workoutCoverage, workoutMonths, workoutPace, workoutPage, workoutShortcuts, workoutsThrough, type Workout,
 } from '../src/exercise.ts';
+import { workoutHighlights } from '../src/workoutFormat.ts';
 
 const run: Workout = { type: 'RUNNING', isRun: true, startMinute: 400 };
+
+test('the row and card use cached workout metrics, preferred pulse, pace units and honest fallbacks', () => {
+  const workout = { ...run, distanceMeters: 5000, activeSeconds: 1500, elapsedSeconds: 1600, averageBpm: 127,
+    endurainAverageBpm: 128, maxBpm: 172, calories: 647, steps: 5800, elevationGainMeters: 30.48 };
+  assert.deepEqual(workoutHighlights(workout, true).map(([, value]) => value),
+    ['3.11 mi', '25:00', '8:03 /mi', '128 bpm', '172 bpm', '647 kcal']);
+  assert.deepEqual(workoutHighlights(workout, false, 132, 174).map(([, value]) => value),
+    ['5.00 km', '25:00', '5:00 /km', '132 bpm', '174 bpm', '647 kcal']);
+  assert.equal(workoutHighlights({ ...workout, maxBpm: null }, true)[4][1], '100 ft');
+  assert.equal(workoutHighlights({ ...run, steps: 0 }, false)[4][1], '0');
+  assert.equal(workoutHighlights(run, true)[2][1], null);
+});
 
 test('activity shortcuts preserve long IDs and self-hosted paths but drop sharing parameters', () => {
   const strava = 'https://www.strava.com/activities/2026443605080188808';

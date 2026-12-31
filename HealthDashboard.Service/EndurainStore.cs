@@ -7,7 +7,11 @@ namespace HealthDashboard;
 internal sealed record EndurainHistory(Guid ConnectionId, SyncRange[] Coverage,
     DateTimeOffset? LastAttempt = null, DateTimeOffset? LastSyncedAt = null, string? Error = null,
     string? Cursor = null, bool UseList = false, DateOnly? RebuildingFrom = null, bool HasMore = false,
-    int? HistoryDays = null);
+    int? HistoryDays = null, bool IncludesMaxBpm = false)
+{
+    internal EndurainHistory Restart() => new(ConnectionId, [], LastSyncedAt: LastSyncedAt,
+        HistoryDays: HistoryDays, IncludesMaxBpm: true);
+}
 
 internal sealed partial class AccountStore
 {

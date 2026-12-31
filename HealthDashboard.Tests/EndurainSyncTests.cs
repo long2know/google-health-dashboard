@@ -183,6 +183,43 @@ public sealed partial class SignInTests
     }
 
     [Fact]
+    public async Task LegacyActivitiesBackfillMaximumPulseOnceAndThenResumeUsingTheNewCursor()
+    {
+        await SignIn("alice");
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var history = new EndurainHistory(Guid.NewGuid(), [new(today.AddDays(-364), today)], Cursor: "old", HistoryDays: 365);
+        google.ExpectedKey = "test-only-activity-access";
+        store.SaveMetadata(owner, store.ReadMetadata(owner)! with
+        {
+            Endurain = new(Site, google.ExpectedKey), EndurainSync = history
+        });
+        var cursors = new List<string>();
+        google.ReadEndurain = (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            Assert.Equal("/api/v1/sync", uri.AbsolutePath);
+            cursors.Add(QueryHelpers.ParseQuery(uri.Query).GetValueOrDefault("cursor").ToString());
+            var record = new { id = ImportedId, activity_type = "run", start_time = DateTime.UtcNow.AddDays(-180),
+                total_timer_time = 1500, average_hr = 128, max_hr = 172, calories = 647 };
+            return Task.FromResult(cursors.Count == 1 ? Reply(new
+            {
+                changes = new[] { new { type = "activity", id = ImportedId, record } }, has_more = false, next_cursor = "updated"
+            }) : Changes("next", false));
+        };
+        var imported = await SyncActivities();
+        Assert.Equal(365, imported.GetProperty("endurain").GetProperty("historyDays").GetInt32());
+        var refreshed = await SyncActivities();
+        var workout = Assert.Single(Assert.Single(refreshed.GetProperty("days").EnumerateArray())
+            .GetProperty("workouts").EnumerateArray());
+        Assert.Equal(172, workout.GetProperty("maxBpm").GetDouble());
+        Assert.Equal(128, workout.GetProperty("averageBpm").GetDouble());
+        Assert.Equal(["", "updated"], cursors);
+        Assert.Equal(2, google.EndurainCalls);
+    }
+
+    [Fact]
     public async Task ALongSnapshotResumesAfterThePageBudgetWithoutDroppingRowsOrClaimingCoverage()
     {
         await SignIn("alice");

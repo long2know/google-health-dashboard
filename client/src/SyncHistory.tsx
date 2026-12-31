@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button, Checkbox } from '@fluentui/react-components';
 import { CheckmarkCircle20Regular, ErrorCircle20Regular, Warning20Regular } from '@fluentui/react-icons';
-import { connectionState, dateLabel, type Dashboard, type EndurainProgress, type HistoryProgress } from './health.ts';
+import { connectionState, dateLabel, historyPercent, type Dashboard, type EndurainProgress, type HistoryProgress } from './health.ts';
 import { offsetDate } from './dashboard.ts';
 import type { Api } from './api.ts';
 
@@ -26,6 +26,7 @@ export interface HistoryControls {
 
 const historyOptions = [365, 730, 1825, 3650, 7300];
 const calendarDate = (date: string) => dateLabel(date, { dateStyle: 'medium' });
+const interval = (from: string, through: string) => from === through ? calendarDate(from) : `${calendarDate(from)} – ${calendarDate(through)}`;
 
 type HistoryProps = HistoryControls & { dashboard: Dashboard };
 
@@ -85,15 +86,22 @@ function GoogleImport(props: HistoryProps) {
   const allowed = connectionState(dashboard).canSync;
   const incomplete = !checked || checked.checked < checked.total;
   const activity = dashboard.grants.includes('activity');
-  const percent = checked ? Math.floor(100 * checked.checked / checked.total) : 0;
+  const current = active && checked?.current;
+  const last = dashboard.syncHistory?.[0];
   return (
     <section className="history-import" aria-label="Google Health history">
       <h2>Google Health history</h2>
       <p>Keep the last <strong>{saved.toLocaleString()} days</strong> on this server, starting {calendarDate(offsetDate(dashboard.today, 1 - saved))}.</p>
       {checked && <>
         <progress aria-label="History checked" value={checked.checked} max={checked.total} />
-        <p aria-live="polite">Google Health: {percent}% checked · {checked.completeStreams} of {checked.streams} metrics up to date
+        <p aria-live="polite">Google Health: {historyPercent(checked)}% · {checked.checked.toLocaleString()} of {checked.total.toLocaleString()} checks
+          {' '}· {checked.completeStreams} of {checked.streams} metrics up to date
           {activity && ` · Workouts checked for ${checked.workoutDays.toLocaleString()} days`}</p>
+        {current && <p><strong>Checking {interval(current.from, current.through)}</strong>
+          {' · '}{current.streams.length ? current.streams.map(type => type.replaceAll('-', ' ')).join(', ') : 'Recent metrics'}</p>}
+        {!active && incomplete && last?.newChecks != null && <p>
+          Last sync: {last.newChecks.toLocaleString()} new checks{last.issues.length > 0 && ' · See issues below'}.
+        </p>}
       </>}
       {activity && dashboard.exerciseFrom && !active && <p>Google workout check: {calendarDate(dashboard.exerciseFrom)} – {calendarDate(dashboard.exerciseThrough ?? dashboard.today)}.
         {' '}Dates without a workout count as checked.</p>}
@@ -107,13 +115,13 @@ function GoogleImport(props: HistoryProps) {
           <Button appearance="primary" disabled={active || busy} onClick={() => sync({ historyDays: days })}>Import older history</Button>
         </div>
       )}
-      <p>Sync now checks recent changes and fills gaps, starting with workouts. Large imports can take several syncs.
-        {' '}Rechecking workouts also looks for older edits or deletions.</p>
+      <p>Each check covers one metric for one date. Resume import continues missing Google checks in the background.
+        {' '}Use Recheck workouts only to refresh older workouts.</p>
       {allowed && <div className="history-actions">
-        {incomplete && <Button disabled={active || busy} onClick={() => sync()}>Resume import</Button>}
+        {incomplete && <Button disabled={active || busy} onClick={() => sync({ resumeHistory: true })}>Resume import</Button>}
         {(activity || dashboard.endurainUrl) && <Button disabled={active || busy} onClick={() => sync({ recheckWorkouts: true })}>Recheck workouts</Button>}
       </div>}
-      {syncError && <p role="alert" className="error-text">{syncError}</p>}
+      {(syncError || (!active && dashboard.syncError)) && <p role="alert" className="error-text">{syncError ?? dashboard.syncError}</p>}
     </section>
   );
 }
@@ -156,7 +164,7 @@ export function SyncHistory({ dashboard }: { dashboard: Dashboard }) {
       {dashboard.googleRunning && <output>Google Health sync in progress. This list will update when it finishes.</output>}
       {visible.length === 0 && <output>No issues in recent syncs.</output>}
       <ol className="sync-history">
-        {visible.map(({ at, trigger, outcome, durationMs, issues, windowDays, retries, completedStreams, historyDaysRead }, i) => {
+        {visible.map(({ at, trigger, outcome, durationMs, issues, windowDays, retries, completedStreams, historyDaysRead, newChecks }, i) => {
           const { label, Icon } = outcomes[outcome];
           return (
             <li key={`${at}-${i}`} data-outcome={outcome}>
@@ -166,13 +174,15 @@ export function SyncHistory({ dashboard }: { dashboard: Dashboard }) {
                 <span title={`${durationMs.toLocaleString()} ms`}>{trigger === 'scheduled' ? 'Scheduled' : 'On demand'} · {duration(durationMs)}</span>
               </div>
               {(windowDays != null || !!retries) && <p className="attempt-detail">
-                {[windowDays && `${windowDays} days`, historyDaysRead && `${historyDaysRead} older days checked`,
+                {[windowDays === 0 ? 'Resumed history' : windowDays && `${windowDays} days`, historyDaysRead && `${historyDaysRead} older days checked`,
+                  newChecks != null && `${newChecks.toLocaleString()} new ${newChecks === 1 ? 'check' : 'checks'}`,
                   completedStreams != null && `${completedStreams} streams updated`,
                   retries && `${retries} ${retries === 1 ? 'retry' : 'retries'}`].filter(Boolean).join(' · ')}
               </p>}
-              {issues.map(({ operation, status, reason }, j) => (
+              {issues.map(({ operation, status, reason, from, through }, j) => (
                 <div key={`${operation}-${j}`} className="sync-issue">
                   {operation} · {status != null && `HTTP ${status} · `}<code>{reason}</code>
+                  {from && through && ` · ${interval(from, through)}`}
                   {reason === 'SYNC_DEADLINE' && ' · Overall time limit, not a single metric'}
                 </div>
               ))}

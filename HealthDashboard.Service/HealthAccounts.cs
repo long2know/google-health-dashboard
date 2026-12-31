@@ -15,13 +15,16 @@ internal sealed partial class HealthAccounts(
     internal const int MaxDays = 7300;
     internal static readonly string Version = typeof(HealthAccounts).Assembly.GetName().Version!.ToString(3);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> locks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, HistoryBatch> googleBatches = new(StringComparer.Ordinal);
 
     private SemaphoreSlim Gate(string owner) => locks.GetOrAdd(owner, _ => new SemaphoreSlim(1, 1));
 
     private DateOnly Today(string zone) => DateOnly.FromDateTime(
         TimeZoneInfo.ConvertTime(clock.GetUtcNow(), TimeZoneInfo.FindSystemTimeZoneById(zone)).DateTime);
 
-    internal sealed record HistoryProgress(int Checked, int Total, int WorkoutDays, int CompleteStreams, int Streams);
+    internal sealed record HistoryBatch(DateOnly From, DateOnly Through, string[] Streams);
+    internal sealed record HistoryProgress(int Checked, int Total, int WorkoutDays, int CompleteStreams, int Streams,
+        HistoryBatch? Current = null);
 
     internal object SyncStatus(string? owner, SyncState sync)
     {
@@ -33,19 +36,20 @@ internal sealed partial class HealthAccounts(
             googleRunning = sync.Google,
             withingsRunning = sync.Withings,
             endurainRunning = sync.Endurain,
-            historyProgress = Progress(account, today),
+            historyProgress = Progress(account, today, owner),
             withings = account?.Withings == null ? null : WithingsView(account.Withings, account.HistoryDays, today),
             endurain = EndurainView(account, null, today)
         };
     }
 
-    private static HistoryProgress? Progress(HealthAccount? account, DateOnly today)
+    private HistoryProgress? Progress(HealthAccount? account, DateOnly today, string? owner = null)
     {
         if (account?.Coverage is not { Count: > 0 } coverage) return null;
         int Checked(SyncRange[] ranges) => SyncRange.Progress(ranges, today, account.HistoryDays).Checked;
         var counts = coverage.Values.Select(Checked).ToArray();
         return new(counts.Sum(), account.HistoryDays * counts.Length,
-            Checked(coverage.GetValueOrDefault("exercise") ?? []), counts.Count(n => n == account.HistoryDays), counts.Length);
+            Checked(coverage.GetValueOrDefault("exercise") ?? []), counts.Count(n => n == account.HistoryDays), counts.Length,
+            owner == null ? null : googleBatches.GetValueOrDefault(owner));
     }
 
     // Location only authorizes live TCX downloads. No cached readings depend on it.
@@ -204,7 +208,7 @@ internal sealed partial class HealthAccounts(
             calendarDays,
             exerciseFrom = exercise?.Through >= oldest ? (exercise.From < oldest ? oldest : exercise.From) : (DateOnly?)null,
             exerciseThrough = exercise?.Through >= oldest ? exercise.Through : (DateOnly?)null,
-            historyProgress = Progress(account, today),
+            historyProgress = Progress(account, today, user?.Owner),
             withings = WithingsView(account?.Withings, historyDays, today),
             layout = account?.Layout,
             endurainUrl = account?.Endurain?.BaseUrl,
@@ -305,16 +309,28 @@ internal sealed partial class HealthAccounts(
 
     internal async Task SyncAsync(string owner, bool scheduled, CancellationToken ct, SyncRequest? request = null)
     {
+        // An explicit resume may span several bounded passes. Keep one quota across all of them.
+        using var quota = new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
+        {
+            TokenLimit = 100, TokensPerPeriod = 3, ReplenishmentPeriod = TimeSpan.FromSeconds(1),
+            QueueLimit = 3, QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+        });
+        while (await SyncPassAsync(owner, scheduled, ct, request, quota))
+            ct.ThrowIfCancellationRequested();
+    }
+
+    private async Task<bool> SyncPassAsync(string owner, bool scheduled, CancellationToken ct, SyncRequest? request, RateLimiter quota)
+    {
         var gate = Gate(owner);
         await gate.WaitAsync(ct);
         try
         {
             var account = store.ReadMetadata(owner);
             if (account == null || account.ReconnectRequired || !settings.Allows(account.Email))
-                return;
+                return false;
             var now = clock.GetUtcNow();
             if (scheduled && (settings.SyncMinutes == 0 || account.LastAttempt > now.AddMinutes(-settings.SyncMinutes)))
-                return;
+                return false;
             var started = clock.GetTimestamp();
             if (request is { ChangesHistory: true })
             {
@@ -329,9 +345,12 @@ internal sealed partial class HealthAccounts(
             }
             var today = Today(account.TimeZone);
             var history = new SyncRange(today.AddDays(1 - account.HistoryDays), today);
+            var previousChecks = Progress(account, today)?.Checked ?? 0;
+            SyncRange? activeRange = null;
             var issues = new List<SyncIssue>();
             var failures = new List<GoogleHealthAccessException>();
             var outcome = "failed";
+            var paused = false;
             var refreshing = false;
             var superseded = false;
             var retries = 0;
@@ -340,12 +359,7 @@ internal sealed partial class HealthAccounts(
             int? windowDays = null;
             void Retrying() => Interlocked.Increment(ref retries);
             using var client = http.CreateClient("health");
-            using var quota = new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
-            {
-                TokenLimit = 100, TokensPerPeriod = 3, ReplenishmentPeriod = TimeSpan.FromSeconds(1),
-                QueueLimit = 3, QueueProcessingOrder = QueueProcessingOrder.OldestFirst
-            });
-            var reader = new GoogleHealthClient(client, Retrying, quota);
+            var reader = new GoogleHealthClient(client, Retrying, quota, isolateFailures: true);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(settings.SyncTimeoutSeconds));
             try
@@ -359,7 +373,7 @@ internal sealed partial class HealthAccounts(
             }
             catch (GoogleHealthAccessException e)
             {
-                failures.Add(e);
+                RecordFailure(e);
             }
             catch (Exception e) when (e is HttpRequestException or InvalidDataException or JsonException or OperationCanceledException)
             {
@@ -376,7 +390,8 @@ internal sealed partial class HealthAccounts(
                     HttpRequestException { StatusCode: null } => "NETWORK_ERROR",
                     _ => "HTTP_ERROR"
                 };
-                issues.Add(new SyncIssue(reason == "SYNC_DEADLINE" ? "sync" : refreshing ? "token refresh" : reader.Operation, status, reason));
+                issues.Add(new SyncIssue(reason == "SYNC_DEADLINE" ? "sync" : refreshing ? "token refresh" : reader.Operation,
+                    status, reason, activeRange?.From, activeRange?.Through));
                 var error = e switch
                 {
                     _ when reconnect => "Google access expired. Reconnect Google Health to resume syncing.",
@@ -387,17 +402,15 @@ internal sealed partial class HealthAccounts(
                 };
                 account = account with { ReconnectRequired = reconnect, SyncError = error, SyncAction = reconnect ? "reconnect" : null };
             }
-            if (superseded) return;
+            if (superseded) return false;
             ct.ThrowIfCancellationRequested();
             if (outcome == "failed" && completed.Count > 0) outcome = "partial";
-            if (failures.Count > 0)
-            {
-                var priorError = issues.Count > 0;
-                var denied = Denied(account, failures, issues, outcome == "partial");
-                if (!priorError) account = denied;
-            }
+            if (failures.Count > 0 && issues.Count == failures.Count)
+                account = Denied(account, failures, outcome == "partial");
+            var newChecks = Math.Max(0, (Progress(account, today)?.Checked ?? 0) - previousChecks);
             var attempt = new SyncAttempt(now, scheduled ? "scheduled" : "manual", outcome,
-                (long)clock.GetElapsedTime(started).TotalMilliseconds, issues, windowDays, retries, completed.Count, historicalDates.Count);
+                (long)clock.GetElapsedTime(started).TotalMilliseconds, issues, windowDays, retries, completed.Count,
+                historicalDates.Count, newChecks);
             foreach (var issue in issues)
                 logger.LogWarning("Health sync {Trigger} {Outcome}: {Operation}, HTTP {Status}, {Reason} ({DurationMs} ms, {Days} days, {Retries} retries)",
                     attempt.Trigger, outcome, issue.Operation, issue.Status, issue.Reason, attempt.DurationMs, windowDays, retries);
@@ -411,6 +424,13 @@ internal sealed partial class HealthAccounts(
                     ? LinksFor(account, store.ReadDays(owner, oldest, today)) : account.WorkoutLinks,
                 AndroidDays = manual, ManualHistoryDays = manual is { Length: > 0 } ? account.ManualHistoryDays : null
             }, [], oldest);
+            return request?.ResumeHistory == true && paused && newChecks > 0 && issues.All(issue => issue.Reason == "INVALID_RESPONSE");
+
+            void RecordFailure(GoogleHealthAccessException error)
+            {
+                failures.Add(error);
+                issues.Add(new(error.Operation, (int?)error.StatusCode, error.Reason, activeRange?.From, activeRange?.Through));
+            }
 
             async Task RenewAsync()
             {
@@ -427,9 +447,18 @@ internal sealed partial class HealthAccounts(
                 // Verify once, then revisit only the overlap and uncovered stream/date pairs.
                 windowDays = account.Coverage == null ? 7 : 3;
                 var range = new SyncRange(today.AddDays(1 - windowDays.Value), today);
-                HashSet<string>? eligible = null, selected = null;
+                GoogleHistoryPlan? plan = null;
+                HashSet<string>? selected = null;
+                if (request?.ResumeHistory == true && account.Coverage is { Count: > 0 } saved)
+                {
+                    plan = new(history, saved, saved.Keys);
+                    if (plan.Next() is not { } pending) return;
+                    windowDays = 0;
+                    (range, selected) = pending;
+                }
                 while (true)
                 {
+                    activeRange = range;
                     var cached = store.ReadDays(owner, range.From.AddDays(-1), range.Through);
                     HealthRead read;
                     try { read = await FetchAsync(range, selected, cached); }
@@ -440,14 +469,15 @@ internal sealed partial class HealthAccounts(
                         renewed = true;
                         if (!previous.Scopes.SequenceEqual(account.Grant.Scopes))
                         {
-                            eligible = selected = null;
+                            plan = null;
+                            selected = null;
+                            windowDays = account.Coverage == null ? 7 : 3;
                             range = new(today.AddDays(1 - windowDays.Value), today);
                         }
                         continue;
                     }
                     if (superseded) return;
                     ct.ThrowIfCancellationRequested();
-                    failures.AddRange(read.Denied);
                     if (read.Completed > 0)
                     {
                         completed.UnionWith(read.Succeeded);
@@ -461,15 +491,20 @@ internal sealed partial class HealthAccounts(
                         account = account with { Coverage = coverage };
                         store.SaveChanges(owner, account, read.Days, history.From);
                     }
+                    if (selected != null) plan!.Complete(range, selected, read);
+                    foreach (var error in read.Denied)
+                        if (plan == null || !plan.SplitOrSkip(range, error)) RecordFailure(error);
                     if (read.Denied.Any(e => e.Reason is "RATE_LIMIT_EXCEEDED" or "SYNC_DEADLINE")) return;
-                    // Leave enough time for an in-flight read and retry. The next sync picks up saved gaps.
+                    if (plan == null && read.Completed == 0) return;
+                    plan ??= new(history, account.Coverage!, read.Succeeded);
+                    if (plan.Next() is not { } batch) return;
+                    // Leave enough time for an in-flight read and retry.
                     var reserve = Math.Min(settings.SyncTimeoutSeconds / 2, 2 * settings.GoogleTimeoutSeconds);
-                    if (clock.GetElapsedTime(started) >= TimeSpan.FromSeconds(settings.SyncTimeoutSeconds - reserve)) return;
-                    eligible ??= [.. read.Succeeded];
-                    eligible.ExceptWith(read.Requested.Except(read.Succeeded));
-                    if (failures.Any(e => e.Operation is "exercise" or "daily-resting-heart-rate" or "daily-heart-rate-zones"))
-                        eligible.Remove("cardio estimate");
-                    if (eligible.Count == 0 || history.NextBatch(account.Coverage!, eligible) is not { } batch) return;
+                    if (clock.GetElapsedTime(started) >= TimeSpan.FromSeconds(settings.SyncTimeoutSeconds - reserve))
+                    {
+                        paused = true;
+                        return;
+                    }
                     (range, selected) = batch;
                 }
             }
@@ -477,6 +512,7 @@ internal sealed partial class HealthAccounts(
             async Task<HealthRead> FetchAsync(SyncRange range, HashSet<string>? selected, IReadOnlyList<HealthDay> cached)
             {
                 // Keep settings, workout and disconnect operations available during long reads.
+                googleBatches[owner] = new(range.From, range.Through, selected?.Order().ToArray() ?? []);
                 gate.Release();
                 try
                 {
@@ -485,6 +521,7 @@ internal sealed partial class HealthAccounts(
                 }
                 finally
                 {
+                    googleBatches.TryRemove(owner, out _);
                     await gate.WaitAsync(CancellationToken.None);
                     var current = store.ReadMetadata(owner);
                     if (current == null || current.Grant.AccessToken != account.Grant.AccessToken ||
@@ -498,10 +535,8 @@ internal sealed partial class HealthAccounts(
         finally { gate.Release(); }
     }
 
-    private static HealthAccount Denied(HealthAccount account, List<GoogleHealthAccessException> errors,
-        List<SyncIssue> issues, bool partial)
+    private static HealthAccount Denied(HealthAccount account, List<GoogleHealthAccessException> errors, bool partial)
     {
-        issues.AddRange(errors.Select(e => new SyncIssue(e.Operation, (int?)e.StatusCode, e.Reason)));
         var primary = errors.FirstOrDefault(e => e.Action != null) ?? errors[0];
         if (primary.Reason == "SYNC_DEADLINE")
             return account with { SyncError = (partial ? "Partial sync. " : "Sync stopped. ") + primary.Guidance, SyncAction = null };
@@ -577,6 +612,7 @@ internal sealed class SyncWorker(HealthAccounts accounts, AccountStore store, Da
         var run = new Lazy<Task>(() => RunGoogleAsync(owner, false, request));
         if (!running.TryAdd(owner, run)) return null;
         var google = run.Value;
+        if (request.ResumeHistory) return google;
         var account = store.ReadMetadata(owner);
         var measurements = settings.WithingsConfigured && !request.RecheckWorkouts && account?.Withings is { HistoryDays: null }
             ? StartWithingsAsync(owner) : Task.CompletedTask;

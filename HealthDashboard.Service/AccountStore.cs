@@ -7,9 +7,9 @@ namespace HealthDashboard;
 
 internal sealed record GoogleGrant(string AccessToken, string RefreshToken, DateTimeOffset ExpiresAt, string[] Scopes);
 internal sealed record EndurainConnection(string BaseUrl, string ApiKey);
-internal sealed record SyncIssue(string Operation, int? Status, string Reason);
+internal sealed record SyncIssue(string Operation, int? Status, string Reason, DateOnly? From = null, DateOnly? Through = null);
 internal sealed record SyncAttempt(DateTimeOffset At, string Trigger, string Outcome, long DurationMs, IReadOnlyList<SyncIssue> Issues,
-    int? WindowDays = null, int Retries = 0, int? CompletedStreams = null, int? HistoryDaysRead = null);
+    int? WindowDays = null, int Retries = 0, int? CompletedStreams = null, int? HistoryDaysRead = null, int? NewChecks = null);
 
 internal sealed record HealthAccount(
     GoogleGrant Grant,

@@ -59,7 +59,7 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     async workoutRoute(id: string, signal?: AbortSignal): Promise<WorkoutRoute> {
       return (await request('workouts/route', 'POST', { id }, signal)).json();
     },
-    sync: (options?: { historyDays?: number; recheckWorkouts?: boolean }) => load('sync', 'POST', options),
+    sync: (options?: { historyDays?: number; recheckWorkouts?: boolean; resumeHistory?: boolean }) => load('sync', 'POST', options),
     async syncStatus(signal: AbortSignal): Promise<{
       syncRunning: boolean; googleRunning?: boolean; withingsRunning?: boolean; endurainRunning?: boolean;
       withings?: WithingsStatus | null; endurain?: EndurainProgress | null; historyProgress?: HistoryProgress | null;

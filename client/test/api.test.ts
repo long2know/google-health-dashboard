@@ -80,13 +80,15 @@ test('history requests and Withings authorization use mounted, dashboard-only PO
     return Response.json({ url: 'https://account.withings.com/example', withings: { connected: false } });
   });
   await api.sync({ historyDays: 730 });
+  await api.sync({ resumeHistory: true });
   await api.sync({ recheckWorkouts: true });
   await api.syncWithings(1825);
   await api.syncEndurain(0);
   assert.equal(await api.connectWithings(), 'https://account.withings.com/example');
   assert.equal((await api.disconnectWithings()).withings?.connected, false);
   assert.deepEqual(requests, [
-    ['/mounted/api/sync', { historyDays: 730 }], ['/mounted/api/sync', { recheckWorkouts: true }],
+    ['/mounted/api/sync', { historyDays: 730 }], ['/mounted/api/sync', { resumeHistory: true }],
+    ['/mounted/api/sync', { recheckWorkouts: true }],
     ['/mounted/api/withings/sync', { historyDays: 1825 }], ['/mounted/api/endurain/sync', { historyDays: 0 }],
     ['/mounted/api/withings/connect', {}], ['/mounted/api/withings/disconnect', {}],
   ]);

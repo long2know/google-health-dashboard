@@ -12,7 +12,7 @@ import {
 import { consumeConnection, createApi, errorText, initialDashboard } from './api.ts';
 import { AppearanceSwitch, useAppearance } from './Appearance.tsx';
 import { ConnectionPanel, Setup, type Panel } from './Connection.tsx';
-import { connectionState, sampleData, syncLabel, type AndroidReadings, type Dashboard, type HealthData, type Layout } from './health.ts';
+import { connectionState, historyPercent, sampleData, syncLabel, type AndroidReadings, type Dashboard, type HealthData, type Layout } from './health.ts';
 import { Overview } from './Overview.tsx';
 import { initialLayout } from './dashboard.ts';
 import { Profile } from './Profile.tsx';
@@ -216,7 +216,7 @@ function App() {
     <div className="sync-controls">
       <output>{dashboard && syncLabel(dashboard)}
         {dashboard?.googleRunning && progress && progress.checked < progress.total &&
-          ` · History ${Math.floor(100 * progress.checked / progress.total)}%`}</output>
+          ` · History ${historyPercent(progress)}%`}</output>
       <Button disabled={!!busy} icon={<History20Regular />} onClick={() => run('history')} aria-label="Sync history" title="Sync history">
         <span className="sync-caption">Sync history</span>
       </Button>

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  connectionState, datesEndingOn, reading, segments, seriesFor, syncLabel, trendAxis, weeklyRate,
+  connectionState, datesEndingOn, historyPercent, reading, segments, seriesFor, syncLabel, trendAxis, weeklyRate,
   type Dashboard, type Day, type HealthData,
 } from '../src/health.ts';
 import { mileMeters } from '../src/workoutFormat.ts';
@@ -51,6 +51,13 @@ test('partial sync identifies the last full sync, including when none has succee
   assert.match(syncLabel(previous), /^Last synced Mar 1,/);
   assert.equal(syncLabel({ ...dashboard, syncRunning: true, googleRunning: false, withingsRunning: true }), 'Syncing Withings…');
   assert.equal(syncLabel({ ...dashboard, syncRunning: true, googleRunning: false, endurainRunning: true }), 'Syncing Endurain…');
+});
+
+test('small history increments are visible without rounding an outstanding check up to 100%', () => {
+  const progress = { checked: 5236, total: 24820, workoutDays: 730, completeStreams: 2, streams: 34 };
+  assert.equal(historyPercent(progress), 21.1);
+  assert.equal(historyPercent({ ...progress, checked: 24819 }), 99.9);
+  assert.equal(historyPercent({ ...progress, checked: 24820 }), 100);
 });
 
 test('calendar windows include leap days and cross DST without skipping dates', () => {

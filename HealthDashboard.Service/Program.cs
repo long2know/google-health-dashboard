@@ -219,7 +219,9 @@ internal static class Program
                 return SignInRequired();
             if (request?.HistoryDays is < HealthAccounts.DefaultDays or > HealthAccounts.MaxDays)
                 return Results.BadRequest(new { error = $"Choose between {HealthAccounts.DefaultDays} and {HealthAccounts.MaxDays} days." });
-            var run = request is { ChangesHistory: true }
+            if (request is { ResumeHistory: true, ChangesHistory: true })
+                return Results.BadRequest(new { error = "Resume history separately from extending it or rechecking workouts." });
+            var run = request is { ChangesHistory: true } or { ResumeHistory: true }
                 ? worker.TryStartHistory(user.Owner, request) : worker.StartSyncAsync(user.Owner);
             if (run == null)
                 return Results.Conflict(new { error = "A sync is already running. Change history after it finishes." });

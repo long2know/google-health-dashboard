@@ -31,6 +31,10 @@ internal sealed record WorkoutSummary(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? EndurainName { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? EndurainAverageBpm { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? MaxBpm { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Match { get; init; }
     public bool IsRun => Type is "RUNNING" or "TRAIL_RUN" or "TRACK_RUN" or "INCLINE_RUN" or "STROLLER_RUN"
         or "ULTRA_RUNNING" or "SKYRUNNING" or "TREADMILL";

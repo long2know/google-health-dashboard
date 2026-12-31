@@ -130,7 +130,7 @@ public sealed class EndurainClientTests
                   {"id":"{{OtherId}}","activity_type":"mtb_ride","start_time":"2026-03-09T10:00:00Z"},
                   {"id":"{{Id}}","activity_type":"trail_run","start_time":"2026-03-08T07:50:00Z",
                    "timezone":"America/Los_Angeles","distance":5000,"total_elapsed_time":1900,"total_timer_time":1800,
-                   "average_speed":2.5,"average_cad":165,"average_hr":143,"pace":0.36,"calories":301,"elevation_gain":120,
+                   "average_speed":2.5,"average_cad":165,"average_hr":143,"max_hr":172,"pace":0.36,"calories":301,"elevation_gain":120,
                    "name":"  Evening run  ","strava_activity_id":9007199254740993,"user_id":"private-owner",
                    "city":"private-city","description":"private-details","private_notes":"private-notes",
                    "map_thumbnail_url":"private-map","streams":{"heart_rate":"private-stream"} }]}
@@ -139,7 +139,7 @@ public sealed class EndurainClientTests
                 {"total":3,"page":2,"num_records":2,"next":null,"items":[
                   {"id":"{{ThirdId}}","activity_type":"indoor_ride","timezone":null,
                    "start_time":"2026-03-09T03:30:00+00:00","end_time":"2026-03-09T04:10:00Z",
-                   "name":"ride {{Connection.ApiKey}}","strava_activity_id":"../untrusted","average_hr":-10}]}
+                   "name":"ride {{Connection.ApiKey}}","strava_activity_id":"../untrusted","average_hr":-10,"max_hr":275}]}
                 """),
             _ => throw new InvalidOperationException(path)
         });
@@ -157,6 +157,7 @@ public sealed class EndurainClientTests
         Assert.Equal((1800d, 1900d, 5000d, 301d, 143d, 120d), (workout.ActiveSeconds, workout.ElapsedSeconds,
             workout.DistanceMeters, workout.Calories, workout.AverageBpm, workout.ElevationGainMeters));
         Assert.Equal((360d, 9d, 165d), (workout.PaceSecondsPerKm, workout.SpeedKph, workout.Cadence));
+        Assert.Equal(172, workout.MaxBpm);
         Assert.True(EndurainClient.Matches(run, Run));
         Assert.False(EndurainClient.Matches(run, Run with { Type = "BIKING" }));
         Assert.False(EndurainClient.Matches(run, Run with { DistanceMeters = 3000 }));
@@ -167,6 +168,7 @@ public sealed class EndurainClientTests
         Assert.Equal(1410, ride.Workout.StartMinute);
         Assert.Equal(2400, ride.Workout.DurationSeconds);
         Assert.Null(ride.Workout.AverageBpm);
+        Assert.Null(ride.Workout.MaxBpm);
         Assert.Null(ride.Name);
         Assert.Null(ride.Strava);
         var cached = JsonSerializer.Serialize(rows);

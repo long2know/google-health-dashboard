@@ -1,4 +1,4 @@
-import { clockLabel, type Workout } from './exercise.ts';
+import { clockLabel, workoutPace, type Workout } from './exercise.ts';
 
 export const mileMeters = 1609.344;
 
@@ -24,6 +24,20 @@ export function elapsedLabel(seconds: number | null | undefined) {
   if (seconds == null) return null;
   const n = Math.round(seconds);
   return n < 3600 ? clockLabel(n) : `${Math.floor(n / 3600)}:${clockLabel(n % 3600).padStart(5, '0')}`;
+}
+
+export function workoutHighlights(workout: Workout, miles: boolean, pulse = workout.endurainAverageBpm ?? workout.averageBpm,
+  peak = workout.maxBpm) {
+  return [
+    ['Distance', workoutDistance(workout.distanceMeters, miles), 'activity'],
+    ['Time', elapsedLabel(workout.activeSeconds ?? workout.elapsedSeconds), 'ink'],
+    ['Avg pace', paceLabel(workoutPace(workout), miles), 'distance'],
+    ['Avg heart rate', pulse == null ? null : `${Math.round(pulse)} bpm`, 'heart'],
+    peak != null ? ['Max heart rate', `${Math.round(peak)} bpm`, 'heart']
+      : workout.elevationGainMeters != null ? ['Elevation gain', altitudeLabel(workout.elevationGainMeters, miles), 'teal']
+      : ['Steps', workout.steps?.toLocaleString('en-US'), 'teal'],
+    ['Calories', workout.calories == null ? null : `${Math.round(workout.calories)} kcal`, 'zone'],
+  ] as const;
 }
 
 export function activityName(type: string) {

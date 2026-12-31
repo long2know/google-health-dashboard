@@ -259,6 +259,13 @@ export interface HistoryProgress {
   workoutDays: number;
   completeStreams: number;
   streams: number;
+  current?: { from: string; through: string; streams: string[] } | null;
+}
+
+export function historyPercent(progress: HistoryProgress) {
+  if (!progress.total) return 0;
+  if (progress.checked >= progress.total) return 100;
+  return Math.min(99.9, Math.round(1000 * progress.checked / progress.total) / 10);
 }
 
 export interface HealthData {
@@ -291,9 +298,10 @@ export interface SyncAttempt {
   durationMs: number;
   windowDays?: number | null;
   historyDaysRead?: number | null;
+  newChecks?: number | null;
   retries?: number;
   completedStreams?: number | null;
-  issues: { operation: string; status: number | null; reason: string }[];
+  issues: { operation: string; status: number | null; reason: string; from?: string | null; through?: string | null }[];
 }
 
 export interface Dashboard extends HealthData {
@@ -486,7 +494,7 @@ export function syncLabel(dashboard: Dashboard): string {
   const prefix = partialSync ? 'Partial sync · Last full sync ' : 'Last synced ';
   const progress = dashboard.historyProgress;
   const remaining = progress && progress.checked < progress.total && !partialSync
-    ? ` · History ${Math.floor(100 * progress.checked / progress.total)}%` : '';
+    ? ` · History ${historyPercent(progress)}%` : '';
   return prefix + date.toLocaleString('en-US', {
     timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
   }) + remaining;

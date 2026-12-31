@@ -9,9 +9,9 @@ import { ActivityLinks, ActivityShortcuts } from './ActivityLinks.tsx';
 import { Measurements } from './ExercisePanel.tsx';
 import { dateLabel, type HealthData } from './health.ts';
 import {
-  workoutPace, workoutShortcuts, workoutSource, type EndurainActivity, type WorkoutEntry, type WorkoutLinks, type WorkoutSample,
+  workoutShortcuts, workoutSource, type EndurainActivity, type WorkoutEntry, type WorkoutLinks, type WorkoutSample,
 } from './exercise.ts';
-import { altitudeLabel, elapsedLabel, paceLabel, speedLabel, workoutDistance, workoutTitle } from './workoutFormat.ts';
+import { altitudeLabel, elapsedLabel, speedLabel, workoutDistance, workoutHighlights, workoutTitle } from './workoutFormat.ts';
 import { hasEndurainDetail, loadWorkoutDetail, sampleWorkoutDetail, type WorkoutDetail } from './workoutDetail.ts';
 import { hasWorkoutCharts, workoutClock, workoutHeart, type WorkoutHeart } from './workoutCharts.ts';
 import { WorkoutCharts } from './WorkoutCharts.tsx';
@@ -27,20 +27,15 @@ interface Props {
   saveLinks: (id: string, links: WorkoutLinks) => Promise<void>;
 }
 
-function Highlights({ workout: w, detail, miles }: { workout: WorkoutEntry; detail?: WorkoutDetail; miles: boolean }) {
-  const pace = workoutPace(w);
-  const pulse = detail?.endurain?.averageBpm ?? w.averageBpm;
-  const peak = detail?.maxBpm;
-  const rows = [
-    ['Distance', workoutDistance(w.distanceMeters, miles), 'activity'],
-    ['Time', elapsedLabel(w.activeSeconds ?? w.elapsedSeconds), 'ink'],
-    ['Avg pace', paceLabel(pace, miles), 'distance'],
-    ['Avg heart rate', pulse == null ? null : `${Math.round(pulse)} bpm`, 'heart'],
-    peak != null ? ['Max heart rate', `${Math.round(peak)} bpm`, 'heart']
-      : w.elevationGainMeters != null ? ['Elevation gain', altitudeLabel(w.elevationGainMeters, miles), 'teal']
-      : ['Steps', w.steps?.toLocaleString('en-US'), 'teal'],
-    ['Calories', w.calories == null ? null : `${Math.round(w.calories)} kcal`, 'zone'],
-  ];
+function Highlights({ rows, compact }: { rows: ReturnType<typeof workoutHighlights>; compact?: boolean }) {
+  if (compact) return (
+    <span className="workout-row-stats">
+      {rows.map(([label, value, color]) => <span key={label}>
+        <span>{label}</span>
+        <b style={{ color: value != null ? `var(--${color})` : undefined }}>{value ?? '—'}</b>
+      </span>)}
+    </span>
+  );
   return (
     <dl className="workout-highlights">
       {rows.map(([label, value, color]) => <div key={label}>
@@ -133,6 +128,7 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
   const title = activity?.name ?? (googleOnly ? null : w.endurainName) ?? workoutTitle(w);
   const time = `${String(Math.floor(w.startMinute / 60)).padStart(2, '0')}:${String(w.startMinute % 60).padStart(2, '0')}`;
   const when = `${dateLabel(w.date, { day: 'numeric', month: 'short', year: 'numeric' })} · ${time}`;
+  const start = workoutClock(w.startMinute);
   const Icon = w.isRun ? Run24Regular : w.type.includes('WALK') ? Steps24Regular
     : /BIK|CYCL/.test(w.type) ? VehicleBicycle24Regular : w.type.includes('SWIM') ? SwimmingPool24Regular
     : /STRENGTH|WEIGHT/.test(w.type) ? Dumbbell24Regular : Sport24Regular;
@@ -171,19 +167,24 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
     <button type="button" className="workout-heading" aria-haspopup="dialog" onClick={() => setOpen(true)}>
       <span className="exercise-icon" data-run={w.isRun}><Icon /></span>
       <span className="exercise-activity">
-        {compact && <time dateTime={`${w.date}T${time}`}>{dateLabel(w.date, { weekday: 'short', month: 'short', day: 'numeric' })}</time>}
+        {compact && <time dateTime={`${w.date}T${time}`}>{dateLabel(w.date, { weekday: 'short', month: 'short', day: 'numeric' })}
+          <span className="workout-start"> · {start}</span>
+        </time>}
         <strong>{title}{w.hasGps && <span className="exercise-gps"><Map16Regular /> GPS</span>}</strong>
         {!compact && <time dateTime={`${w.date}T${time}`}>{when}{activity?.location && ` · ${activity.location}`}</time>}
         {badge}
       </span>
-      {compact && <span className="exercise-brief">
-        {[workoutClock(w.startMinute), elapsedLabel(w.activeSeconds ?? w.elapsedSeconds), workoutDistance(w.distanceMeters, miles)]
-          .filter(Boolean).join(' · ')}
-      </span>}
+      {compact && <>
+        <span className="exercise-brief">
+          {[start, elapsedLabel(w.activeSeconds ?? w.elapsedSeconds), workoutDistance(w.distanceMeters, miles)].filter(Boolean).join(' · ')}
+        </span>
+        <Highlights compact rows={workoutHighlights(w, miles)} />
+      </>}
       <ChevronRight20Regular />
     </button>
   );
-  const highlights = <Highlights workout={w} detail={detail} miles={miles} />;
+  const highlights = <Highlights rows={workoutHighlights(w, miles, googleOnly ? w.averageBpm ?? null : activity?.averageBpm ?? undefined,
+    detail?.maxBpm ?? (googleOnly ? null : w.maxBpm))} />;
   const loading = <output>Loading workout…</output>;
   const noMap = <p>{w.hasGps === false ? 'No GPS recorded' : 'No GPS track available for this workout.'}</p>;
 
