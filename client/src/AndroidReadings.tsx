@@ -13,6 +13,8 @@ const groups: [string, AndroidKey[]][] = [
 const keys = Object.keys(androidMetrics) as AndroidKey[];
 
 interface Props {
+  open: boolean;
+  setOpen: (open: boolean) => void;
   days: Day[];
   date: string;
   preview: boolean;
@@ -20,8 +22,7 @@ interface Props {
   explore: (key: AndroidKey) => void;
 }
 
-export function PhoneReadings({ days, date, preview, save, explore }: Props) {
-  const [open, setOpen] = useState(false);
+export function PhoneReadings({ days, date, preview, save, explore, open, setOpen }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const day = days.find(row => row.date === date);
@@ -81,7 +82,7 @@ export function PhoneReadings({ days, date, preview, save, explore }: Props) {
         {target && ` · Target ${target.weeklyLoadMin}–${target.weeklyLoadMax}`} · {loads.length} of {week.length} days entered</p>}
       {day?.cardioLoad != null && day.workoutLoad != null &&
         <p>Outside workouts: <strong>{(day.cardioLoad - day.workoutLoad).toLocaleString()}</strong> load</p>}
-      <Dialog open={open} onOpenChange={(_, d) => { if (!saving) setOpen(d.open); }}>
+      <Dialog open={open} onOpenChange={(_, d) => { if (!saving) { setError(null); setOpen(d.open); } }}>
         <DialogSurface className="connection-panel setup-panel">
           <form onSubmit={submit}>
             <DialogBody>
@@ -109,7 +110,7 @@ export function PhoneReadings({ days, date, preview, save, explore }: Props) {
                 {error && <p className="error-text" role="alert">{error}</p>}
               </DialogContent>
               <DialogActions>
-                <Button onClick={() => setOpen(false)} disabled={saving}>Cancel</Button>
+                <Button onClick={() => { setError(null); setOpen(false); }} disabled={saving}>Cancel</Button>
                 <Button type="submit" appearance="primary" disabled={saving}>Save values</Button>
               </DialogActions>
             </DialogBody>

@@ -3,8 +3,8 @@ using System.Text.Json;
 
 namespace GoogleHealthDashboard;
 
-internal sealed class GoogleHealthAccessException(HttpStatusCode status, string operation, string reason)
-    : HttpRequestException($"Google Health {operation}: HTTP {(int)status}, {reason}.", null, status)
+internal sealed class GoogleHealthAccessException(HttpStatusCode? status, string operation, string reason)
+    : HttpRequestException($"Google Health {operation}: {reason}.", null, status)
 {
     internal string Operation { get; } = operation;
     internal string Reason { get; } = reason;
@@ -27,7 +27,9 @@ internal sealed class GoogleHealthAccessException(HttpStatusCode status, string 
         "DISALLOWED_OAUTH_SCOPES" => "Google rejected the combination of permissions. Reconnect using a Google OAuth client dedicated to Health.",
         "API_PRIVATE_PREVIEW_ACCESS_DENIED" => "Google reports that this account is not eligible for the requested feature.",
         "RATE_LIMIT_EXCEEDED" => "Google's request limit was reached. Try syncing later.",
-        "TIMEOUT" => "Google took too long to return the samples. Other readings are still available.",
+        "TIMEOUT" => "A Google request timed out. Previously synced readings were kept.",
+        "SYNC_DEADLINE" => "The overall sync time limit was reached. Completed reads were saved and remaining readings were kept.",
+        "NETWORK_ERROR" or "HTTP_ERROR" => "Google Health was temporarily unavailable. Previously synced readings were kept.",
         "UNAVAILABLE_STREAM" => "Google did not accept this data request. Other supported metrics can still sync.",
         "INVALID_RESPONSE" => "This metric returned an unexpected format. Check Sync history and try again later.",
         _ => "Check that the same personal account is active in the Google Health mobile app and that Google Health API is enabled for this OAuth client."

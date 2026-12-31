@@ -18,14 +18,14 @@ const themes = {
   light: { ...createLightTheme(brand), ...common, colorNeutralForeground1: '#162e2b' },
   dark: {
     ...createDarkTheme(brand), ...common,
-    colorNeutralBackground1: '#2b2631', colorNeutralBackground2: '#352f3b',
-    colorNeutralBackground1Hover: '#403949', colorNeutralBackground1Pressed: '#51465c',
-    colorNeutralForeground1: '#fff8f1', colorNeutralForeground2: '#d7cdd9',
-    colorNeutralStroke1: '#655a6b', colorNeutralStroke2: '#504655',
-    colorSubtleBackgroundHover: '#3e3747', colorSubtleBackgroundPressed: '#4a4153',
-    colorBrandBackground: '#80e6c6', colorBrandBackgroundHover: '#a1f1d9',
-    colorBrandBackgroundPressed: '#5bc9a9', colorNeutralForegroundOnBrand: '#0c3029',
-    colorBrandForegroundLink: '#80e6c6', colorBrandForegroundLinkHover: '#a1f1d9',
+    colorNeutralBackground1: '#202123', colorNeutralBackground2: '#2b2e30',
+    colorNeutralBackground1Hover: '#313537', colorNeutralBackground1Pressed: '#41474a',
+    colorNeutralForeground1: '#e8e9e9', colorNeutralForeground2: '#c0c5c7',
+    colorNeutralStroke1: '#555b5f', colorNeutralStroke2: '#3b4044',
+    colorSubtleBackgroundHover: '#303537', colorSubtleBackgroundPressed: '#41474a',
+    colorBrandBackground: '#a7c9ff', colorBrandBackgroundHover: '#c4dcff',
+    colorBrandBackgroundPressed: '#8bb6f9', colorNeutralForegroundOnBrand: '#052c55',
+    colorBrandForegroundLink: '#8ec9f9', colorBrandForegroundLinkHover: '#aed5ff',
   },
 };
 const options = [

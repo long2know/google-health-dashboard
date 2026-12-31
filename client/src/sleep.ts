@@ -2,6 +2,7 @@ import type { Day } from './health.ts';
 
 export const stageLabels = {
   AWAKE: 'Awake', REM: 'REM', LIGHT: 'Light', DEEP: 'Deep', RESTLESS: 'Restless', ASLEEP: 'Asleep',
+  SHORT_AWAKE: 'Brief awakenings',
 } as const;
 export type SleepStage = keyof typeof stageLabels;
 export type SleepBand = { type: SleepStage; start: number; end: number };
@@ -14,8 +15,19 @@ export interface SleepDetails {
     processing: boolean;
     restlessMinutes: number | null;
     stages: SleepBand[] | null;
+    shortAwakenings?: SleepBand[] | null;
   }) | null;
   otherSleeps?: (SleepTimes & { minutes: number | null })[] | null;
+}
+
+export function sleepSummary(day: Day, sleepTarget?: number) {
+  const session = day.sleepSession;
+  const score = day.sleepScore != null ? { metric: 'sleepScore' as const, value: day.sleepScore }
+    : day.sleepIndex != null ? { metric: 'sleepIndex' as const, value: day.sleepIndex } : null;
+  const minutes = session || day.mainSleepMinutes != null ? day.mainSleepMinutes : day.sleepMinutes;
+  const goalMet = !session?.nap && !session?.processing && day.mainSleepMinutes != null
+    && sleepTarget != null && sleepTarget > 0 ? day.mainSleepMinutes >= sleepTarget : null;
+  return { score, minutes: minutes ?? null, goalMet };
 }
 
 type StageReadings = Pick<Day, 'sleepSession' | 'timeInBedMinutes' | 'mainSleepMinutes' | 'awakeMinutes'
@@ -24,14 +36,39 @@ type StageReadings = Pick<Day, 'sleepSession' | 'timeInBedMinutes' | 'mainSleepM
 export function stageBreakdown(day: StageReadings) {
   const session = day.sleepSession;
   const inBed = day.timeInBedMinutes;
-  const stages: [SleepStage, number | null | undefined][] = session?.classic
-    ? [['AWAKE', day.awakeMinutes], ['RESTLESS', session.restlessMinutes], ['ASLEEP', day.mainSleepMinutes]]
-    : [['AWAKE', day.awakeMinutes], ['REM', day.remMinutes], ['LIGHT', day.lightMinutes], ['DEEP', day.deepMinutes]];
+  const recorded = (type: SleepStage) => session?.stages?.some(s => s.type === type);
+  const stages: [SleepStage, number | null | undefined][] = [['AWAKE', day.awakeMinutes]];
+  if (session?.restlessMinutes != null || recorded('RESTLESS')) stages.push(['RESTLESS', session?.restlessMinutes]);
+  const staged = !session?.classic || recorded('REM') || recorded('LIGHT') || recorded('DEEP');
+  if (staged) stages.push(['REM', day.remMinutes], ['LIGHT', day.lightMinutes], ['DEEP', day.deepMinutes]);
+  if (!staged || recorded('ASLEEP')) stages.push(['ASLEEP', day.mainSleepMinutes]);
   return stages.map(([type, minutes]) => ({
     type,
     minutes: minutes ?? null,
     percent: inBed != null && inBed > 0 && minutes != null && minutes <= inBed ? Math.round(100 * minutes / inBed) : null,
   }));
+}
+
+export function sleepTimeline(day: StageReadings) {
+  const stages = day.sleepSession?.stages;
+  if (!stages?.length) return null;
+  const length = Math.max(day.timeInBedMinutes ?? 0, stages.at(-1)!.end);
+  const rows = stageBreakdown(day).filter(row => row.minutes != null || stages.some(s => s.type === row.type));
+  const brief = day.sleepSession?.shortAwakenings?.filter(s => s.start >= 0 && s.end > s.start && s.end <= length) ?? [];
+  if (brief.length) rows.splice(rows[0]?.type === 'AWAKE' ? 1 : 0, 0, {
+    type: 'SHORT_AWAKE', minutes: brief.reduce((sum, s) => sum + s.end - s.start, 0), percent: null,
+  });
+  const rowOf = (band: SleepBand) => rows.findIndex(row => row.type === band.type);
+  const bands = stages.map((band, i) => {
+    const previous = stages[i - 1];
+    const next = stages[i + 1];
+    return {
+      ...band, row: rowOf(band),
+      from: previous?.end === band.start ? rowOf(previous) : null,
+      to: next?.start === band.end ? rowOf(next) : null,
+    };
+  });
+  return { length, rows, bands, brief };
 }
 
 export function sleepInterruptions(stages?: SleepBand[] | null) {
@@ -48,6 +85,17 @@ export function sleepInterruptions(stages?: SleepBand[] | null) {
 export function sleepClock(local: string) {
   const hours = Number(local.slice(11, 13));
   return `${hours % 12 || 12}:${local.slice(14, 16)} ${hours < 12 ? 'AM' : 'PM'}`;
+}
+
+export function sleepTimeAt({ bedtime, wakeTime }: SleepTimes, length: number, minute: number) {
+  if (minute === 0) return bedtime;
+  if (minute === length) return wakeTime;
+  if (!bedtime) return null;
+  const start = Date.parse(`${bedtime}Z`);
+  const end = Date.parse(`${wakeTime}Z`);
+  // Elapsed and wall-clock time can differ across an offset change. Only the endpoints are known then.
+  if (!(start < end) || Math.abs((end - start) / 60_000 - length) >= 1) return null;
+  return new Date(start + (end - start) * minute / length).toISOString().slice(0, 19);
 }
 
 export function sleepSchedule(days: (SleepDetails & { date: string })[], dates: string[]) {

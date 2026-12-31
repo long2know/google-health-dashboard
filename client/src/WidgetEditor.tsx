@@ -3,7 +3,7 @@ import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface
 import { ArrowDown20Regular, ArrowUp20Regular, Dismiss20Regular } from '@fluentui/react-icons';
 import { errorText } from './api.ts';
 import { endurainBaseUrl } from './exercise.ts';
-import { goals, hasWorkoutWidget, initialLayout, matchingMetrics, panelKeys, sections, setWorkoutWidget } from './dashboard.ts';
+import { goals, hasMetric, hasWorkoutWidget, initialLayout, matchingMetrics, missingGrant, panelKeys, sections, setWorkoutWidget } from './dashboard.ts';
 import { metrics, permissions, type HealthData, type Layout, type Metric, type Section } from './health.ts';
 
 interface EditorProps {
@@ -34,7 +34,7 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
   const [error, setError] = useState<string | null>(null);
   const matches = matchingMetrics(query);
   const goal = goals.find(g => g.metric === layout.primary) ?? goals[0]!;
-  const shared = (key: Metric) => data.grants.includes(metrics[key].grant);
+  const shared = (key: Metric) => hasMetric(key, data.grants);
 
   function move(index: number, delta: number) {
     const next = selected.slice();
@@ -66,7 +66,8 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
           Customize {sections[section]}
         </DialogTitle>
         <DialogContent className="panel-content">
-          <p>Choose and arrange your key metrics. {connect ? 'Your layout and goals are saved to your account, not Google.' : 'Preview changes end when you exit.'}</p>
+          <p>Choose and arrange your key metrics. {section === 'today' && 'The first three appear beside the ring. '}
+            {connect ? 'Your layout and goals are saved to your account, not Google.' : 'Preview changes end when you exit.'}</p>
           {section !== 'fitness' && (
             <label className="widget-workouts">
               <input type="checkbox" checked={hasWorkoutWidget(section, layout)}
@@ -133,6 +134,10 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
                 <input type="number" required min={1} max={1440} value={layout.sleepTarget || ''}
                   onChange={e => setLayout({ ...layout, sleepTarget: Number(e.target.value) })} />
               </label>
+              <label>Weekly cardio goal (optional)
+                <input type="number" min={1} max={100000} placeholder="Four-week baseline" value={layout.weeklyCardioTarget ?? ''}
+                  onChange={e => setLayout({ ...layout, weeklyCardioTarget: e.target.value ? Number(e.target.value) : null })} />
+              </label>
               <label>Food goal (kcal, optional)
                 <input type="number" min={1} max={100000} value={layout.foodTarget ?? ''}
                   onChange={e => setLayout({ ...layout, foodTarget: e.target.value ? Number(e.target.value) : null })} />
@@ -171,7 +176,7 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
                     <input type="checkbox" checked={selected.includes(key)} onChange={() => toggle(key)} />
                     <span>{metrics[key].label}
                       {metrics[key].grant === 'android' ? <small>Manual · From Android</small>
-                        : !shared(key) && <small>Needs {permissions[metrics[key].grant].name} access</small>}
+                        : !shared(key) && <small>Needs {permissions[missingGrant(key, data.grants)!].name} access</small>}
                     </span>
                   </label>
                 ))}

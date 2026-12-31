@@ -9,11 +9,14 @@ const outcomes = {
   failed: { label: 'Failed', Icon: ErrorCircle20Regular },
 };
 
+const duration = (ms: number) => ms < 1000 ? `${ms} ms` :
+  ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)}m ${Math.floor(ms / 1000) % 60}s`;
+
 export function SyncHistory({ dashboard }: { dashboard: Dashboard }) {
   const [issuesOnly, setIssuesOnly] = useState(false);
   const history = dashboard.syncHistory ?? [];
   if (!history.length) {
-    return <p>No sync attempts recorded yet. Use <strong>Sync now</strong> to start one.</p>;
+    return dashboard.syncRunning ? <output>Sync in progress…</output> : <p>No sync attempts recorded yet. Use <strong>Sync now</strong> to start one.</p>;
   }
   const visible = issuesOnly ? history.filter(entry => entry.outcome !== 'success') : history;
   const time = new Intl.DateTimeFormat('en-US', {
@@ -34,20 +37,26 @@ export function SyncHistory({ dashboard }: { dashboard: Dashboard }) {
         <span>Last {history.length} {history.length === 1 ? 'attempt' : 'attempts'} · {dashboard.timeZone}</span>
         <Checkbox label="Issues only" checked={issuesOnly} onChange={(_, data) => setIssuesOnly(!!data.checked)} />
       </div>
+      {dashboard.syncRunning && <output>Sync in progress. This list will update when it finishes.</output>}
       {visible.length === 0 && <output>No issues in recent syncs.</output>}
       <ol className="sync-history">
-        {visible.map(({ at, trigger, outcome, durationMs, issues }, i) => {
+        {visible.map(({ at, trigger, outcome, durationMs, issues, windowDays, retries, completedStreams }, i) => {
           const { label, Icon } = outcomes[outcome];
           return (
             <li key={`${at}-${i}`} data-outcome={outcome}>
               <div className="attempt">
                 <strong><Icon />{label}</strong>
                 <time dateTime={at}>{time.format(new Date(at))}</time>
-                <span>{trigger === 'scheduled' ? 'Scheduled' : 'On demand'} · {durationMs.toLocaleString()} ms</span>
+                <span title={`${durationMs.toLocaleString()} ms`}>{trigger === 'scheduled' ? 'Scheduled' : 'On demand'} · {duration(durationMs)}</span>
               </div>
+              {(windowDays != null || !!retries) && <p className="attempt-detail">
+                {[windowDays && `${windowDays} days`, completedStreams != null && `${completedStreams} streams updated`,
+                  retries && `${retries} ${retries === 1 ? 'retry' : 'retries'}`].filter(Boolean).join(' · ')}
+              </p>}
               {issues.map(({ operation, status, reason }, j) => (
                 <div key={`${operation}-${j}`} className="sync-issue">
                   {operation} · {status != null && `HTTP ${status} · `}<code>{reason}</code>
+                  {reason === 'SYNC_DEADLINE' && ' · Overall time limit, not a single metric'}
                 </div>
               ))}
             </li>

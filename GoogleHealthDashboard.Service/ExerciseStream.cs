@@ -35,7 +35,7 @@ internal sealed record WorkoutSplit(double? ActiveSeconds, double? ElapsedSecond
 
 internal sealed partial class GoogleHealthClient
 {
-    internal async Task ReadExerciseAsync(string accessToken, DateOnly start, DateOnly end, HealthDay[] days,
+    internal async Task<Func<HealthDay, HealthDay>> ReadExerciseAsync(string accessToken, DateOnly start, DateOnly end,
         CancellationToken ct)
     {
         // The availability flag is part of the summary. GPS tracks are a separate, on-demand read.
@@ -50,7 +50,7 @@ internal sealed partial class GoogleHealthClient
             "splitSummaries" + splitFields + ",splits" + splitFields + "))";
         var filter = FormattableString.Invariant($"exercise.interval.civil_start_time >= \"{start:yyyy-MM-dd}\" AND exercise.interval.civil_start_time < \"{end:yyyy-MM-dd}\"");
         var url = $"users/me/dataTypes/exercise/dataPoints:reconcile?filter={Uri.EscapeDataString(filter)}&pageSize=25&fields={fields}";
-        var sessions = new List<WorkoutSummary>?[days.Length];
+        var sessions = new List<WorkoutSummary>?[end.DayNumber - start.DayNumber];
         var seen = new HashSet<(DateTimeOffset Start, DateTimeOffset? End, string Type)>();
         var ids = new HashSet<string>(StringComparer.Ordinal);
         await ReadPagesAsync<ExercisePoint>(accessToken, token => GetPage(url, token), point =>
@@ -69,10 +69,10 @@ internal sealed partial class GoogleHealthClient
             });
         }, ct);
 
-        for (var i = 0; i < days.Length; i++)
+        return day =>
         {
-            var workouts = sessions[i]?.OrderByDescending(w => w.StartMinute).ToArray();
-            days[i] = days[i] with
+            var workouts = sessions[day.Date.DayNumber - start.DayNumber]?.OrderByDescending(w => w.StartMinute).ToArray();
+            return day with
             {
                 Workouts = workouts,
                 WorkoutCount = workouts?.Length,
@@ -91,7 +91,7 @@ internal sealed partial class GoogleHealthClient
                     if (select(workout) is { } value) sum = Value((sum ?? 0) + value);
                 return sum;
             }
-        }
+        };
     }
 
     private static double? ExerciseSeconds(string? duration)

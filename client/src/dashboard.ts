@@ -8,10 +8,11 @@ import { withEstimates } from './estimates.ts';
 export const sections = { today: 'Today', fitness: 'Fitness', sleep: 'Sleep', health: 'Health' } as const;
 
 export const defaultPanels: Record<Section, Metric[]> = {
-  today: ['steps', 'distanceMeters', 'activeZoneMinutes', 'mainSleepMinutes', 'restingBpm', 'hrvMs'],
-  fitness: ['steps', 'totalCalories', 'activeZoneMinutes', 'distanceMeters', 'floors', 'vo2Max'],
+  today: ['steps', 'estimatedReadiness', 'mainSleepMinutes', 'distanceMeters', 'activeZoneMinutes', 'restingBpm'],
+  fitness: ['weeklyCardio', 'totalCalories', 'restingBpm', 'hrvMs', 'steps', 'activeZoneMinutes', 'distanceMeters', 'floors', 'vo2Max'],
   sleep: ['mainSleepMinutes', 'timeInBedMinutes', 'sleepEfficiency', 'remMinutes', 'lightMinutes', 'deepMinutes'],
-  health: ['restingBpm', 'hrvMs', 'respiratoryRate', 'oxygenPercent', 'skinTemperatureDelta', 'weightKg'],
+  health: ['averageBpm', 'weeklyCardio', 'restingBpm', 'hrvMs', 'oxygenPercent', 'activeZoneMinutes',
+    'vo2Max', 'weightKg', 'totalCalories', 'foodCalories', 'respiratoryRate', 'skinTemperatureDelta'],
 };
 
 export const goals: { metric: Metric; value: number; unit: string }[] = [
@@ -54,9 +55,23 @@ export function panelKeys(section: Section, data: HealthData): Metric[] {
   const saved = data.layout?.panels[section]?.filter(k => Object.hasOwn(metrics, k));
   if (saved?.length) return saved;
   if (section !== 'today') return defaultPanels[section];
-  const shared = (key: Metric) => data.grants.includes(metrics[key].grant);
+  const shared = (key: Metric) => hasMetric(key, data.grants) && metrics[key].grant !== 'android';
   const candidates = [...new Set([...defaultPanels.today, ...metricKeys])];
   return candidates.filter(shared).slice(0, 6);
+}
+
+export function missingGrant(metric: Metric, grants: Grant[]): Grant | null {
+  const grant = metrics[metric].grant;
+  if (grant === 'android') return null;
+  if (!grants.includes(grant)) return grant;
+  if (metric === 'estimatedReadiness' && !grants.includes('sleep')) return 'sleep';
+  if (['estimatedCardioLoad', 'estimatedWorkoutLoad', 'weeklyLoadReference', 'weeklyCardio', 'loadRatio'].includes(metric)
+    && !grants.includes('metrics')) return 'metrics';
+  return null;
+}
+
+export function hasMetric(metric: Metric, grants: Grant[]) {
+  return missingGrant(metric, grants) === null;
 }
 
 export function offsetDate(date: string, days: number) {
@@ -80,7 +95,7 @@ export function chartDays(data: HealthData, layout: Layout): Day[] {
       sleepShortfall: day.mainSleepMinutes != null ? Math.max(0, layout.sleepTarget - day.mainSleepMinutes) : null,
     };
   });
-  return withEstimates(days, data.grants, layout.sleepTarget);
+  return withEstimates(days, data.grants, layout.sleepTarget, layout.weeklyCardioTarget);
 }
 
 export function matchingMetrics(query: string) {
@@ -112,6 +127,7 @@ export const metricNotes: Partial<Record<Metric, string>> = {
   weekSleepGap: 'The shortfall against seven nights of your sleep goal, offset by longer nights. Requires all seven nights. Not Google’s adaptive sleep debt.',
   estimatedCardioLoad: 'Local TRIMP estimate from minute heart rate during workouts or movement. Not Google Cardio Load. Depends on wear time and recorded heart zones.',
   estimatedWorkoutLoad: 'The part of estimated cardio load during recorded workouts. Already included in the daily estimate.',
+  weeklyCardio: 'Estimated load since Monday as a percentage of your optional weekly goal or four-week baseline. Missing days do not add load. This is not Google’s target.',
   weeklyLoadReference: 'Estimated weekly load based on the previous four calendar weeks, starting Monday. Needs 21 days with at least 12 hours of readings. Not a training prescription.',
   loadRatio: 'Last seven days of estimated load as a percentage of the preceding four-week baseline. Requires 7 days and 21 baseline days with at least 12 hours of readings. Not Google training status.',
   activeZoneMinutes: 'Google’s earned minutes already count vigorous and peak minutes twice. Actual time in zones is shown separately.',

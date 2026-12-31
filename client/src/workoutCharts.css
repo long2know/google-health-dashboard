@@ -59,3 +59,45 @@
   .workout-chart-plot text[data-minor='true'] { display: none; }
   .workout-chart-grid p { font-size: 12px; }
 }
+.workout-chart-grid .workout-history {
+  grid-column: 1 / -1;
+  border-radius: 26px;
+  padding: clamp(16px, 6cqi, 34px);
+}
+.workout-history figcaption { align-items: baseline; gap: 6px; }
+.workout-history figcaption::before { display: none; }
+.workout-history strong { font-size: clamp(38px, 14cqi, 52px); letter-spacing: -.04em; line-height: 1.08; }
+.workout-history figcaption span { color: var(--ink); font-size: 16px; font-weight: 700; }
+.workout-history figcaption small { margin-left: auto; font-size: 13px; color: var(--muted); }
+.workout-history-detail { display: grid; margin-top: 8px; }
+.workout-history-detail p {
+  grid-area: 1 / 1;
+  margin: 0;
+  font-size: clamp(14px, 4.5cqi, 16px);
+  line-height: 1.5;
+  color: var(--ink);
+}
+.workout-history-detail [aria-hidden='true'] { visibility: hidden; }
+.workout-history .workout-chart-plot {
+  height: clamp(166px, 52cqi, 242px);
+  margin: 24px 40px 36px 2px;
+}
+.workout-history .workout-chart-plot text { font-size: 12px; fill: var(--ink); }
+.workout-history-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  justify-content: center;
+  padding: 6px 0 0;
+  color: var(--ink);
+  font-size: 14px;
+}
+.workout-history-legend li { display: flex; align-items: center; gap: 6px; }
+.workout-history-legend svg { overflow: visible; }
+.workout-history-legend span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@container stream (max-width: 245px) {
+  .workout-history figcaption { flex-wrap: wrap; }
+  .workout-history figcaption small { order: -1; width: 100%; }
+  .workout-history .workout-chart-plot text { font-size: 11px; }
+}
+.workout-list .workout-heading .exercise-icon { border-radius: 50%; }

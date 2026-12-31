@@ -79,7 +79,7 @@ Google's [Testing status expires Health refresh tokens after seven days](https:/
 
 ### Optional Google data
 
-The original three permissions still cover activity, workout summaries, sleep, heart rate, vitals, weight, body measurements and local estimates. **Upgrading to 0.5.0:** keep your encryption key and volume. Choose **Sync now** once to refresh the full 90 days, including exact workout start times for matching and per-day [automatic estimates](#automatic-estimates). No new Google scope is needed for those features.
+The original three permissions still cover activity, workout summaries, sleep, heart rate, vitals, weight, body measurements and local estimates. **Upgrading to 0.6.0:** keep your encryption key, credentials, Compose settings and volume. Choose **Sync now** once for a full 90-day refresh, including recorded brief awakenings, workout start times and [automatic estimates](#automatic-estimates). No new Google scope or sign-in is needed for this update.
 
 For additional widgets, the operator first adds the desired scopes in **Data Access** in the same project. Then the user opens the account menu → **Reconnect Google Health**, checks only the additional categories they want and approves Google's prompt. Keep the categories you still want selected when reconnecting. If Google rejects an optional scope in your project, leave that category unchecked. Existing Google grants can be revoked under [Google Account connections](https://myaccount.google.com/connections).
 
@@ -95,9 +95,13 @@ For additional widgets, the operator first adds the desired scopes in **Data Acc
 
 Choose **System**, **Light** or **Dark** in the header. System follows live changes to the device theme. Light and Dark are remembered in this browser when local storage is available. On small screens the three choices use monitor, sun and moon icons. Cards reflow as the window changes size; select one to see its trend, choose a date range, and explore individual days with touch, the pointer or arrow keys.
 
-Use the arrows or calendar to select a day. Each tab uses that date, including its trailing charts. **All metrics** searches the complete catalog and opens a trend without changing the pinned cards. **Customize** adds, removes and reorders cards independently for each tab. Expand **Primary goal, activity hours & measurements** to adjust the daily target, active-hour window, sleep goal, optional height and food target. These are dashboard preferences, not imported Android goals.
+Use the arrows or calendar to select a day. Each tab uses that date, including its trailing charts. On phones, switch tabs in the bottom bar. **All metrics** searches the complete catalog and opens a trend without changing the pinned cards. **Customize** adds, removes and reorders cards independently for each tab. Existing selections stay in place. **Restore default metrics** loads the new defaults for that tab; then choose **Save dashboard**.
 
-The server requests Google Health v4 daily rollups and reconciled streams. The time zone at sign-in determines today's date and the hourly charts. Daily rollups use Google's civil dates. An on-demand sync refreshes up to 90 days, splitting heart rate, total energy and active minutes into at most 14 days per daily request. A scheduled sync normally revisits the most recent seven days to catch corrections. Set `GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES` to 15–1440 (default `60`) or `0` to disable scheduled sync.
+On **Today**, your first three cards appear beside the progress ring. Switch rings with the dots underneath: estimated weekly cardio when a target and data are available, your primary goal, or seven-day Active Zone Minutes. To set a weekly goal, expand **Customize → Primary goal, activity hours & measurements**. Otherwise the cardio ring uses the four-week baseline. **Log** opens manual readings, **Workouts** opens your activity history and **Data** searches the catalog. **This week’s best days** ranks only your own recorded days since Monday, never other users.
+
+The **Sleep** tab opens with tracked sleep, the score or local index, goal progress and the stage timeline. Google’s short awakenings appear on a separate amber lane when recorded; they can overlap stages and do not increase the awake total. Restlessness is shown only when explicitly reported. **Fitness** and **Health** include comparison charts; a local personal range is the min–max of at least seven readings from the prior 30 days, excluding the selected day. It is not a clinical range or Google's own baseline.
+
+The server requests Google Health v4 daily rollups and reconciled streams. The time zone at sign-in determines today's date and the hourly charts. Daily rollups use Google's civil dates. A first or on-demand sync refreshes up to 90 days, splitting heart rate, total energy and active minutes into at most 14 days per daily request. Scheduled syncs revisit the most recent seven days and extend the window after a longer gap. An earlier failure alone does **not** force another 90-day read. Set `GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES` to 15–1440 (default `60`) or `0` to disable scheduled sync.
 
 ## Workouts and route maps
 
@@ -142,7 +146,7 @@ The web app is an independent implementation. The reference was [Google Health (
 
 | View | Widgets and calculations |
 | --- | --- |
-| Today | The two Android home-screen concepts, **Primary Goal** and **Focus Metrics**, are web widgets here. Progress = recorded value ÷ personal target. The ring fills at 100%; the number can exceed it. Recovery signals compare sleep, resting HR and HRV with the previous 30 calendar days, excluding the selected day and missing readings. This is not a Google Readiness estimate. |
+| Today | Primary Goal, Focus Metrics, weekly progress, your best days, sleep, workouts and recovery. Progress = recorded value ÷ target. The ring fills at 100%; the number can exceed it. Recovery signals compare sleep, resting HR and HRV with the previous 30 calendar days, excluding the selected day and missing readings. |
 | Fitness | Daily activity, energy, floors, elevation gain, VO₂ max, hourly steps, personal heart zones, weekly progress, exercise calendar, workout filters, GPS maps, splits and running details. Workouts use the local start date; a day counts once even with multiple workouts. Prefer active time and reported pace, otherwise derive pace from speed or time/distance. No free-text notes. |
 | Sleep | Main session, naps, sleep stages with a scrubbable timeline, seven-day schedule, time in bed, latency, 30-day comparisons and time below a local sleep goal. Sleep belongs to its local wake date. Google’s main-session flag takes precedence; without it, prefer a non-nap, staged, longer session. **Sleep including naps** sums reported minutes asleep, not time in bed. |
 | Health | Hourly and daily heart rate, HRV, respiratory rate, SpO₂, skin temperature change, weight and body trends, glucose, energy intake, macro shares, hydration, mindful days/minutes and heart event counts. Local baseline = mean of available readings in the preceding 30 calendar days, not a clinical range. |
@@ -164,6 +168,7 @@ The web app is an independent implementation. The reference was [Google Health (
 | Local sleep index | Recorded sleep efficiency as a percentage × fraction of the local nightly goal reached (capped at 100%). Excludes naps and sessions still processing. |
 | Seven-night sleep gap | Seven times the nightly goal minus total main sleep for the week, floored at zero. Requires seven recorded nights. It isn't adaptive sleep debt. |
 | Estimated cardio and workout load | One-minute HR and step rollups with both Activity and Heart metrics access. The workout portion is already included in total load, not added to it. See below. |
+| Weekly cardio | Estimated daily loads since Monday, totaled before rounding down. The percentage uses the optional personal target or the weekly baseline. The chart leaves missing and future days blank. |
 | Weekly load baseline | The mean estimated daily load over the four complete Monday–Sunday weeks before this week, multiplied by seven. Requires at least 21 days with 720+ heart-rate minutes and a load estimate. The progress percentage uses floored weekly load divided by floored baseline. |
 | Training load vs baseline | Seven days of estimated load as a percentage of a nonzero weekly baseline from the preceding 28 days. Requires seven days with 720+ heart-rate minutes apiece and 21 such baseline days. When today has less than 12 hours of data, today's comparison ends yesterday. The scale uses 0%, 30%, 60%, 90%, 110% and 150% display boundaries; it does not claim that the watch assigned a training status. |
 
@@ -171,7 +176,7 @@ The web app is an independent implementation. The reference was [Google Health (
 
 ### Android-only values and limitations
 
-Of the 77 selectable metrics, 62 are Google readings or derived from them, and 15 are labeled **Manual**. Use **Today → From Android → Add values** to record exact phone values for the selected date. Clear a field and save to remove it. These entries are stored locally, never sent to Google and never substituted for a Google stream or local estimate. Preview edits are temporary.
+Of the 78 selectable metrics, 63 are Google readings or derived from them, and 15 are labeled **Manual**. Use **Today → Log** to record exact phone values for the selected date. Clear a field and save to remove it. These entries are stored locally, never sent to Google and never substituted for a Google stream or local estimate. Preview edits are temporary.
 
 The public API doesn't return the app's [Readiness](https://support.google.com/googlehealth/answer/14236710), [Sleep Score](https://support.google.com/googlehealth/answer/14236513) or [Cardio Load](https://support.google.com/googlehealth/answer/15402655). For phone scores you enter, Readiness is low below 30, moderate at 30–64 and high at 65 or above. Sleep Score is poor below 60, fair at 60–79, good at 80–89 and excellent at 90 or above. Manual weekly load sums your entries since Monday. Outside-workout load is total minus workout load. Other manual fields include the phone's target limits, sleep need and debt, body responses, daily cycling cadence, blood pressure, waist, bone mass and body water. Recorded workout cadence may be available in the activity detail.
 
@@ -198,9 +203,13 @@ A separate static DEX pass on the same APK traced supplied sleep period and sche
 
 ## Sync history and troubleshooting
 
-Open **Sync history** beside **Sync now** to see your last 20 attempts, newest first. It shows when each attempt started, whether it was on demand (including after sign-in) or scheduled, elapsed time, and counts of successes, partial syncs and failures. Select **Issues only** to find failures even after a successful retry. Each issue lists the operation, HTTP status if available and a safe reason code. History starts with the first sync on version 0.2.0 or later.
+Open **Sync history** beside **Sync now** (the clock and circular arrow icons on a phone) to see your last 20 attempts, newest first. Each entry shows trigger, time, duration and any errors. New entries also show the window size, completed streams and retries where applicable. Select **Issues only** to find failures even after a successful retry. Each issue lists the operation, HTTP status if available and a safe reason code.
 
-If Google denies an individual metric, the dashboard keeps its previous values and updates permitted metrics. A partial sync does not move the last full sync time. A project-wide failure keeps the last successful charts. Fix the cause, then choose **Sync now**.
+Sync runs on the server, with one job per account. **Sync now** joins an active job instead of creating a duplicate. The browser can show cached data, reload or close while the job runs. It checks a small status endpoint and refreshes the dashboard on completion. A manual `POST /api/sync` can return `202` with `syncRunning: true`; check `GET /api/sync/status` and then reload `GET /api/dashboard`. All paths are under the configured mount. No increase to the nginx timeout is required.
+
+Up to three independent streams are fetched concurrently. Each is applied only after all its pages succeed. A transient network failure, timeout, or retriable Google error gets one retry with backoff for that request, not a restart of the full history. Access denials and revoked grants are not retried this way. A partial sync saves completed streams, preserves the other cached readings and does not move the last full sync time. An account-wide authorization failure keeps the last successful charts. After resolving a problem use **Sync now** to refresh older history as well.
+
+Defaults: **30 seconds per Google request** and **240 seconds for the sync**. The new defaults work with existing Compose services. The included Compose file supports `GOOGLE_HEALTH_DASHBOARD_GOOGLE_TIMEOUT_SECONDS` (5–120) and `GOOGLE_HEALTH_DASHBOARD_SYNC_TIMEOUT_SECONDS` (30–900). For a custom Compose file the corresponding `environment` keys are `GoogleHealthDashboard__Google__TimeoutSeconds` and `GoogleHealthDashboard__SyncTimeoutSeconds`. The request timeout must be shorter than the sync deadline. Recreate the service after changing these settings.
 
 | Symptom | What to do |
 | --- | --- |
@@ -210,7 +219,9 @@ If Google denies an individual metric, the dashboard keeps its previous values a
 | `redirect_uri_mismatch` | Check the exact external scheme, host, mount and `/oauth/google/callback` path in the web client. Do not include the Docker port or a trailing slash. |
 | Sign-in unavailable or account denied | Check all four credential/access settings, the dashboard email allowlist, and Google's **Audience → Test users**. Recreate the container after an `.env` change. |
 | Container exits with an `EncryptionKey` error | Use a 32-byte key (64 hex characters or Base64). Hex requires 0.1.1 or newer. Use the original key for an existing database. |
-| `RECONNECT_REQUIRED`, `RATE_LIMIT_EXCEEDED` or `TIMEOUT` | Reconnect for expired access. For a rate limit or timeout, wait and retry rather than repeatedly signing in. |
+| `TIMEOUT` | A particular Google request took too long. Check the operation shown. If this happens repeatedly, check connectivity from the container to Google Health and OAuth. It doesn't by itself mean access expired. |
+| `SYNC_DEADLINE` | The whole sync ran out of time. Earlier releases could report this as a `TIMEOUT` against whichever metric was active at 60 seconds. Check completed streams and retry counts before changing limits. |
+| `RECONNECT_REQUIRED` or `RATE_LIMIT_EXCEEDED` | Reconnect for expired access. For a rate limit, let Google’s quota recover before requesting another sync. |
 
 For the operator, sign-in failures and failed sync operations also produce warnings in the container logs:
 

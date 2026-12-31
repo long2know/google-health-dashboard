@@ -37,9 +37,10 @@ internal static class Program
         services.AddSingleton<AccountStore>();
         services.AddSingleton<GoogleTokens>();
         services.AddSingleton<HealthAccounts>();
-        services.AddHostedService<SyncWorker>();
-        RegisterClient(services, "oauth", "https://oauth2.googleapis.com/");
-        RegisterClient(services, "health", "https://health.googleapis.com/v4/");
+        services.AddSingleton<SyncWorker>();
+        services.AddHostedService(provider => provider.GetRequiredService<SyncWorker>());
+        RegisterClient(services, "oauth", "https://oauth2.googleapis.com/", settings);
+        RegisterClient(services, "health", "https://health.googleapis.com/v4/", settings);
         services.AddHttpClient("endurain", client =>
         {
             client.Timeout = TimeSpan.FromSeconds(12);
@@ -116,8 +117,16 @@ internal static class Program
             </html>
             """, "text/html; charset=utf-8"));
         app.MapGet("/api/version", () => new { version = HealthAccounts.Version });
-        app.MapGet("/api/dashboard", (HttpContext context, HealthAccounts accounts) =>
-            accounts.View(DashboardUser.From(context.User, settings)));
+        app.MapGet("/api/dashboard", (HttpContext context, HealthAccounts accounts, SyncWorker worker) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            return accounts.View(user, syncRunning: user != null && worker.IsRunning(user.Owner));
+        });
+        app.MapGet("/api/sync/status", (HttpContext context, SyncWorker worker) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            return new { syncRunning = user != null && worker.IsRunning(user.Owner) };
+        });
         app.MapPost("/api/google/connect", GoogleSignIn.Start);
         app.MapPost("/api/workouts/route", (HttpContext context, HealthAccounts accounts, WorkoutRequest request) =>
             GoogleWorkoutAsync(context, accounts, settings, request, false));
@@ -182,13 +191,16 @@ internal static class Program
             await context.SignOutAsync();
             return Results.Ok();
         });
-        app.MapPost("/api/sync", async Task<IResult> (HttpContext context, HealthAccounts accounts) =>
+        app.MapPost("/api/sync", async Task<IResult> (HttpContext context, HealthAccounts accounts, SyncWorker worker) =>
         {
             var user = DashboardUser.From(context.User, settings);
             if (user == null)
                 return SignInRequired();
-            await accounts.SyncAsync(user.Owner, scheduled: false, context.RequestAborted);
-            return Results.Json(accounts.View(user));
+            var run = worker.StartSyncAsync(user.Owner);
+            if (!run.IsCompleted && context.Request.Headers["Prefer"] != "respond-async")
+                await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(3), context.RequestAborted));
+            var pending = !run.IsCompleted;
+            return Results.Json(accounts.View(user, syncRunning: pending), statusCode: pending ? 202 : 200);
         });
         app.MapPost("/api/google/disconnect", async Task<IResult> (HttpContext context, HealthAccounts accounts) =>
         {
@@ -262,11 +274,11 @@ internal static class Program
         }
     }
 
-    private static void RegisterClient(IServiceCollection services, string name, string address) =>
+    private static void RegisterClient(IServiceCollection services, string name, string address, DashboardSettings settings) =>
         services.AddHttpClient(name, client =>
         {
             client.BaseAddress = new Uri(address);
-            client.Timeout = TimeSpan.FromSeconds(15);
+            client.Timeout = TimeSpan.FromSeconds(settings.GoogleTimeoutSeconds);
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
         {
             AllowAutoRedirect = false,

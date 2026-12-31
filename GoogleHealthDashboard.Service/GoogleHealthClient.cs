@@ -13,7 +13,7 @@ internal sealed class HealthRead
     internal int Completed { get; set; }
 }
 
-internal sealed partial class GoogleHealthClient(HttpClient http)
+internal sealed partial class GoogleHealthClient(HttpClient http, Action? retrying = null)
 {
     private const int WindowDays = 90;
     private const int MaxPages = 100;
@@ -28,10 +28,11 @@ internal sealed partial class GoogleHealthClient(HttpClient http)
     internal string Operation { get; private set; } = "Google Health";
 
     internal async Task<HealthRead> ReadAsync(string accessToken, IReadOnlySet<string> scopes,
-        DateOnly from, DateOnly through, CancellationToken ct, IReadOnlyList<HealthDay>? cached = null, TimeZoneInfo? zone = null)
+        DateOnly from, DateOnly through, CancellationToken ct, IReadOnlyList<HealthDay>? cached = null, TimeZoneInfo? zone = null,
+        CancellationToken deadline = default)
     {
         ct.ThrowIfCancellationRequested();
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline);
         ArgumentOutOfRangeException.ThrowIfLessThan(through, from);
         var end = through.AddDays(1);
         var result = new HealthRead();
@@ -39,157 +40,202 @@ internal sealed partial class GoogleHealthClient(HttpClient http)
         while (from < end)
         {
             var until = DateOnly.FromDayNumber(Math.Min(from.DayNumber + WindowDays, end.DayNumber));
-            await ReadWindowAsync(accessToken, scopes, from, until, result, previous, zone ?? TimeZoneInfo.Utc, started, ct);
+            await ReadWindowAsync(accessToken, scopes, from, until, result, previous, zone ?? TimeZoneInfo.Utc, budget.Token);
+            ct.ThrowIfCancellationRequested();
+            if (deadline.IsCancellationRequested) break;
             from = until;
         }
         return result;
     }
 
+    private sealed record StreamRead(string Type, bool Supplemental,
+        Func<GoogleHealthClient, CancellationToken, Task<Func<HealthDay, HealthDay>>> Fetch);
+
     private async Task ReadWindowAsync(string accessToken, IReadOnlySet<string> scopes, DateOnly start, DateOnly end,
-        HealthRead result, IReadOnlyDictionary<DateOnly, HealthDay>? previous, TimeZoneInfo zone, long started, CancellationToken ct)
+        HealthRead result, IReadOnlyDictionary<DateOnly, HealthDay>? previous, TimeZoneInfo zone, CancellationToken ct)
     {
         var days = Enumerable.Range(0, end.DayNumber - start.DayNumber)
             .Select(i => start.AddDays(i)).Select(date => previous?.GetValueOrDefault(date) ?? new HealthDay(date)).ToArray();
 
-        // Publish a stream only after all its windows and pages have succeeded.
-        async Task Stream(string type, Func<HealthDay[], Task> read, bool supplemental = false)
+        var streams = new List<StreamRead>();
+        void Stream(string type, Func<GoogleHealthClient, CancellationToken, Task<Func<HealthDay, HealthDay>>> fetch,
+            bool supplemental = false) => streams.Add(new(type, supplemental, fetch));
+
+        async ValueTask ReadStream(StreamRead stream, CancellationToken token)
         {
-            Operation = type;
-            var staged = days.ToArray();
+            var reader = new GoogleHealthClient(http, retrying) { Operation = stream.Type };
             try
             {
-                await read(staged);
-                days = staged;
-                result.Completed++;
+                var apply = await stream.Fetch(reader, token);
+                // No network waits under the lock. Apply a complete stream to the latest rows, not a stale snapshot.
+                lock (result)
+                {
+                    days = days.Select(apply).ToArray();
+                    result.Completed++;
+                }
             }
-            catch (GoogleHealthAccessException e) when (!e.Global || supplemental && e.Reason == "API_PRIVATE_PREVIEW_ACCESS_DENIED")
+            catch (GoogleHealthAccessException e) when (!e.Global || stream.Supplemental && e.Reason == "API_PRIVATE_PREVIEW_ACCESS_DENIED")
             {
-                result.Denied.Add(e);
+                lock (result) result.Denied.Add(e);
             }
-            catch (HttpRequestException e) when (supplemental && e is not GoogleHealthAccessException &&
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                Issue(null, "TIMEOUT");
+            }
+            catch (HttpRequestException e) when (GoogleRequests.Transient(e.StatusCode))
+            {
+                Issue(e.StatusCode, e.StatusCode is null ? "NETWORK_ERROR" :
+                    e.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout ? "TIMEOUT" : "HTTP_ERROR");
+            }
+            catch (HttpRequestException e) when (stream.Supplemental && e is not GoogleHealthAccessException &&
                 e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound)
             {
-                result.Denied.Add(new GoogleHealthAccessException(e.StatusCode.Value, type, "UNAVAILABLE_STREAM"));
+                Issue(e.StatusCode, "UNAVAILABLE_STREAM");
             }
-            catch (Exception e) when (supplemental && e is JsonException or InvalidDataException)
+            catch (Exception e) when (stream.Supplemental && e is JsonException or InvalidDataException)
             {
-                result.Denied.Add(new GoogleHealthAccessException(HttpStatusCode.OK, type, "INVALID_RESPONSE"));
+                Issue(HttpStatusCode.OK, "INVALID_RESPONSE");
+            }
+            catch (Exception) when (!token.IsCancellationRequested)
+            {
+                Operation = stream.Type;
+                throw;
+            }
+
+            void Issue(HttpStatusCode? status, string reason)
+            {
+                lock (result) result.Denied.Add(new GoogleHealthAccessException(status, stream.Type, reason));
             }
         }
 
+        if (scopes.Contains(GoogleScopes.Sleep))
+            Stream("sleep", (reader, token) => reader.ReadSleepAsync(accessToken, start, end, token));
         if (scopes.Contains(GoogleScopes.Activity))
         {
-            await RollUp("steps", (day, p) => day with { Steps = Value(p?.Steps?.CountSum) });
-            await RollUp("distance", (day, p) => day with { DistanceMeters = Value(p?.Distance?.MillimetersSum) / 1000 });
-            await RollUp("active-zone-minutes", (day, p) => day with { ActiveZoneMinutes = p?.ActiveZoneMinutes?.Total() });
-            await RollUp("floors", (d, p) => d with { Floors = Value(p?.Floors?.CountSum) });
-            await RollUp("altitude", (d, p) => d with { ElevationMeters = p?.Altitude?.GainMillimetersSum / 1000 });
-            await RollUp("total-calories", (d, p) => d with { TotalCalories = Value(p?.TotalCalories?.KcalSum) }, 14);
-            await RollUp("active-energy-burned", (d, p) => d with { ActiveCalories = Value(p?.ActiveEnergyBurned?.KcalSum) });
-            await RollUp("active-minutes", SetActiveMinutes, 14);
-            await RollUp("sedentary-period", (d, p) => d with { SedentaryMinutes = DurationMinutes(p?.SedentaryPeriod?.DurationSum) });
-            await RollUp("time-in-heart-rate-zone", SetZones);
-            await Daily("daily-vo2-max", p => p.DailyVo2Max?.Date, (d, p) => d with
+            RollUp("steps", (day, p) => day with { Steps = Value(p?.Steps?.CountSum) });
+            RollUp("distance", (day, p) => day with { DistanceMeters = Value(p?.Distance?.MillimetersSum) / 1000 });
+            RollUp("active-zone-minutes", (day, p) => day with { ActiveZoneMinutes = p?.ActiveZoneMinutes?.Total() });
+            Stream("exercise", (reader, token) => reader.ReadExerciseAsync(accessToken, start, end, token), true);
+            RollUp("total-calories", (d, p) => d with { TotalCalories = Value(p?.TotalCalories?.KcalSum) }, 14);
+            RollUp("active-minutes", SetActiveMinutes, 14);
+            RollUp("floors", (d, p) => d with { Floors = Value(p?.Floors?.CountSum) });
+            RollUp("altitude", (d, p) => d with { ElevationMeters = p?.Altitude?.GainMillimetersSum / 1000 });
+            RollUp("active-energy-burned", (d, p) => d with { ActiveCalories = Value(p?.ActiveEnergyBurned?.KcalSum) });
+            RollUp("sedentary-period", (d, p) => d with { SedentaryMinutes = DurationMinutes(p?.SedentaryPeriod?.DurationSum) });
+            RollUp("time-in-heart-rate-zone", SetZones);
+            Daily("daily-vo2-max", p => p.DailyVo2Max?.Date, (d, p) => d with
             {
                 Vo2Max = Value(p?.DailyVo2Max?.Vo2Max),
                 CardioFitnessLevel = p?.DailyVo2Max?.CardioFitnessLevel
             });
-            await Stream("exercise", rows => ReadExerciseAsync(accessToken, start, end, rows, ct), true);
-            await Stream("hourly steps", rows => ReadHoursAsync(accessToken, "steps", start, end, zone, rows, ct), true);
+            Stream("hourly steps", (reader, token) => reader.ReadHoursAsync(accessToken, "steps", start, end, zone, token), true);
         }
-        if (scopes.Contains(GoogleScopes.Sleep))
-            await Stream("sleep", rows => ReadSleepAsync(accessToken, start, end, rows, ct));
         if (scopes.Contains(GoogleScopes.Metrics))
         {
-            await Daily("daily-resting-heart-rate", p => p.DailyRestingHeartRate?.Date,
+            Daily("daily-resting-heart-rate", p => p.DailyRestingHeartRate?.Date,
                 (d, p) => d with { RestingBpm = Value(p?.DailyRestingHeartRate?.BeatsPerMinute) });
-            await Daily("daily-heart-rate-variability", p => p.DailyHeartRateVariability?.Date,
+            Daily("daily-heart-rate-variability", p => p.DailyHeartRateVariability?.Date,
                 (d, p) => d with { HrvMs = Value(p?.DailyHeartRateVariability?.AverageHeartRateVariabilityMilliseconds) });
-            await Daily("daily-respiratory-rate", p => p.DailyRespiratoryRate?.Date,
+            Daily("daily-respiratory-rate", p => p.DailyRespiratoryRate?.Date,
                 (d, p) => d with { RespiratoryRate = Value(p?.DailyRespiratoryRate?.BreathsPerMinute) });
-            await Daily("daily-oxygen-saturation", p => p.DailyOxygenSaturation?.Date,
+            Daily("daily-oxygen-saturation", p => p.DailyOxygenSaturation?.Date,
                 (d, p) => d with { OxygenPercent = Value(p?.DailyOxygenSaturation?.AveragePercentage) });
-            await Daily("daily-sleep-temperature-derivations", p => p.DailySleepTemperatureDerivations?.Date, (d, p) =>
+            Daily("daily-sleep-temperature-derivations", p => p.DailySleepTemperatureDerivations?.Date, (d, p) =>
             {
                 var t = p?.DailySleepTemperatureDerivations;
                 return d with { SkinTemperatureDelta = t?.NightlyTemperatureCelsius - t?.BaselineTemperatureCelsius };
             });
-            await Daily("daily-heart-rate-zones", p => p.DailyHeartRateZones?.Date,
+            Daily("daily-heart-rate-zones", p => p.DailyHeartRateZones?.Date,
                 (d, p) => d with { HeartZones = p?.DailyHeartRateZones?.HeartRateZones });
-            await RollUp("heart-rate", (d, p) => d with
+            RollUp("heart-rate", (d, p) => d with
             {
                 MinBpm = Value(p?.HeartRate?.BeatsPerMinuteMin),
                 MaxBpm = Value(p?.HeartRate?.BeatsPerMinuteMax),
                 AverageBpm = Value(p?.HeartRate?.BeatsPerMinuteAvg)
             }, 14);
-            await RollUp("weight", (d, p) => d with { WeightKg = Value(p?.Weight?.WeightGramsAvg) / 1000 });
-            await RollUp("body-fat", (d, p) => d with { BodyFatPercent = Value(p?.BodyFat?.BodyFatPercentageAvg) });
-            await RollUp("blood-glucose", (d, p) => d with { GlucoseMgDl = Value(p?.BloodGlucose?.BloodGlucoseMilligramsPerDeciliterAvg) });
-            await RollUp("core-body-temperature", (d, p) => d with { TemperatureCelsius = p?.CoreBodyTemperature?.TemperatureCelsiusAvg });
-            await Stream("height", rows => ReadHeightAsync(accessToken, start, end, rows, ct), true);
-            await Stream("hourly heart rate", rows => ReadHoursAsync(accessToken, "heart-rate", start, end, zone, rows, ct), true);
+            Stream("hourly heart rate", (reader, token) => reader.ReadHoursAsync(accessToken, "heart-rate", start, end, zone, token), true);
+            RollUp("weight", (d, p) => d with { WeightKg = Value(p?.Weight?.WeightGramsAvg) / 1000 });
+            RollUp("body-fat", (d, p) => d with { BodyFatPercent = Value(p?.BodyFat?.BodyFatPercentageAvg) });
+            RollUp("blood-glucose", (d, p) => d with { GlucoseMgDl = Value(p?.BloodGlucose?.BloodGlucoseMilligramsPerDeciliterAvg) });
+            RollUp("core-body-temperature", (d, p) => d with { TemperatureCelsius = p?.CoreBodyTemperature?.TemperatureCelsiusAvg });
+            Stream("height", (reader, token) => reader.ReadHeightAsync(accessToken, start, end, token), true);
         }
         if (scopes.Contains(GoogleScopes.Nutrition))
         {
-            await RollUp("nutrition-log", SetNutrition);
-            await RollUp("hydration-log", (d, p) => d with { WaterMl = Value(p?.HydrationLog?.AmountConsumed?.MillilitersSum) });
-            await Stream("meal totals", rows => ReadMealsAsync(accessToken, start, end, rows, ct), true);
+            RollUp("nutrition-log", SetNutrition);
+            RollUp("hydration-log", (d, p) => d with { WaterMl = Value(p?.HydrationLog?.AmountConsumed?.MillilitersSum) });
+            Stream("meal totals", (reader, token) => reader.ReadMealsAsync(accessToken, start, end, token), true);
         }
         if (scopes.Contains(GoogleScopes.Mindfulness))
-            await Stream("mindfulness-session", rows => ReadMindfulnessAsync(accessToken, start, end, rows, ct), true);
+            Stream("mindfulness-session", (reader, token) => reader.ReadMindfulnessAsync(accessToken, start, end, token), true);
         if (scopes.Contains(GoogleScopes.Ecg))
-            await Stream("electrocardiogram", rows => ReadEventsAsync(accessToken, true, start, end, zone, rows, ct), true);
+            Stream("electrocardiogram", (reader, token) => reader.ReadEventsAsync(accessToken, true, start, end, zone, token), true);
         if (scopes.Contains(GoogleScopes.Rhythm))
-            await Stream("irregular-rhythm-notification", rows => ReadEventsAsync(accessToken, false, start, end, zone, rows, ct), true);
-        if (scopes.Contains(GoogleScopes.Activity) && scopes.Contains(GoogleScopes.Metrics) &&
-            !result.Denied.Any(error => error.Operation is "exercise" or "daily-resting-heart-rate" or "daily-heart-rate-zones"))
+            Stream("irregular-rhythm-notification", (reader, token) => reader.ReadEventsAsync(accessToken, false, start, end, zone, token), true);
+
+        try
         {
-            // Never discard the successfully synced summaries because a high-resolution read timed out.
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var left = 50 - System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
-            if (left <= 0) budget.Cancel();
-            else budget.CancelAfter(TimeSpan.FromSeconds(Math.Min(25, left)));
-            try
+            await Parallel.ForEachAsync(streams, new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = ct }, ReadStream);
+            if (scopes.Contains(GoogleScopes.Activity) && scopes.Contains(GoogleScopes.Metrics) &&
+                !result.Denied.Any(error => error.Operation is "exercise" or "daily-resting-heart-rate" or "daily-heart-rate-zones"))
             {
-                await Stream("cardio estimate", rows => ReadCardioEstimateAsync(accessToken, start, end, zone, rows, budget.Token), true);
+                // Cardio depends on complete exercise, resting rate and personal zones.
+                Operation = "cardio estimate";
+                var staged = days.ToArray();
+                try
+                {
+                    await ReadCardioEstimateAsync(accessToken, start, end, zone, staged, ct);
+                    days = staged;
+                    result.Completed++;
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    result.Denied.Add(new GoogleHealthAccessException(null, Operation, "TIMEOUT"));
+                }
+                catch (HttpRequestException e) when (e.StatusCode != HttpStatusCode.Unauthorized)
+                {
+                    result.Denied.Add(e as GoogleHealthAccessException ?? new GoogleHealthAccessException(
+                        e.StatusCode, Operation, e.StatusCode == HttpStatusCode.TooManyRequests
+                            ? "RATE_LIMIT_EXCEEDED" : "UNAVAILABLE_STREAM"));
+                }
+                catch (Exception e) when (e is JsonException or InvalidDataException)
+                {
+                    result.Denied.Add(new GoogleHealthAccessException(null, Operation, "INVALID_RESPONSE"));
+                }
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                result.Denied.Add(new GoogleHealthAccessException(HttpStatusCode.RequestTimeout, Operation, "TIMEOUT"));
-            }
-            catch (HttpRequestException e) when (e.StatusCode != HttpStatusCode.Unauthorized)
-            {
-                result.Denied.Add(e as GoogleHealthAccessException ?? new GoogleHealthAccessException(
-                    e.StatusCode ?? HttpStatusCode.BadGateway, Operation, e.StatusCode == HttpStatusCode.TooManyRequests
-                        ? "RATE_LIMIT_EXCEEDED" : "UNAVAILABLE_STREAM"));
-            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            result.Denied.Add(new GoogleHealthAccessException(null, "sync", "SYNC_DEADLINE"));
+        }
+        catch (HttpRequestException e) when (result.Completed > 0 && e.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            result.Denied.Add(new GoogleHealthAccessException(e.StatusCode, Operation, "RATE_LIMIT_EXCEEDED"));
         }
         result.Days.AddRange(days);
 
-        Task RollUp(string type, Func<HealthDay, Rollup?, HealthDay> set, int limit = WindowDays) => Stream(type, async rows =>
+        void RollUp(string type, Func<HealthDay, Rollup?, HealthDay> set, int limit = WindowDays) => Stream(type, async (reader, token) =>
         {
             var values = new Dictionary<DateOnly, Rollup>();
             foreach (var (first, until) in Windows(start, end, limit))
             {
                 var range = new { start = CivilTime.Midnight(first), end = CivilTime.Midnight(until) };
-                await ReadPagesAsync<Rollup>(accessToken, pageToken =>
+                await reader.ReadPagesAsync<Rollup>(accessToken, pageToken =>
                     new HttpRequestMessage(HttpMethod.Post, $"users/me/dataTypes/{type}/dataPoints:dailyRollUp")
                     {
                         Content = JsonContent.Create(new { range, windowSizeDays = 1, pageSize = limit, pageToken }, options: Json)
-                    }, p => values[p.CivilStartTime.Date.ToDateOnly()] = p, ct);
+                    }, p => values[p.CivilStartTime.Date.ToDateOnly()] = p, token);
             }
-            for (var i = 0; i < rows.Length; i++)
-                rows[i] = set(rows[i], values.GetValueOrDefault(rows[i].Date));
+            return day => set(day, values.GetValueOrDefault(day.Date));
         }, type is not ("steps" or "distance" or "active-zone-minutes"));
 
-        Task Daily(string type, Func<Point, CivilDate?> date, Func<HealthDay, Point?, HealthDay> set) => Stream(type, async rows =>
+        void Daily(string type, Func<Point, CivilDate?> date, Func<HealthDay, Point?, HealthDay> set) => Stream(type, async (reader, token) =>
         {
             var values = new Dictionary<DateOnly, Point>();
             var url = ReconciledUrl(type, type.Replace('-', '_') + ".date", start, end);
-            await ReadPagesAsync<Point>(accessToken, token => GetPage(url, token),
-                p => values[(date(p) ?? throw InvalidResponse()).ToDateOnly()] = p, ct);
-            for (var i = 0; i < rows.Length; i++)
-                rows[i] = set(rows[i], values.GetValueOrDefault(rows[i].Date));
+            await reader.ReadPagesAsync<Point>(accessToken, page => GetPage(url, page),
+                p => values[(date(p) ?? throw InvalidResponse()).ToDateOnly()] = p, token);
+            return day => set(day, values.GetValueOrDefault(day.Date));
         }, type is not ("daily-resting-heart-rate" or "daily-heart-rate-variability"));
     }
 
@@ -200,13 +246,19 @@ internal sealed partial class GoogleHealthClient(HttpClient http)
         string? token = null;
         do
         {
-            using var request = create(token);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            using var response = await http.SendAsync(request, ct);
+            var pageToken = token;
+            var rollup = false;
+            using var response = await GoogleRequests.SendAsync(http, () =>
+            {
+                var request = create(pageToken);
+                rollup = request.Method == HttpMethod.Post;
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                return request;
+            }, ct, retrying);
             await GoogleHealthAccessException.EnsureSuccessAsync(response, Operation, ct);
 
             var page = await response.Content.ReadFromJsonAsync<Page<T>>(Json, ct) ?? throw InvalidResponse();
-            var (points, unexpected) = request.Method == HttpMethod.Post
+            var (points, unexpected) = rollup
                 ? (page.RollupDataPoints, page.DataPoints) : (page.DataPoints, page.RollupDataPoints);
             if (unexpected.Length != 0) throw InvalidResponse();
             foreach (var point in points)

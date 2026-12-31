@@ -127,7 +127,7 @@ internal sealed class HealthAccounts(
         finally { gate.Release(); }
     }
 
-    internal object View(DashboardUser? user, string? notice = null)
+    internal object View(DashboardUser? user, string? notice = null, bool syncRunning = false)
     {
         var account = user == null ? null : store.Read(user.Owner);
         var zone = account?.TimeZone ?? "UTC";
@@ -147,6 +147,7 @@ internal sealed class HealthAccounts(
             syncError = notice ?? account?.SyncError,
             syncAction = account?.SyncAction,
             partialSync = account?.SyncHistory?.FirstOrDefault()?.Outcome == "partial",
+            syncRunning = account != null && syncRunning,
             syncHistory = account?.SyncHistory ?? [],
             layout = account?.Layout,
             endurainUrl = account?.Endurain?.BaseUrl,
@@ -241,10 +242,14 @@ internal sealed class HealthAccounts(
             var issues = new List<SyncIssue>();
             var outcome = "failed";
             var refreshing = false;
+            var superseded = false;
+            var retries = 0;
+            int? windowDays = null, completed = null;
+            void Retrying() => Interlocked.Increment(ref retries);
             using var client = http.CreateClient("health");
-            var reader = new GoogleHealthClient(client);
+            var reader = new GoogleHealthClient(client, Retrying);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            timeout.CancelAfter(TimeSpan.FromSeconds(settings.SyncTimeoutSeconds));
             try
             {
                 var renewed = account.Grant.ExpiresAt <= now.AddMinutes(2);
@@ -253,13 +258,14 @@ internal sealed class HealthAccounts(
                 HealthRead read;
                 try
                 {
-                    read = await FetchAsync(reader, account, scheduled, timeout.Token);
+                    read = await FetchAsync();
                 }
-                catch (HttpRequestException e) when (!renewed && e.StatusCode == HttpStatusCode.Unauthorized)
+                catch (HttpRequestException e) when (!superseded && !renewed && e.StatusCode == HttpStatusCode.Unauthorized)
                 {
                     await RenewAsync();
-                    read = await FetchAsync(reader, account, scheduled, timeout.Token);
+                    read = await FetchAsync();
                 }
+                completed = read.Completed;
                 if (read.Denied.Count == 0)
                 {
                     outcome = "success";
@@ -287,27 +293,31 @@ internal sealed class HealthAccounts(
                 var reason = e switch
                 {
                     _ when reconnect => "RECONNECT_REQUIRED",
+                    OperationCanceledException when timeout.IsCancellationRequested => "SYNC_DEADLINE",
                     OperationCanceledException => "TIMEOUT",
                     InvalidDataException or JsonException => "INVALID_RESPONSE",
                     HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => "RATE_LIMIT_EXCEEDED",
                     HttpRequestException { StatusCode: null } => "NETWORK_ERROR",
                     _ => "HTTP_ERROR"
                 };
-                issues.Add(new SyncIssue(refreshing ? "token refresh" : reader.Operation, status, reason));
+                issues.Add(new SyncIssue(reason == "SYNC_DEADLINE" ? "sync" : refreshing ? "token refresh" : reader.Operation, status, reason));
                 var error = e switch
                 {
                     _ when reconnect => "Google access expired. Reconnect Google Health to resume syncing.",
+                    OperationCanceledException when refreshing => "Google’s token refresh timed out. Your saved data is unchanged. Try syncing again.",
                     HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } =>
                         "Google's request limit was reached. Try syncing later.",
                     _ => "Google Health could not sync. See Sync history for details and try again later."
                 };
                 account = account with { ReconnectRequired = reconnect, SyncError = error, SyncAction = reconnect ? "reconnect" : null };
             }
+            if (superseded) return;
+            ct.ThrowIfCancellationRequested();
             var attempt = new SyncAttempt(now, scheduled ? "scheduled" : "manual", outcome,
-                (long)clock.GetElapsedTime(started).TotalMilliseconds, issues);
+                (long)clock.GetElapsedTime(started).TotalMilliseconds, issues, windowDays, retries, completed);
             foreach (var issue in issues)
-                logger.LogWarning("Health sync {Trigger} {Outcome}: {Operation}, HTTP {Status}, {Reason} ({DurationMs} ms)",
-                    attempt.Trigger, outcome, issue.Operation, issue.Status, issue.Reason, attempt.DurationMs);
+                logger.LogWarning("Health sync {Trigger} {Outcome}: {Operation}, HTTP {Status}, {Reason} ({DurationMs} ms, {Days} days, {Retries} retries)",
+                    attempt.Trigger, outcome, issue.Operation, issue.Status, issue.Reason, attempt.DurationMs, windowDays, retries);
             var oldest = Today(account.TimeZone).AddDays(-89);
             store.Save(owner, account with
             {
@@ -320,8 +330,39 @@ internal sealed class HealthAccounts(
             async Task RenewAsync()
             {
                 refreshing = true;
-                account = await RefreshAsync(owner, account, timeout.Token);
+                account = await RefreshAsync(owner, account, timeout.Token, Retrying);
                 refreshing = false;
+            }
+
+            async Task<HealthRead> FetchAsync()
+            {
+                var today = Today(account.TimeZone);
+                var start = today.AddDays(-89);
+                // A transient error does not invalidate an already populated history.
+                var last = account.Days.LastOrDefault()?.Date;
+                var from = scheduled && last >= start && last <= today
+                    ? DateOnly.FromDayNumber(Math.Min(last.Value.DayNumber, today.DayNumber - 6)) : start;
+                windowDays = today.DayNumber - from.DayNumber + 1;
+
+                // Keep settings, workout and disconnect operations available during long reads.
+                gate.Release();
+                try
+                {
+                    var fresh = await reader.ReadAsync(account.Grant.AccessToken, account.Grant.Scopes.ToHashSet(StringComparer.Ordinal),
+                        from, today, ct, account.Days, TimeZoneInfo.FindSystemTimeZoneById(account.TimeZone), timeout.Token);
+                    fresh.Days.InsertRange(0, account.Days.Where(d => d.Date >= start && d.Date < from));
+                    return fresh;
+                }
+                finally
+                {
+                    await gate.WaitAsync(CancellationToken.None);
+                    var current = store.Read(owner);
+                    if (current == null || current.Grant.AccessToken != account.Grant.AccessToken ||
+                        current.TimeZone != account.TimeZone || !current.Grant.Scopes.SequenceEqual(account.Grant.Scopes))
+                        superseded = true;
+                    else
+                        account = current;
+                }
             }
         }
         finally { gate.Release(); }
@@ -332,16 +373,20 @@ internal sealed class HealthAccounts(
     {
         issues.AddRange(errors.Select(e => new SyncIssue(e.Operation, (int?)e.StatusCode, e.Reason)));
         var primary = errors.FirstOrDefault(e => e.Action != null) ?? errors[0];
-        var operations = string.Join(", ", errors.Select(e => e.Operation.Replace('-', ' ')));
+        if (primary.Reason == "SYNC_DEADLINE")
+            return account with { SyncError = (partial ? "Partial sync. " : "Sync stopped. ") + primary.Guidance, SyncAction = null };
+        var operations = string.Join(", ", errors.Take(3).Select(e => e.Operation.Replace('-', ' ')));
+        if (errors.Count > 3) operations += $" and {errors.Count - 3} more";
         var prefix = partial ? "Partial sync. Could not update" : "Google Health could not update";
         var detail = errors.All(e => e.Reason == primary.Reason) ? primary.Reason : "see Sync history";
-        var message = $"{prefix} {operations} (HTTP {(int)primary.StatusCode!}, {detail}). {primary.Guidance}";
+        var status = primary.StatusCode is { } code ? $"HTTP {(int)code}, " : "";
+        var message = $"{prefix} {operations} ({status}{detail}). {primary.Guidance}";
         return account with { SyncError = message, SyncAction = primary.Action };
     }
 
-    private async Task<HealthAccount> RefreshAsync(string owner, HealthAccount account, CancellationToken ct)
+    private async Task<HealthAccount> RefreshAsync(string owner, HealthAccount account, CancellationToken ct, Action? retrying = null)
     {
-        var grant = await tokens.RefreshAsync(account.Grant, ct);
+        var grant = await tokens.RefreshAsync(account.Grant, ct, retrying);
         var updated = RetainsCachedScopes(account.Grant, grant)
             ? account with { Grant = grant }
             : new HealthAccount(grant, account.Email, account.TimeZone, [], SyncHistory: account.SyncHistory,
@@ -352,23 +397,35 @@ internal sealed class HealthAccounts(
         store.Save(owner, updated);
         return updated;
     }
-
-    private async Task<HealthRead> FetchAsync(GoogleHealthClient reader, HealthAccount account, bool scheduled, CancellationToken ct)
-    {
-        var today = Today(account.TimeZone);
-        var start = today.AddDays(-89);
-        var from = scheduled && account.SyncError == null && account.LastSyncedAt > clock.GetUtcNow().AddDays(-6)
-            ? today.AddDays(-6) : start;
-        var fresh = await reader.ReadAsync(account.Grant.AccessToken, account.Grant.Scopes.ToHashSet(StringComparer.Ordinal),
-            from, today, ct, account.Days, TimeZoneInfo.FindSystemTimeZoneById(account.TimeZone));
-        fresh.Days.InsertRange(0, account.Days.Where(d => d.Date >= start && d.Date < from));
-        return fresh;
-    }
 }
 
 internal sealed class SyncWorker(HealthAccounts accounts, AccountStore store, DashboardSettings settings,
-    ILogger<SyncWorker> logger) : BackgroundService
+    IHostApplicationLifetime lifetime, ILogger<SyncWorker> logger) : BackgroundService
 {
+    private readonly ConcurrentDictionary<string, Lazy<Task>> running = new(StringComparer.Ordinal);
+
+    internal bool IsRunning(string owner) => running.ContainsKey(owner);
+
+    internal Task StartSyncAsync(string owner, bool scheduled = false) =>
+        running.GetOrAdd(owner, key => new Lazy<Task>(() => RunAsync(key, scheduled))).Value;
+
+    private async Task RunAsync(string owner, bool scheduled)
+    {
+        try { await accounts.SyncAsync(owner, scheduled, lifetime.ApplicationStopping); }
+        catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            logger.LogWarning("Sync failed: {ErrorType}", e.GetType().Name);
+        }
+        finally { running.TryRemove(owner, out _); }
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken);
+        await Task.WhenAll(running.Values.Select(run => run.Value)).WaitAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!settings.Configured || settings.SyncMinutes == 0)
@@ -378,11 +435,8 @@ internal sealed class SyncWorker(HealthAccounts accounts, AccountStore store, Da
         {
             foreach (var owner in store.Owners())
             {
-                try { await accounts.SyncAsync(owner, scheduled: true, stoppingToken); }
-                catch (Exception e) when (!stoppingToken.IsCancellationRequested)
-                {
-                    logger.LogWarning("Scheduled sync failed: {ErrorType}", e.GetType().Name);
-                }
+                stoppingToken.ThrowIfCancellationRequested();
+                await StartSyncAsync(owner, scheduled: true);
             }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }

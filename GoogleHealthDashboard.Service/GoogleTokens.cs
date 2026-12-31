@@ -27,17 +27,19 @@ internal sealed class GoogleTokens(IHttpClientFactory http, DashboardSettings se
         return new(tokens.AccessToken, refresh, clock.GetUtcNow().AddSeconds(lifetime), ReadScopes(tokens.Scope));
     }
 
-    internal async Task<GoogleGrant> RefreshAsync(GoogleGrant grant, CancellationToken ct)
+    internal async Task<GoogleGrant> RefreshAsync(GoogleGrant grant, CancellationToken ct, Action? retrying = null)
     {
         using var client = http.CreateClient("oauth");
-        using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+        using var response = await GoogleRequests.SendAsync(client, () => new HttpRequestMessage(HttpMethod.Post, "token")
         {
-            ["client_id"] = settings.ClientId!,
-            ["client_secret"] = settings.ClientSecret!,
-            ["refresh_token"] = grant.RefreshToken,
-            ["grant_type"] = "refresh_token"
-        });
-        using var response = await client.PostAsync("token", content, ct);
+            Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["client_id"] = settings.ClientId!,
+                ["client_secret"] = settings.ClientSecret!,
+                ["refresh_token"] = grant.RefreshToken,
+                ["grant_type"] = "refresh_token"
+            })
+        }, ct, retrying);
         JsonElement result;
         try { result = await response.Content.ReadFromJsonAsync<JsonElement>(ct); }
         catch (JsonException) when (!response.IsSuccessStatusCode)

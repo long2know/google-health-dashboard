@@ -11,7 +11,7 @@ import { dateLabel, type HealthData } from './health.ts';
 import { workoutPace, type EndurainActivity, type WorkoutEntry, type WorkoutLinks, type WorkoutSample } from './exercise.ts';
 import { altitudeLabel, elapsedLabel, paceLabel, speedLabel, workoutDistance, workoutTitle } from './workoutFormat.ts';
 import { loadWorkoutDetail, sampleWorkoutDetail, type WorkoutDetail } from './workoutDetail.ts';
-import { hasWorkoutCharts } from './workoutCharts.ts';
+import { hasWorkoutCharts, workoutClock, workoutHeart, type WorkoutHeart } from './workoutCharts.ts';
 import { WorkoutCharts } from './WorkoutCharts.tsx';
 import { WorkoutMap } from './WorkoutMap.tsx';
 import './workoutTools.css';
@@ -67,26 +67,22 @@ function RecordedMetrics({ activity: a, miles }: { activity: EndurainActivity; m
   );
 }
 
-function WorkoutZones({ workout, activity }: { workout: WorkoutEntry; activity?: EndurainActivity }) {
-  const endurain = activity?.zones;
-  const zones = endurain?.length ? endurain.map(zone => ({
-    name: `Zone ${zone.number}`, range: zone.range, seconds: zone.seconds,
-  })) : [workout.lightSeconds, workout.moderateSeconds, workout.vigorousSeconds, workout.peakSeconds]
-    .map((seconds, i) => ({ name: ['Light', 'Moderate', 'Vigorous', 'Peak'][i], seconds, range: null }));
+function WorkoutZones({ heart }: { heart: WorkoutHeart }) {
+  const { zones, source } = heart;
   if (zones.every(z => z.seconds == null)) return null;
   const total = zones.reduce((sum, zone) => sum + (zone.seconds ?? 0), 0);
   return (
     <section className="workout-zones">
-      <h3>Heart rate zones · {endurain?.length ? 'Endurain' : 'Google Health'}</h3>
+      <h3>Heart rate zones · {source}</h3>
       <p>Recorded time, without intensity weighting.</p>
       <dl>
-        {zones.map(({ name, seconds, range }) => {
+        {zones.map(({ name, seconds, range, color }) => {
           const percent = seconds != null && total > 0 ? 100 * seconds / total : null;
           return (
             <div key={name}>
               <dt>{name}{range && <small>{range} bpm</small>}</dt>
               <dd>
-                <span aria-hidden="true"><i style={{ width: `${percent ?? 0}%` }} /></span>
+                <span aria-hidden="true"><i style={{ width: `${percent ?? 0}%`, background: color }} /></span>
                 {elapsedLabel(seconds) ?? '—'}{percent != null && ` · ${Math.round(percent)}%`}
               </dd>
             </div>
@@ -97,13 +93,13 @@ function WorkoutZones({ workout, activity }: { workout: WorkoutEntry; activity?:
   );
 }
 
-function Trace({ detail, miles, streets }: { detail: WorkoutDetail; miles: boolean; streets: boolean }) {
+function Trace({ detail, heart, miles, streets }: { detail: WorkoutDetail; heart: WorkoutHeart; miles: boolean; streets: boolean }) {
   const [highlight, setHighlight] = useState<WorkoutSample | null>(null);
   const charts = hasWorkoutCharts(detail.samples);
   return (
     <div className="workout-trace" data-paired={charts && !!detail.segments.length}>
       {detail.segments.length > 0 && <WorkoutMap segments={detail.segments} miles={miles} highlight={highlight} defaultStreets={streets} />}
-      {charts ? <WorkoutCharts samples={detail.samples} miles={miles} onFocus={setHighlight} />
+      {charts ? <WorkoutCharts samples={detail.samples} heart={heart} miles={miles} onFocus={setHighlight} />
         : <p>No recorded chart samples for this workout.</p>}
     </div>
   );
@@ -126,6 +122,7 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
   const sample = useMemo(() => !api && requested ? sampleWorkoutDetail(w) : undefined, [api, requested, w]);
   const detail = sample ?? (requested && loaded?.key === key ? loaded.detail : undefined);
   const activity = detail?.endurain;
+  const heart = open ? workoutHeart(w, data.days.find(day => day.date === w.date)?.heartZones, activity) : null;
   const title = activity?.name ?? workoutTitle(w);
   const time = `${String(Math.floor(w.startMinute / 60)).padStart(2, '0')}:${String(w.startMinute % 60).padStart(2, '0')}`;
   const when = `${dateLabel(w.date, { day: 'numeric', month: 'short', year: 'numeric' })} · ${time}`;
@@ -154,11 +151,13 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
     <button type="button" className="workout-heading" aria-haspopup="dialog" onClick={() => setOpen(true)}>
       <span className="exercise-icon" data-run={w.isRun}><Icon /></span>
       <span className="exercise-activity">
+        {compact && <time dateTime={`${w.date}T${time}`}>{dateLabel(w.date, { weekday: 'short', month: 'short', day: 'numeric' })}</time>}
         <strong>{title}{w.hasGps && <span className="exercise-gps"><Map16Regular /> GPS</span>}</strong>
-        <time dateTime={`${w.date}T${time}`}>{when}{activity?.location && ` · ${activity.location}`}</time>
+        {!compact && <time dateTime={`${w.date}T${time}`}>{when}{activity?.location && ` · ${activity.location}`}</time>}
       </span>
       {compact && <span className="exercise-brief">
-        {[elapsedLabel(w.activeSeconds ?? w.elapsedSeconds), workoutDistance(w.distanceMeters, miles)].filter(Boolean).join(' · ')}
+        {[workoutClock(w.startMinute), elapsedLabel(w.activeSeconds ?? w.elapsedSeconds), workoutDistance(w.distanceMeters, miles)]
+          .filter(Boolean).join(' · ')}
       </span>}
       <ChevronRight20Regular />
     </button>
@@ -186,7 +185,7 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
           </div>
         </article>
       )}
-      {open && (
+      {heart && (
         <Dialog open onOpenChange={(_, event) => { if (!event.open) close(); }}>
           <DialogSurface className="connection-panel workout-dialog">
             <DialogBody>
@@ -214,10 +213,10 @@ export function WorkoutCard({ workout: w, data, api, compact, saveLinks, reconne
                     {!detail.segments.length && (api && !data.grants.includes('location') && w.hasGps !== false
                       ? <div className="route-access"><button type="button" onClick={() => { close(); reconnect(); }}>Enable maps</button>
                         <p>To see Google GPS tracks, reconnect with Workout routes and Activity.</p></div> : noMap)}
-                    <Trace key={key} detail={detail} miles={miles} streets={streets} />
+                    <Trace key={key} detail={detail} heart={heart} miles={miles} streets={streets} />
                   </>
                 )}
-                <WorkoutZones workout={w} activity={activity} />
+                <WorkoutZones heart={heart} />
                 <h3>Google Health summary</h3>
                 <Measurements workout={w} miles={miles} />
               </DialogContent>

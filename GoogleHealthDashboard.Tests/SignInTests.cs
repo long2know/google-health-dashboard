@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
@@ -208,6 +209,108 @@ public sealed class SignInTests : IAsyncLifetime
         Assert.Equal(first.GetProperty("days").ToString(), denied.GetProperty("days").ToString());
         await Send("api/sync", HttpMethod.Post);
         Assert.Equal(2, google.RefreshCount);
+    }
+
+    [Fact]
+    public async Task RefreshTimeoutRetriesWithoutLosingTheRotatedGrantOrForcingANinetyDayRecovery()
+    {
+        google.ShortLived = true;
+        google.RefreshTimeouts = 1;
+        await SignIn("alice");
+        var first = await Dashboard(sync: true);
+        Assert.Equal(2, google.RefreshCount);
+        Assert.Equal(1, first.GetProperty("syncHistory")[0].GetProperty("retries").GetInt32());
+        Assert.Equal(90, first.GetProperty("syncHistory")[0].GetProperty("windowDays").GetInt32());
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var current = store.Read(owner)!;
+        Assert.Equal("rotated", current.Grant.RefreshToken);
+        var oldest = current.Days[0] with { SleepMinutes = 433 };
+        store.Save(owner, current with
+        {
+            Days = [oldest, .. current.Days.Skip(1)], LastAttempt = DateTimeOffset.UtcNow.AddHours(-2),
+            SyncError = "A previous token refresh timed out."
+        });
+        using var config = new ConfigurationManager { ["GoogleHealthDashboard:Google:AllowedEmails"] = current.Email };
+        var accounts = new HealthAccounts(store, app.Services.GetRequiredService<GoogleTokens>(), google,
+            new DashboardSettings(config), TimeProvider.System, app.Services.GetRequiredService<ILogger<HealthAccounts>>());
+        await accounts.SyncAsync(owner, scheduled: true, CancellationToken.None);
+        var recovered = store.Read(owner)!;
+        Assert.Equal(7, recovered.SyncHistory![0].WindowDays);
+        Assert.Equal("success", recovered.SyncHistory[0].Outcome);
+        Assert.Contains(DateTime.UtcNow.AddDays(-6).ToString("yyyy-MM-dd"), google.SleepFilter);
+        Assert.Equal(433, recovered.Days[0].SleepMinutes);
+        Assert.Equal(90, recovered.Days.Count);
+        Assert.Null(recovered.SyncError);
+    }
+
+    [Fact]
+    public async Task TimedOutSleepStreamKeepsItsOldValueAndOtherMetricsAdvance()
+    {
+        google.IncludeMetrics = true;
+        await SignIn("alice");
+        var before = await Dashboard(sync: true);
+        google.Change = 1;
+        google.SleepTimeouts = 2;
+        var after = await Dashboard(sync: true);
+        Assert.True(after.GetProperty("partialSync").GetBoolean());
+        Assert.Equal(before.GetProperty("lastSyncedAt").ToString(), after.GetProperty("lastSyncedAt").ToString());
+        var day = after.GetProperty("days").EnumerateArray().Single(d => d.GetProperty("sleepMinutes").ValueKind == JsonValueKind.Number);
+        Assert.Equal(412, day.GetProperty("sleepMinutes").GetInt32());
+        Assert.Equal(63, day.GetProperty("restingBpm").GetInt32());
+        var attempt = after.GetProperty("syncHistory")[0];
+        Assert.Equal(1, attempt.GetProperty("retries").GetInt32());
+        var issue = Assert.Single(attempt.GetProperty("issues").EnumerateArray());
+        Assert.Equal("sleep", issue.GetProperty("operation").GetString());
+        Assert.Equal("TIMEOUT", issue.GetProperty("reason").GetString());
+        Assert.Equal(JsonValueKind.Null, issue.GetProperty("status").ValueKind);
+        Assert.DoesNotContain("private", after.GetProperty("syncError").GetString()!);
+        Assert.False((await Dashboard(sync: true)).GetProperty("partialSync").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AsyncSyncIsJoinedAndCannotOverwriteEditsOrRecreateADisconnectedAccount(bool disconnect)
+    {
+        await SignIn("alice");
+        google.SleepRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        browser.DefaultRequestHeaders.Add("Prefer", "respond-async");
+        using var response = await Send("api/sync", HttpMethod.Post);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.True((await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("syncRunning").GetBoolean());
+        var worker = app.Services.GetRequiredService<SyncWorker>();
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var pending = worker.StartSyncAsync(owner);
+        try
+        {
+            Assert.True((await Dashboard()).GetProperty("syncRunning").GetBoolean());
+            Assert.Equal(HttpStatusCode.Accepted, (await Send("api/sync", HttpMethod.Post)).StatusCode);
+            Assert.False((await browser.GetFromJsonAsync<JsonElement>("api/sync/status")).GetProperty("syncRunning").GetBoolean());
+            var status = await Send("api/sync/status");
+            Assert.True((await status.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("syncRunning").GetBoolean());
+            if (disconnect)
+                Assert.Equal(HttpStatusCode.OK, (await Send("api/google/disconnect", HttpMethod.Post).WaitAsync(TimeSpan.FromSeconds(3))).StatusCode);
+            else
+            {
+                var layout = new DashboardLayout(new(), "mainSleepMinutes", 445, 9, 17, 475, null, null);
+                Assert.Equal(HttpStatusCode.NoContent, (await Send("api/layout", HttpMethod.Post,
+                    content: JsonContent.Create(layout)).WaitAsync(TimeSpan.FromSeconds(3))).StatusCode);
+            }
+        }
+        finally { google.SleepRelease.SetResult(); }
+        await pending.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(worker.IsRunning(owner));
+        Assert.Equal(1, google.SleepRequests);
+        if (disconnect) Assert.Null(store.Read(owner));
+        else
+        {
+            var saved = store.Read(owner)!;
+            Assert.Single(saved.SyncHistory!);
+            Assert.Equal(475, saved.Layout!.SleepTarget);
+            Assert.Contains(saved.Days, day => day.SleepMinutes == 412);
+        }
     }
 
     [Fact]
@@ -421,6 +524,8 @@ public sealed class SignInTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, (await Send("api/layout", HttpMethod.Post,
             content: JsonContent.Create(layout with { WorkoutViews = ["today", "today"] }))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Send("api/layout", HttpMethod.Post,
+            content: JsonContent.Create(layout with { WeeklyCardioTarget = 0 }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send("api/layout", HttpMethod.Post,
             content: JsonContent.Create(layout with { EndurainBaseUrl = "https://example.org/?key=private" }))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Send("api/layout", HttpMethod.Post, "https://wrong.example",
             JsonContent.Create(layout))).StatusCode);
@@ -581,6 +686,11 @@ public sealed class SignInTests : IAsyncLifetime
         internal (string Operation, string Reason)? Denied { get; set; }
         internal bool ShortLived { get; set; }
         internal int RefreshCount { get; private set; }
+        internal int RefreshTimeouts { get; set; }
+        internal int SleepTimeouts { get; set; }
+        internal int SleepRequests { get; private set; }
+        internal string? SleepFilter { get; private set; }
+        internal TaskCompletionSource? SleepRelease { get; set; }
 
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false)
         {
@@ -632,6 +742,11 @@ public sealed class SignInTests : IAsyncLifetime
                 if (form["grant_type"] == "refresh_token")
                 {
                     RefreshCount++;
+                    if (RefreshTimeouts > 0)
+                    {
+                        RefreshTimeouts--;
+                        throw new TaskCanceledException("private network cause");
+                    }
                     if (form["refresh_token"] == "rotated")
                         return new HttpResponseMessage(HttpStatusCode.BadRequest)
                         {
@@ -663,6 +778,17 @@ public sealed class SignInTests : IAsyncLifetime
                 });
             }
             var path = request.RequestUri.AbsolutePath;
+            if (path == Reconcile("sleep"))
+            {
+                SleepRequests++;
+                SleepFilter = QueryHelpers.ParseQuery(request.RequestUri.Query)["filter"].ToString();
+                if (SleepRelease != null) await SleepRelease.Task.WaitAsync(ct);
+                if (SleepTimeouts > 0)
+                {
+                    SleepTimeouts--;
+                    throw new TaskCanceledException("private upstream message");
+                }
+            }
             if (path.EndsWith(":exportExerciseTcx"))
             {
                 RouteCount++;

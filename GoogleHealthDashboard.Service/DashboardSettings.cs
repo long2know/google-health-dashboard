@@ -17,6 +17,8 @@ internal sealed class DashboardSettings
     internal string? ClientSecret { get; }
     internal byte[]? EncryptionKey { get; }
     internal int SyncMinutes { get; }
+    internal int SyncTimeoutSeconds { get; }
+    internal int GoogleTimeoutSeconds { get; }
     internal string? TrustedEndurainBaseUrl { get; }
     internal bool Configured => ClientId != null && ClientSecret != null && EncryptionKey != null && AllowedEmails.Count > 0;
 
@@ -47,6 +49,10 @@ internal sealed class DashboardSettings
         SyncMinutes = section.GetValue("SyncMinutes", 60);
         if (SyncMinutes != 0 && SyncMinutes is < 15 or > 1440)
             throw new InvalidOperationException("SyncMinutes must be 0 (manual only) or between 15 and 1440.");
+        SyncTimeoutSeconds = section.GetValue("SyncTimeoutSeconds", 240);
+        GoogleTimeoutSeconds = section.GetValue("Google:TimeoutSeconds", 30);
+        if (SyncTimeoutSeconds is < 30 or > 900 || GoogleTimeoutSeconds is < 5 or > 120 || GoogleTimeoutSeconds >= SyncTimeoutSeconds)
+            throw new InvalidOperationException("SyncTimeoutSeconds must be 30–900, and Google:TimeoutSeconds must be 5–120 and shorter than the sync timeout.");
         TrustedEndurainBaseUrl = Value("Endurain:TrustedBaseUrl")?.TrimEnd('/');
         if (TrustedEndurainBaseUrl is { } addressOverride && (!WorkoutLinks.IsEndurainAddress(addressOverride)
             || !addressOverride.StartsWith("https://", StringComparison.Ordinal)))

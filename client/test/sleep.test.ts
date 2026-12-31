@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sampleSleep, sleepClock, sleepSchedule, stageBreakdown } from '../src/sleep.ts';
+import { sampleSleep, sleepClock, sleepSchedule, sleepSummary, sleepTimeAt, sleepTimeline, stageBreakdown } from '../src/sleep.ts';
+
+test('sleep cards prefer entered scores, distinguish local estimates and compare only completed main sleep', () => {
+  const date = '2026-01-01';
+  const day = { date, ...sampleSleep(date, 480, 4), sleepIndex: 81 };
+  assert.deepEqual(sleepSummary({ ...day, sleepScore: 0 }, 480), {
+    score: { metric: 'sleepScore', value: 0 }, minutes: day.mainSleepMinutes, goalMet: false,
+  });
+  assert.deepEqual(sleepSummary({ ...day, sleepScore: null }, day.mainSleepMinutes), {
+    score: { metric: 'sleepIndex', value: 81 }, minutes: day.mainSleepMinutes, goalMet: true,
+  });
+  assert.deepEqual(sleepSummary({ date, sleepMinutes: 500 }, 480), { score: null, minutes: 500, goalMet: null });
+  assert.equal(sleepSummary(day).goalMet, null);
+  for (const flags of [{ nap: true }, { processing: true }]) {
+    const sleepSession = { ...day.sleepSession, ...flags };
+    assert.equal(sleepSummary({ ...day, sleepSession }, 480).goalMet, null);
+  }
+});
 
 test('stage shares use time in bed, preserve zero and keep classic sleep separate', () => {
   const example = sampleSleep('2026-01-01', 250, 4);
@@ -21,6 +38,50 @@ test('stage shares use time in bed, preserve zero and keep classic sleep separat
     { type: 'RESTLESS', minutes: 5, percent: null },
     { type: 'ASLEEP', minutes: 180, percent: null },
   ]);
+});
+
+test('timeline joins only adjacent bands and never infers restlessness from awakenings or gaps', () => {
+  const { sleepSession } = sampleSleep('2026-01-01', 160, 0);
+  const night = {
+    timeInBedMinutes: 60, awakeMinutes: 5, lightMinutes: 20, deepMinutes: 25,
+    sleepSession: {
+      ...sleepSession,
+      stages: [
+        { type: 'LIGHT' as const, start: 0, end: 20 },
+        { type: 'AWAKE' as const, start: 20, end: 25 },
+        { type: 'DEEP' as const, start: 30, end: 55 },
+      ],
+    },
+  };
+  const timeline = sleepTimeline(night)!;
+  assert.equal(timeline.length, 60);
+  assert.deepEqual(timeline.rows.map(row => row.type), ['AWAKE', 'LIGHT', 'DEEP']);
+  assert.deepEqual(timeline.bands.map(b => [b.from, b.to]), [[null, 0], [1, null], [null, null]]);
+  assert.equal(sleepTimeline({ ...night, sleepSession: { ...sleepSession, stages: null } }), null);
+  const classic = { ...sleepSession, classic: true, stages: null };
+  assert.deepEqual(stageBreakdown({ sleepSession: classic }).map(row => row.type), ['AWAKE', 'ASLEEP']);
+  const recorded = { ...night.sleepSession, restlessMinutes: 0 };
+  assert.deepEqual(stageBreakdown({ ...night, sleepSession: recorded })[1], { type: 'RESTLESS', minutes: 0, percent: 0 });
+});
+
+test('timeline labels cross midnight but do not guess intermediate clock times across an offset change', () => {
+  const night = { bedtime: '2026-03-07T22:15:00', wakeTime: '2026-03-08T05:45:00', nap: false };
+  assert.equal(sleepClock(sleepTimeAt(night, 450, 225)!), '2:00 AM');
+  assert.equal(sleepTimeAt(night, 390, 195), null);
+  assert.equal(sleepTimeAt(night, 390, 390), night.wakeTime);
+  assert.equal(sleepTimeAt({ ...night, bedtime: null }, 450, 225), null);
+});
+
+test('brief awakenings overlay the stage timeline without replacing a stage or adding to its totals', () => {
+  const night = sampleSleep('2026-02-01', 430, 2);
+  const recorded = sleepTimeline(night)!;
+  const overlay = sleepTimeline({ ...night, sleepSession: {
+    ...night.sleepSession, shortAwakenings: [{ type: 'SHORT_AWAKE', start: 20, end: 21.5 }],
+  } })!;
+  assert.deepEqual(overlay.rows[1], { type: 'SHORT_AWAKE', minutes: 1.5, percent: null });
+  assert.deepEqual(overlay.rows.filter(row => row.type !== 'SHORT_AWAKE'), recorded.rows);
+  assert.equal(overlay.bands.length, recorded.bands.length);
+  assert.equal(overlay.length, recorded.length);
 });
 
 test('schedule aligns local clock times across midnight and leaves gaps for missing nights and naps', () => {

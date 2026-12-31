@@ -45,6 +45,21 @@ test('OAuth success syncs once; reloading the cleaned URL only reads the dashboa
   assert.deepEqual(requests, ['/api/sync', '/api/dashboard']);
 });
 
+test('background sync requests use a short status read without submitting more syncs', async () => {
+  const methods: string[] = [];
+  const api = createApi('/mounted', async (url, init) => {
+    methods.push(`${init?.method} ${url}`);
+    if (init?.method === 'POST') {
+      assert.equal(new Headers(init.headers).get('Prefer'), 'respond-async');
+      return Response.json({ signedIn: true, syncRunning: true }, { status: 202 });
+    }
+    return Response.json({ syncRunning: false });
+  });
+  assert.equal((await api.sync()).syncRunning, true);
+  assert.equal(await api.syncStatus(new AbortController().signal), false);
+  assert.deepEqual(methods, ['POST /mounted/api/sync', 'GET /mounted/api/sync/status']);
+});
+
 test('a failed first sync keeps the server’s error and loads cached data', async () => {
   const api = createApi('/', async url => String(url) === '/api/sync'
     ? Response.json({ error: 'Connect again.' }, { status: 403 })

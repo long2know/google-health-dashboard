@@ -1,86 +1,24 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Button } from '@fluentui/react-components';
 import {
-  HeartPulse24Regular, LockClosed16Regular, Map24Regular, Pulse24Regular, Settings20Regular,
-  Steps24Regular, Timer24Regular, WeatherMoon24Regular, ChevronLeft20Regular, ChevronRight20Regular,
-  Food24Regular, LeafTwo24Regular, Home20Regular, PersonRunning20Regular, WeatherMoon20Regular,
-  HeartPulse20Regular, Target24Regular, CalendarLtr20Regular, DataTrending24Regular,
+  CalendarLtr20Regular, ChevronLeft20Regular, ChevronRight20Regular, Edit20Regular, HeartPulse20Regular,
+  Home20Regular, PersonRunning20Regular, WeatherMoon20Regular,
 } from '@fluentui/react-icons';
-import { dateLabel, metrics, permissions, reading, segments, seriesFor } from './health.ts';
-import type { AndroidReadings, Day, HealthData, Layout, Metric, Section } from './health.ts';
-import { chartDays, goalProgress, hasWorkoutWidget, initialLayout, matchingMetrics, offsetDate, panelKeys, sections } from './dashboard.ts';
+import { dateLabel, metrics, permissions, reading } from './health.ts';
+import type { AndroidReadings, HealthData, Layout, Metric, Section } from './health.ts';
+import { chartDays, hasMetric, hasWorkoutWidget, initialLayout, matchingMetrics, missingGrant, offsetDate, panelKeys, sections } from './dashboard.ts';
 import { WidgetEditor } from './WidgetEditor.tsx';
 import { Trend } from './Trend.tsx';
-import { SleepPanel } from './SleepPanel.tsx';
+import { SleepDetails, SleepTracked } from './SleepPanel.tsx';
 import { ExercisePanel, RecentWorkouts, type RenderWorkout } from './ExercisePanel.tsx';
 import { HealthPanel, RecoveryPanel } from './HealthPanel.tsx';
 import { ActivityPanel, HeartPanel } from './ActivityPanel.tsx';
 import { PhoneReadings } from './AndroidReadings.tsx';
 import { LocalEstimates } from './LocalEstimates.tsx';
+import { TodayFocus, WeekHighlights } from './TodayFocus.tsx';
+import { MetricTile } from './MetricTile.tsx';
 
-const icons: Partial<Record<Metric, typeof Steps24Regular>> = {
-  steps: Steps24Regular,
-  distanceMeters: Map24Regular,
-  activeZoneMinutes: Timer24Regular,
-  sleepMinutes: WeatherMoon24Regular,
-  restingBpm: HeartPulse24Regular,
-  hrvMs: Pulse24Regular,
-};
-const categoryIcons = {
-  activity: DataTrending24Regular, sleep: WeatherMoon24Regular, metrics: HeartPulse24Regular,
-  nutrition: Food24Regular, mindfulness: LeafTwo24Regular, ecg: Pulse24Regular, rhythm: HeartPulse24Regular,
-  android: DataTrending24Regular, location: Map24Regular,
-};
 const sectionIcons = { today: Home20Regular, fitness: PersonRunning20Regular, sleep: WeatherMoon20Regular, health: HeartPulse20Regular };
-
-function MiniChart({ metric, values }: { metric: Metric; values: (number | null)[] }) {
-  const recorded = values.filter(v => v !== null);
-  if (!recorded.length) return null;
-  const baseline = metrics[metric].chart === 'line' ? Math.min(...recorded) - 3 : 0;
-  const max = Math.max(...recorded) - baseline || 1;
-  const x = (i: number) => 5 + i * 12;
-  const y = (v: number) => 36 - (v - baseline) / max * 32;
-  return (
-    <svg aria-hidden="true" viewBox="0 0 82 40" className="mini-chart">
-      {metrics[metric].chart === 'bar' ? values.map((v, i) => v !== null && (
-        <rect key={i} x={x(i) - 4} y={y(v)} width="8" height={Math.max(2, 37 - y(v))} rx="4"
-          opacity={i === 6 ? 1 : .45} fill="currentColor" />
-      )) : segments(values).map(line => (
-        <g key={line[0]!.index}>
-          <polyline points={line.map(p => `${x(p.index)},${y(p.value)}`).join(' ')}
-            stroke="currentColor" fill="none" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
-          <circle cx={x(line.at(-1)!.index)} cy={y(line.at(-1)!.value)} r="3" fill="currentColor" />
-        </g>
-      ))}
-    </svg>
-  );
-}
-
-function PrimaryGoal({ day, layout, edit }: { day?: Day; layout: Layout; edit: () => void }) {
-  const amount = day?.[layout.primary];
-  const progress = goalProgress(amount, layout.target);
-  return (
-    <button type="button" className="goal-card" onClick={edit} data-category={metrics[layout.primary].grant}
-      aria-label={`Edit primary goal: ${metrics[layout.primary].label}, ${reading(layout.primary, layout.target)}`}>
-      <span className="goal-ring">
-        <svg viewBox="0 0 120 120" aria-hidden="true">
-          <circle cx="60" cy="60" r="51" fill="none" stroke="var(--control)" strokeWidth="11" />
-          {progress != null && progress > 0 && (
-            <circle cx="60" cy="60" r="51" fill="none" stroke="var(--accent)" strokeWidth="11" pathLength="100"
-              strokeLinecap="round" transform="rotate(-90 60 60)" strokeDasharray={`${Math.min(progress, 100)} 100`} />
-          )}
-        </svg>
-        <strong>{progress == null ? '—' : `${progress}%`}</strong>
-      </span>
-      <span className="goal-text">
-        <span><Target24Regular /> Primary goal</span>
-        <strong>{metrics[layout.primary].label}</strong>
-        <span>{reading(layout.primary, amount)} of {reading(layout.primary, layout.target)}</span>
-        {progress != null && progress >= 100 && <strong className="achieved">Goal reached</strong>}
-      </span>
-    </button>
-  );
-}
 
 function Availability({ section }: { section: Section }) {
   const note = {
@@ -115,6 +53,7 @@ export function Overview({ data, controls, renderWorkout, connect, saveLayout, s
   const [anchor, setAnchor] = useState<string | null>(null);
   const [selection, select] = useState<Metric | null>(null);
   const [editing, setEditing] = useState(false);
+  const [logging, setLogging] = useState(false);
   const [exploring, setExploring] = useState(false);
   const [search, setSearch] = useState('');
   const layout = useMemo(() => data.layout ?? initialLayout(data.grants), [data]);
@@ -124,7 +63,7 @@ export function Overview({ data, controls, renderWorkout, connect, saveLayout, s
   const current = days.find(d => d.date === date);
   const through = { ...data, days: days.filter(d => d.date <= date), today: date };
   const cards = panelKeys(section, data);
-  const has = (key: Metric) => metrics[key].grant === 'android' || data.grants.includes(metrics[key].grant);
+  const has = (key: Metric) => hasMetric(key, data.grants);
   const allowed = cards.filter(has);
   const metric = selection && has(selection) ? selection :
     allowed.find(key => through.days.some(day => day[key] != null)) ?? allowed[0];
@@ -132,12 +71,18 @@ export function Overview({ data, controls, renderWorkout, connect, saveLayout, s
   const workoutProps = { days, date, miles: !!layout.workoutMiles, renderWorkout };
   const edit = () => setEditing(true);
   const matches = exploring ? matchingMetrics(search) : [];
+  const tiles = section === 'today' ? cards.slice(3) : cards;
   function changeView(tab: Section, openLog = false) {
     setSection(tab);
     setJumpToLog(openLog);
     select(null);
     setExploring(false);
     setSearch('');
+    if (!openLog) window.scrollTo({ top: 0 });
+  }
+  function library() {
+    setExploring(true);
+    window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#metric-library input')?.focus());
   }
   function explore(key: Metric) {
     select(key);
@@ -149,33 +94,6 @@ export function Overview({ data, controls, renderWorkout, connect, saveLayout, s
       }
     });
   }
-  const focus = (
-    <fieldset className="metrics" aria-label="Key metrics. Select a metric to explore its trend.">
-      {cards.map(key => {
-        const config = metrics[key];
-        const Icon = icons[key] ?? categoryIcons[config.grant];
-        const { values } = seriesFor(through, 7, key);
-        const value = values.at(-1) ?? null;
-        const shared = allowed.includes(key);
-        return (
-          <button key={key} className="metric-card" type="button" data-metric={key} data-category={config.grant}
-            aria-pressed={key === metric} aria-controls={shared ? 'trend' : undefined}
-            disabled={!shared && !connect} aria-label={!shared ? `Grant access to ${config.label}` : undefined}
-            onClick={() => shared ? explore(key) : connect?.()}>
-            <span className="metric-name"><span className="tile"><Icon /></span>{config.label}{config.grant === 'android' && ' · Manual'}</span>
-            <span className="metric-value">
-              {shared ? (
-                <>
-                  {value === null ? <span>No reading</span> : <strong>{reading(key, value)}</strong>}
-                  <MiniChart metric={key} values={values} />
-                </>
-              ) : <span><LockClosed16Regular /> Not shared</span>}
-            </span>
-          </button>
-        );
-      })}
-    </fieldset>
-  );
   return (
     <>
       <div className="dashboard-bar">
@@ -184,7 +102,7 @@ export function Overview({ data, controls, renderWorkout, connect, saveLayout, s
             const Icon = sectionIcons[tab];
             return (
               <button type="button" key={tab} aria-current={tab === section ? 'page' : undefined}
-                onClick={() => changeView(tab)}><Icon />{sections[tab]}</button>
+                onClick={() => changeView(tab)}><span><Icon /></span>{sections[tab]}</button>
             );
           })}
         </nav>
@@ -202,20 +120,23 @@ export function Overview({ data, controls, renderWorkout, connect, saveLayout, s
             title="Jump to today" onClick={() => setAnchor(null)} />
         </div>
       </div>
-      <div className="overview-head">
+      <div className="overview-head" data-view={section}>
         <div>
-          <h1>{section === 'today' ? date === data.today ? 'Today’s overview' : 'Day overview' : sections[section]}</h1>
+          <h1>{section === 'today' && date !== data.today ? 'Day overview' : sections[section]}</h1>
           <p>{dateLabel(date, { dateStyle: 'full' })} · {data.timeZone}</p>
         </div>
         {controls}
       </div>
+      {section === 'sleep' && has('sleepMinutes') && (
+        <SleepTracked days={days} date={date} sleepTarget={layout.sleepTarget} />
+      )}
       <div className="metric-head">
-        <h2>{section === 'today' ? 'Focus metrics' : 'Key metrics'}</h2>
+        <h2>{section === 'today' ? 'Focus metrics' : section === 'fitness' ? 'Cardio fitness' : 'Key metrics'}</h2>
         <div>
           <Button appearance="subtle" aria-expanded={exploring} aria-controls="metric-library" onClick={() => setExploring(!exploring)}>
             {exploring ? 'Hide metrics' : 'All metrics'}
           </Button>
-          <Button appearance="subtle" icon={<Settings20Regular />} onClick={edit}>Customize</Button>
+          <Button className="edit-widgets" appearance="subtle" icon={<Edit20Regular />} onClick={edit}>Customize</Button>
         </div>
       </div>
       {exploring && (
@@ -226,28 +147,43 @@ export function Overview({ data, controls, renderWorkout, connect, saveLayout, s
             {matches.map(key => (
               <button key={key} type="button" disabled={!has(key) && !connect} onClick={() => has(key) ? explore(key) : connect?.()}>
                 <span>{metrics[key].label}{metrics[key].grant === 'android' && ' · Manual'}</span>
-                <strong>{has(key) ? reading(key, current?.[key]) : `Connect ${permissions[metrics[key].grant].name}`}</strong>
+                <strong>{has(key) ? reading(key, current?.[key]) : `Connect ${permissions[missingGrant(key, data.grants)!].name}`}</strong>
               </button>
             ))}
             {!matches.length && <p>No matching metrics</p>}
           </div>
         </div>
       )}
-      <div className={section === 'today' && has(layout.primary) ? 'focus-group' : 'metrics-only'}>
-        {section === 'today' && has(layout.primary) && <PrimaryGoal day={current} layout={layout} edit={edit} />}
-        {focus}
-      </div>
+      {section === 'today' && (
+        <div className="today-overview">
+          <TodayFocus data={through} layout={layout} cards={cards} selected={metric} explore={explore} edit={edit}
+            log={() => setLogging(true)} workouts={() => changeView('fitness', true)} library={library} connect={connect} />
+          {has('steps') && <WeekHighlights data={through} explore={(key, day) => { setAnchor(day); explore(key); }} />}
+        </div>
+      )}
+      {tiles.length > 0 && (
+        <fieldset className="metrics" data-view={section} aria-label="Key metrics. Select a metric to explore its trend.">
+          {tiles.map(key => (
+            <MetricTile key={key} metric={key} data={through} section={section} shared={has(key)} selected={key === metric}
+              disabled={!has(key) && !connect} onClick={() => has(key) ? explore(key) : connect?.()} />
+          ))}
+        </fieldset>
+      )}
       <div className="dashboard-sections">
+        {section === 'today' && has('sleepMinutes') && current?.sleepSession && (
+          <SleepTracked days={days} date={date} sleepTarget={layout.sleepTarget} />
+        )}
         {has('workoutCount') && hasWorkoutWidget(section, layout) && (
           <RecentWorkouts {...workoutProps} openLog={() => changeView('fitness', true)} />
         )}
         <LocalEstimates days={days} date={date} grants={data.grants} section={section} explore={explore} />
         {section === 'today' && <RecoveryPanel days={days} date={date} grants={data.grants} />}
-        {section === 'today' && <PhoneReadings key={date} date={date} days={days} save={saveAndroid} preview={!connect} explore={explore} />}
+        {section === 'today' && <PhoneReadings key={date} date={date} days={days} save={saveAndroid}
+          open={logging} setOpen={setLogging} preview={!connect} explore={explore} />}
         {section === 'fitness' && has('workoutCount') && (
           <ExercisePanel {...workoutProps} jumpToLog={jumpToLog} />
         )}
-        {section === 'sleep' && has('sleepMinutes') && <SleepPanel days={days} date={date} />}
+        {section === 'sleep' && has('sleepMinutes') && <SleepDetails days={days} date={date} />}
         {section === 'health' && <HealthPanel days={days} date={date} grants={data.grants} foodTarget={layout.foodTarget} connect={connect ?? edit} />}
         {section === 'fitness' && has('steps') && <ActivityPanel {...activityProps} />}
         {section === 'health' && has('averageBpm') && <HeartPanel {...activityProps} />}

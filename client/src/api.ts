@@ -10,7 +10,7 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
       cache: 'no-store',
       signal,
       ...(method === 'POST' && {
-        headers: { 'Content-Type': 'application/json', 'X-Dashboard-Request': '1' },
+        headers: { 'Content-Type': 'application/json', 'X-Dashboard-Request': '1', ...(path === 'sync' && { Prefer: 'respond-async' }) },
         body: JSON.stringify(payload ?? {}),
       }),
     });
@@ -46,6 +46,10 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
       return (await request('workouts/route', 'POST', { id }, signal)).json();
     },
     sync: () => load('sync', 'POST'),
+    async syncStatus(signal: AbortSignal): Promise<boolean> {
+      const response = await request('sync/status', 'GET', undefined, signal);
+      return (await response.json()).syncRunning;
+    },
     disconnect: () => load('google/disconnect', 'POST'),
     logout: () => request('logout', 'POST'),
   };

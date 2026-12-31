@@ -65,7 +65,7 @@ public sealed class ExerciseStreamTests
                 """;
         });
         HealthDay[] days = [new(Start, Steps: 22), new(Start.AddDays(1)), new(Start.AddDays(2)) { WorkoutCount = 3 }];
-        await new GoogleHealthClient(http).ReadExerciseAsync("sample", Start, Start.AddDays(3), days, CancellationToken.None);
+        days = days.Select(await new GoogleHealthClient(http).ReadExerciseAsync("sample", Start, Start.AddDays(3), CancellationToken.None)).ToArray();
 
         var day = days[0];
         Assert.Equal(22, day.Steps);
@@ -115,16 +115,16 @@ public sealed class ExerciseStreamTests
     public async Task InvalidLaterPageCannotReplaceCachedExercise(string invalid)
     {
         var cached = new HealthDay(Start) { WorkoutMinutes = 30 };
-        HealthDay[] days = [cached];
-        using var http = Fake(request => request.RequestUri!.Query.Contains("pageToken=")
+        using var http = Fake(request => !request.RequestUri!.AbsolutePath.Contains("/exercise/") ? "{}" : request.RequestUri.Query.Contains("pageToken=")
             ? """{"dataPoints":[{"exercise":""" + invalid + "}]}"
             : """
               {"dataPoints":[{"exercise":{"exerciseType":"RUNNING","activeDuration":"60s",
                 "interval":{"civilStartTime":{"date":{"year":2026,"month":3,"day":7}}}}}],"nextPageToken":"more"}
               """);
-        await Assert.ThrowsAsync<InvalidDataException>(() =>
-            new GoogleHealthClient(http).ReadExerciseAsync("sample", Start, Start.AddDays(1), days, CancellationToken.None));
-        Assert.Same(cached, days[0]);
+        var read = await new GoogleHealthClient(http).ReadAsync("sample", new HashSet<string> { GoogleScopes.Activity },
+            Start, Start, CancellationToken.None, [cached]);
+        Assert.Equal("exercise", Assert.Single(read.Denied).Operation);
+        Assert.Equal(cached.WorkoutMinutes, Assert.Single(read.Days).WorkoutMinutes);
     }
 
     [Fact]

@@ -12,11 +12,11 @@ internal sealed partial class GoogleHealthClient
     private sealed record MealInterval(CivilTime CivilStartTime);
     private sealed record MealEnergy(double Kcal);
 
-    private async Task ReadMealsAsync(string token, DateOnly first, DateOnly end, HealthDay[] days, CancellationToken ct)
+    private async Task<Func<HealthDay, HealthDay>> ReadMealsAsync(string token, DateOnly first, DateOnly end, CancellationToken ct)
     {
         var url = ReconciledUrl("nutrition-log", "nutrition_log.interval.civil_start_time", first, end)
             + "&fields=nextPageToken,dataPoints(nutritionLog(interval(civilStartTime),mealType,energy(kcal)))";
-        var meals = new Dictionary<string, double>?[days.Length];
+        var meals = new Dictionary<string, double>?[end.DayNumber - first.DayNumber];
         await ReadPagesAsync<MealPoint>(token, page => GetPage(url, page), point =>
         {
             var meal = point.NutritionLog;
@@ -33,12 +33,11 @@ internal sealed partial class GoogleHealthClient
             var totals = meals[day.DayNumber - first.DayNumber] ??= [];
             totals[category] = totals.GetValueOrDefault(category) + kcal;
         }, ct);
-        for (var i = 0; i < days.Length; i++)
-            days[i] = days[i] with { MealCalories = meals[i] };
+        return day => day with { MealCalories = meals[day.Date.DayNumber - first.DayNumber] };
     }
 
-    private async Task ReadEventsAsync(string token, bool ecg, DateOnly first, DateOnly end, TimeZoneInfo zone,
-        HealthDay[] days, CancellationToken ct)
+    private async Task<Func<HealthDay, HealthDay>> ReadEventsAsync(string token, bool ecg, DateOnly first, DateOnly end,
+        TimeZoneInfo zone, CancellationToken ct)
     {
         var type = ecg ? "electrocardiogram" : "irregular-rhythm-notification";
         var field = ecg ? "electrocardiogram" : "irregularRhythmNotification";
@@ -56,14 +55,14 @@ internal sealed partial class GoogleHealthClient
             if (date >= first && date < end)
                 counts[date] = counts.GetValueOrDefault(date) + 1;
         }, ct);
-        for (var i = 0; i < days.Length; i++)
+        return day =>
         {
-            double? count = counts.TryGetValue(days[i].Date, out var n) ? n : null;
-            days[i] = ecg ? days[i] with { EcgCount = count } : days[i] with { IrregularRhythmCount = count };
-        }
+            double? count = counts.TryGetValue(day.Date, out var n) ? n : null;
+            return ecg ? day with { EcgCount = count } : day with { IrregularRhythmCount = count };
+        };
     }
 
-    private async Task ReadMindfulnessAsync(string token, DateOnly first, DateOnly end, HealthDay[] days, CancellationToken ct)
+    private async Task<Func<HealthDay, HealthDay>> ReadMindfulnessAsync(string token, DateOnly first, DateOnly end, CancellationToken ct)
     {
         var url = "/v4beta/" + ReconciledUrl("mindfulness-session", "mindfulness_session.interval.civil_start_time", first, end)
             + "&fields=nextPageToken,dataPoints(mindfulnessSession(interval(startTime,endTime,civilStartTime),pauseIntervals))";
@@ -89,7 +88,6 @@ internal sealed partial class GoogleHealthClient
             if (cursor < until) total += until - cursor;
             minutes[day] = minutes.GetValueOrDefault(day) + total.TotalMinutes;
         }, ct);
-        for (var i = 0; i < days.Length; i++)
-            days[i] = days[i] with { MindfulMinutes = minutes.TryGetValue(days[i].Date, out var n) ? n : null };
+        return day => day with { MindfulMinutes = minutes.TryGetValue(day.Date, out var n) ? n : null };
     }
 }

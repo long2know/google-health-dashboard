@@ -42,6 +42,12 @@ test('custom cards keep their order and search recognizes Android metric vocabul
   assert.ok(matchingMetrics('workouts').includes('workoutCount'));
 });
 
+test('default Today highlights respect the different scope requirements for readiness and steps', () => {
+  assert.deepEqual(panelKeys('today', data).slice(0, 3), ['steps', 'estimatedReadiness', 'mainSleepMinutes']);
+  assert.equal(panelKeys('today', { ...data, grants: ['metrics'] }).includes('estimatedReadiness'), false);
+  assert.equal(panelKeys('today', { ...data, grants: ['sleep'] }).includes('steps'), false);
+});
+
 test('recent workouts default to Today on old layouts and pin independently of Workout count', () => {
   const layout = initialLayout(data.grants);
   layout.panels.today = ['workoutCount'];

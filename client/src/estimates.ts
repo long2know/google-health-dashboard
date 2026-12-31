@@ -46,7 +46,7 @@ export function loadBand(percent: number) {
 }
 
 // Input is the dashboard's contiguous ascending calendar. No future or manually entered readings participate.
-export function withEstimates(days: Day[], grants: Grant[], sleepTarget: number): Day[] {
+export function withEstimates(days: Day[], grants: Grant[], sleepTarget: number, cardioTarget?: number | null): Day[] {
   const sleep = grants.includes('sleep');
   const heart = grants.includes('metrics');
   const load = heart && grants.includes('activity');
@@ -57,6 +57,9 @@ export function withEstimates(days: Day[], grants: Grant[], sleepTarget: number)
     const efficiency = day.sleepEfficiency;
     const weekday = (new Date(`${day.date}T00:00:00Z`).getUTCDay() + 6) % 7;
     const reference = load ? loadReference(days, i - weekday) : null;
+    const weekGoal = load ? cardioTarget ?? (reference != null && reference >= 1 ? Math.floor(reference) : null) : null;
+    const totals = load ? days.slice(Math.max(0, i - weekday), i + 1).flatMap(d => d.estimatedCardioLoad ?? []) : [];
+    const weekLoad = totals.length ? Math.floor(totals.reduce((sum, n) => sum + n, 0)) : null;
     // Before today's first full 12 hours of wear, use the last completed week of readings.
     const last = i === days.length - 1 && (day.loadObservedMinutes ?? 0) < 720 ? i - 1 : i;
     const preceding = load ? loadReference(days, last - 6) : null;
@@ -71,6 +74,8 @@ export function withEstimates(days: Day[], grants: Grant[], sleepTarget: number)
       estimatedCardioLoad: load ? day.estimatedCardioLoad : null,
       estimatedWorkoutLoad: load ? day.estimatedWorkoutLoad : null,
       weeklyLoadReference: reference,
+      weekGoal, weekLoad,
+      weeklyCardio: weekGoal && weekLoad != null && day.estimatedCardioLoad != null ? Math.round(100 * weekLoad / weekGoal) : null,
       loadRatio: preceding && observed.length === 7 ? 100 * mean(observed) * 7 / preceding : null,
       loadRatioDate: preceding && observed.length === 7 ? days[last]!.date : null,
     };

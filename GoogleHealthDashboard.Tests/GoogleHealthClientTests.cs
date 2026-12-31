@@ -11,6 +11,84 @@ public sealed class GoogleHealthClientTests
     private const string Root = "/v4/users/me/dataTypes/";
 
     [Fact]
+    public async Task SyncDeadlineRetainsCompletedReadsAndDoesNotBlameTheLastRequest()
+    {
+        using var deadline = new CancellationTokenSource();
+        using var caller = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var threeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var count = 0;
+        using var http = new HttpClient(new AsyncHandler(async (request, token) =>
+        {
+            var current = Interlocked.Increment(ref count);
+            if (current == 3) threeStarted.SetResult();
+            if (current == 4) deadline.Cancel();
+            if (request.RequestUri!.AbsolutePath == Root + "steps/dataPoints:dailyRollUp")
+            {
+                await threeStarted.Task.WaitAsync(token);
+                return Reply(HttpStatusCode.OK, Rollup("\"steps\":{\"countSum\":\"4372\"}"));
+            }
+            await Task.Delay(Timeout.Infinite, token);
+            throw new InvalidOperationException();
+        })) { BaseAddress = new Uri("https://health.googleapis.com/v4/") };
+        var result = await new GoogleHealthClient(http).ReadAsync("test-access-token", new HashSet<string> { GoogleScopes.Activity },
+            Start, Start, caller.Token, [new HealthDay(Start, Steps: 90, DistanceMeters: 1352)], deadline: deadline.Token);
+        Assert.Equal(4, count);
+        Assert.Equal(1, result.Completed);
+        Assert.Equal(new HealthDay(Start, Steps: 4372, DistanceMeters: 1352), Assert.Single(result.Days));
+        var issue = Assert.Single(result.Denied);
+        Assert.Equal("sync", issue.Operation);
+        Assert.Equal("SYNC_DEADLINE", issue.Reason);
+        Assert.Null(issue.StatusCode);
+    }
+
+    [Fact]
+    public async Task CancellingTheCallerNeverRetriesOrReportsASyncTimeout()
+    {
+        using var caller = new CancellationTokenSource();
+        var calls = 0;
+        using var http = new HttpClient(new AsyncHandler((_, token) =>
+        {
+            Interlocked.Increment(ref calls);
+            caller.Cancel();
+            return Task.FromCanceled<HttpResponseMessage>(token);
+        })) { BaseAddress = new Uri("https://health.googleapis.com/v4/") };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new GoogleHealthClient(http).ReadAsync(
+            "test-access-token", new HashSet<string> { GoogleScopes.Sleep }, Start, Start, caller.Token));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task TransientPageTimeoutRetriesOnlyTheFailedPageBeforePublishing()
+    {
+        var attempts = 0;
+        using var http = Fake((request, body) =>
+        {
+            if (request.RequestUri!.AbsolutePath != Root + "steps/dataPoints:dailyRollUp") return "{}";
+            attempts++;
+            if (attempts == 1)
+                return """
+                    {"rollupDataPoints":[{"civilStartTime":{"date":{"year":2026,"month":3,"day":7}},"steps":{"countSum":"5"}}],
+                     "nextPageToken":"next/read+"}
+                    """;
+            Assert.Equal("next/read+", body.GetProperty("pageToken").GetString());
+            if (attempts == 2) throw new TaskCanceledException("slow page");
+            return """
+                {"rollupDataPoints":[{"civilStartTime":{"date":{"year":2026,"month":3,"day":8}},"steps":{"countSum":"8"}}]}
+                """;
+        });
+        var days = await Read(http, GoogleScopes.Activity, Start, Start.AddDays(1));
+        Assert.Equal(3, attempts);
+        Assert.Equal([5d, 8d], days.Select(day => day.Steps!.Value));
+    }
+
+    private sealed class AsyncHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            respond(request, ct);
+    }
+
+    [Fact]
     public async Task ActivityUsesCivilDailyWindowsAndPreservesZerosAndGapsAcrossPages()
     {
         var calls = 0;
@@ -18,7 +96,7 @@ public sealed class GoogleHealthClientTests
         {
             if (request.RequestUri!.AbsolutePath is not (Root + "steps/dataPoints:dailyRollUp" or
                 Root + "distance/dataPoints:dailyRollUp" or Root + "active-zone-minutes/dataPoints:dailyRollUp")) return "{}";
-            calls++;
+            Interlocked.Increment(ref calls);
             Assert.Equal(HttpMethod.Post, request.Method);
             Assert.Equal(1, body.GetProperty("windowSizeDays").GetInt32());
             Assert.InRange(body.GetProperty("pageSize").GetInt32(), 1, 90);
@@ -145,7 +223,7 @@ public sealed class GoogleHealthClientTests
         {
             if (request.RequestUri!.AbsolutePath is not (Root + "steps/dataPoints:dailyRollUp" or
                 Root + "distance/dataPoints:dailyRollUp" or Root + "active-zone-minutes/dataPoints:dailyRollUp")) return "{}";
-            ranges.Add((Boundary(body, "start"), Boundary(body, "end")));
+            lock (ranges) ranges.Add((Boundary(body, "start"), Boundary(body, "end")));
             return "{}";
         });
         var days = await Read(http, GoogleScopes.Activity, Start, Start.AddDays(90));
@@ -191,9 +269,12 @@ public sealed class GoogleHealthClientTests
             var type = path.Split('/')[5];
             if (type is "heart-rate" or "active-minutes" or "total-calories")
             {
-                if (!pairs.TryGetValue(type, out var calls)) pairs[type] = calls = [];
                 Assert.InRange(body.GetProperty("pageSize").GetInt32(), 1, 14);
-                calls.Add((Boundary(body, "start"), Boundary(body, "end")));
+                lock (pairs)
+                {
+                    if (!pairs.TryGetValue(type, out var calls)) pairs[type] = calls = [];
+                    calls.Add((Boundary(body, "start"), Boundary(body, "end")));
+                }
             }
             if (Boundary(body, "start") != Start) return "{}";
             string? value = type switch

@@ -19,7 +19,7 @@ public sealed class SleepStreamTests
             Assert.Contains("stagesSummary(type,minutes)", fields);
             Assert.Contains("stages(type,startTime,endTime)", fields);
             Assert.DoesNotContain("externalId", fields);
-            Assert.DoesNotContain("shortAwakenings", fields);
+            Assert.Contains("shortAwakenings(startTime,endTime)", fields);
             if (query["pageToken"] == null)
                 return """
                     {"dataPoints":[
@@ -40,6 +40,8 @@ public sealed class SleepStreamTests
                       "endTime":"2026-03-08T11:00:00Z","endUtcOffset":"-25200s"},
                     "summary":{"minutesAsleep":"105","minutesAwake":"15","minutesToFallAsleep":"0",
                       "stagesSummary":[{"type":"LIGHT","minutes":"40"},{"type":"DEEP","minutes":39},{"type":"REM","minutes":26}]},
+                    "shortAwakenings":[{"startTime":"2026-03-08T09:10:00Z","endTime":"2026-03-08T09:11:00Z"},
+                      {"startTime":"2026-03-08T09:10:30Z","endTime":"2026-03-08T09:11:30Z"}],
                     "stages":[{"type":"LIGHT","startTime":"2026-03-08T09:00:00Z","endTime":"2026-03-08T09:40:00Z"},
                       {"type":"DEEP","startTime":"2026-03-08T09:40:00Z","endTime":"2026-03-08T10:20:00Z"},
                       {"type":"REM","startTime":"2026-03-08T10:20:00Z","endTime":"2026-03-08T10:45:00Z"},
@@ -48,7 +50,7 @@ public sealed class SleepStreamTests
                 """;
         });
         HealthDay[] days = [new(Date, Steps: 42)];
-        await new GoogleHealthClient(http).ReadSleepAsync("sample", Date, Date.AddDays(1), days, CancellationToken.None);
+        days = days.Select(await new GoogleHealthClient(http).ReadSleepAsync("sample", Date, Date.AddDays(1), CancellationToken.None)).ToArray();
 
         var day = days[0];
         Assert.Equal(42, day.Steps);
@@ -64,6 +66,8 @@ public sealed class SleepStreamTests
         Assert.Equal(new DateTime(2026, 3, 8, 1, 0, 0), day.SleepSession!.Bedtime);
         Assert.Equal(new DateTime(2026, 3, 8, 4, 0, 0), day.SleepSession.WakeTime);
         Assert.Equal(new SleepBand("DEEP", 40, 80), day.SleepSession.Stages![1]);
+        Assert.Equal(new SleepBand("SHORT_AWAKE", 10, 11.5), Assert.Single(day.SleepSession.ShortAwakenings!));
+        Assert.Null(day.SleepSession.RestlessMinutes);
         Assert.Collection(day.OtherSleeps!, other => Assert.False(other.Nap), nap =>
         {
             Assert.True(nap.Nap);
@@ -86,7 +90,7 @@ public sealed class SleepStreamTests
                 {"type":"AWAKE","startTime":"2026-03-09T00:52:30Z","endTime":"2026-03-09T01:00:00Z"}]}}]}
             """);
         HealthDay[] days = [new(Date), new(Date.AddDays(1), Steps: 10, SleepMinutes: 99) { MainSleepMinutes = 99, DeepMinutes = 20 }];
-        await new GoogleHealthClient(http).ReadSleepAsync("sample", Date, Date.AddDays(2), days, CancellationToken.None);
+        days = days.Select(await new GoogleHealthClient(http).ReadSleepAsync("sample", Date, Date.AddDays(2), CancellationToken.None)).ToArray();
 
         Assert.Equal(140, days[0].MainSleepMinutes);
         Assert.True(days[0].SleepSession!.Classic);
@@ -112,7 +116,7 @@ public sealed class SleepStreamTests
             ]}
             """);
         HealthDay[] days = [new(Date), new(Date.AddDays(1))];
-        await new GoogleHealthClient(http).ReadSleepAsync("sample", Date, Date.AddDays(2), days, CancellationToken.None);
+        days = days.Select(await new GoogleHealthClient(http).ReadSleepAsync("sample", Date, Date.AddDays(2), CancellationToken.None)).ToArray();
 
         Assert.Equal(780, days[0].SleepMinutes);
         Assert.Equal(360, days[0].MainSleepMinutes);

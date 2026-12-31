@@ -16,6 +16,8 @@ services:
       GoogleHealthDashboard__Google__AllowedEmails: "${GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS:-}"
       GoogleHealthDashboard__EncryptionKey: "${GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY:-}"
       GoogleHealthDashboard__SyncMinutes: "${GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES:-60}"
+      GoogleHealthDashboard__SyncTimeoutSeconds: "${GOOGLE_HEALTH_DASHBOARD_SYNC_TIMEOUT_SECONDS:-240}"
+      GoogleHealthDashboard__Google__TimeoutSeconds: "${GOOGLE_HEALTH_DASHBOARD_GOOGLE_TIMEOUT_SECONDS:-30}"
       GoogleHealthDashboard__Endurain__TrustedBaseUrl: "${GOOGLE_HEALTH_DASHBOARD_ENDURAIN_TRUSTED_BASE_URL:-}"
       GoogleHealthDashboard__SqlitePath: /data/google-health-dashboard.sqlite
     ports:

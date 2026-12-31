@@ -1,0 +1,156 @@
+.metric-tile {
+  --tile-color: var(--accent, var(--activity));
+  container: metric-tile / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: clamp(18px, 4.8vw, 24px);
+  box-shadow: var(--shadow);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.metric-tile:is([data-metric='averageBpm'], [data-metric='weightKg']) { --tile-color: var(--distance); }
+.metric-tile:is([data-metric='activeZoneMinutes'], [data-metric='foodCalories']) { --tile-color: var(--activity); }
+.metric-tile[data-personal='true'] { --tile-color: #188646; }
+[data-theme='dark'] .metric-tile[data-personal='true'] { --tile-color: #60df85; }
+.metric-tile:enabled:hover { border-color: var(--tile-color); }
+.metric-tile[aria-pressed='true'] {
+  border-color: var(--tile-color);
+  box-shadow: inset 0 0 0 1px var(--tile-color);
+}
+.metric-tile:disabled { background: var(--control); color: var(--muted); }
+
+.metric-tile-content {
+  display: grid;
+  grid-template-areas: 'label' 'amount' 'chart' 'summary';
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr auto;
+  gap: clamp(3px, 1.8cqi, 6px);
+  min-height: clamp(150px, 100cqi, 230px);
+  padding: clamp(9px, 6.3cqi, 18px);
+}
+.metric-tile-label {
+  grid-area: label;
+  font-size: clamp(13px, 7.7cqi, 17px);
+  font-weight: 700;
+  line-height: 1.24;
+  letter-spacing: -.025em;
+}
+.metric-tile-locked {
+  grid-column: 1 / -1;
+  grid-row: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.metric-tile-amount {
+  grid-area: amount;
+  font-size: clamp(23px, 16cqi, 37px);
+  font-weight: 650;
+  letter-spacing: -.05em;
+  line-height: 1.13;
+  align-self: center;
+}
+.metric-tile-amount[data-compact='true'] { font-size: clamp(20px, 13cqi, 32px); }
+.metric-tile-amount small { font-size: .53em; letter-spacing: -.02em; }
+
+.metric-tile-chart {
+  grid-area: chart;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  color: var(--tile-color);
+}
+.metric-tile-plot, .metric-tile-empty {
+  display: block;
+  height: 0;
+  min-height: clamp(32px, 19cqi, 52px);
+  flex-grow: 1;
+  overflow: visible;
+}
+.metric-tile-plot [data-zone='Moderate'] { color: var(--activity); }
+.metric-tile-plot [data-zone='Vigorous'] { color: var(--zone); }
+.metric-tile-plot [data-zone='Peak'] { color: var(--heart); }
+.metric-tile-empty {
+  display: grid;
+  align-content: center;
+  border-bottom: 1px dashed var(--grid);
+  color: var(--muted);
+  font-size: 12px;
+}
+.metric-tile-axis {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--muted);
+  font-size: clamp(10px, 6.4cqi, 13px);
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+}
+.metric-tile-chart[data-period='7'] .metric-tile-axis {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  justify-items: center;
+}
+.metric-tile-chart:not([data-period='24']) .metric-tile-axis span[data-active='true'] {
+  min-width: 1.35em;
+  padding-inline: .25em;
+  border-radius: 1em;
+  background: color-mix(in srgb, var(--ink) 10%, var(--surface));
+  color: var(--ink);
+  font-weight: 750;
+}
+.metric-tile-summary {
+  grid-area: summary;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  line-height: 1.25;
+}
+.metric-tile-chip {
+  border-radius: 1em;
+  padding: .36em .65em;
+  background: var(--paper);
+  font-size: clamp(11px, 6.1cqi, 13px);
+  font-weight: 750;
+  max-width: 100%;
+}
+.metric-tile[data-personal='true'] .metric-tile-chip {
+  background: color-mix(in srgb, var(--tile-color) 18%, var(--surface));
+  color: color-mix(in srgb, var(--tile-color) 50%, var(--ink));
+}
+.metric-tile-summary small { color: var(--muted); font-size: clamp(11px, 5.6cqi, 13px); }
+
+.metric-tile[data-view='today'] .metric-tile-content {
+  min-height: 126px;
+  padding: clamp(9px, 5cqi, 15px);
+  gap: 3px;
+}
+.metric-tile[data-view='today'] .metric-tile-plot,
+.metric-tile[data-view='today'] .metric-tile-empty { min-height: 27px; }
+.metric-tile[data-view='today'] .metric-tile-amount:not([data-compact='true']) { font-size: clamp(22px, 14cqi, 31px); }
+
+@container metric-tile (min-width: 270px) {
+  .metric-tile:is([data-view='fitness'], [data-view='today']) .metric-tile-content {
+    grid-template-areas: 'label label' 'amount chart' 'summary chart';
+    grid-template-columns: minmax(0, 1fr) 44%;
+    grid-template-rows: auto 1fr auto;
+    column-gap: 4cqi;
+  }
+  .metric-tile[data-view='fitness'] .metric-tile-content {
+    min-height: clamp(134px, 36cqi, 166px);
+    padding: clamp(14px, 4.4cqi, 22px);
+  }
+  .metric-tile[data-view='fitness'] .metric-tile-amount { font-size: clamp(25px, 9.4cqi, 44px); }
+  .metric-tile[data-view='fitness'] .metric-tile-amount[data-compact='true'] { font-size: clamp(22px, 8cqi, 36px); }
+  .metric-tile:is([data-view='fitness'], [data-view='today']) .metric-tile-axis { font-size: clamp(10px, 3.1cqi, 13px); }
+}

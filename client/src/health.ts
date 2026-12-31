@@ -105,6 +105,7 @@ export const metrics = {
   weekSleepGap: metric('7-night sleep gap', 'sleep', 'time'),
   estimatedCardioLoad: metric('Estimated cardio load', 'activity', 'count'),
   estimatedWorkoutLoad: metric('Estimated workout load', 'activity', 'count'),
+  weeklyCardio: metric('Weekly cardio', 'activity', '%', 'line'),
   weeklyLoadReference: metric('Weekly load baseline', 'activity', 'count', 'line'),
   loadRatio: metric('Training load vs baseline', 'activity', '%', 'line'),
   ...androidMetrics,
@@ -117,6 +118,8 @@ export type Day = SleepDetails & ExerciseDetails & Partial<Record<Metric, number
   loadMaxBpm?: number | null;
   loadObservedMinutes?: number | null;
   loadRatioDate?: string | null;
+  weekLoad?: number | null;
+  weekGoal?: number | null;
   hourlySteps?: (number | null)[] | null;
   hourlyBpm?: (number | null)[] | null;
   mealCalories?: Record<string, number> | null;
@@ -132,6 +135,7 @@ export interface Layout {
   workoutMiles?: boolean;
   previewRoutes?: boolean;
   workoutStreets?: boolean;
+  weeklyCardioTarget?: number | null;
   primary: Metric;
   target: number;
   firstHour: number;
@@ -158,6 +162,9 @@ export interface SyncAttempt {
   trigger: 'manual' | 'scheduled';
   outcome: 'success' | 'partial' | 'failed';
   durationMs: number;
+  windowDays?: number | null;
+  retries?: number;
+  completedStreams?: number | null;
   issues: { operation: string; status: number | null; reason: string }[];
 }
 
@@ -173,6 +180,7 @@ export interface Dashboard extends HealthData {
   syncError: string | null;
   syncAction?: 'enable-api' | 'link-account' | 'reconnect' | null;
   partialSync?: boolean;
+  syncRunning?: boolean;
   syncHistory?: SyncAttempt[];
 }
 
@@ -256,6 +264,7 @@ export function dateLabel(date: string, options: Intl.DateTimeFormatOptions = { 
 
 export function syncLabel(dashboard: Dashboard): string {
   const { lastSyncedAt, timeZone, partialSync } = dashboard;
+  if (dashboard.syncRunning) return lastSyncedAt ? 'Syncing · Showing saved readings' : 'Syncing your Google Health data…';
   if (!lastSyncedAt) return partialSync ? 'Partial sync · No full sync yet' : 'Not synced yet';
   const date = new Date(lastSyncedAt);
   const prefix = partialSync ? 'Partial sync · Last full sync ' : 'Last synced ';

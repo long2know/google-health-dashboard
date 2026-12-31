@@ -27,6 +27,7 @@ const connection = consumeConnection(new URL(window.location.href), url => {
   window.history.replaceState(window.history.state, '', url);
 });
 const initial = initialDashboard(api, connection);
+const waitingForServer = 'Waiting for the dashboard to reconnect and report the sync result.';
 
 const noticeIcons = {
   info: Info20Regular, error: Warning20Regular, sample: Eye20Regular, success: CheckmarkCircle20Regular,
@@ -78,6 +79,32 @@ function App() {
       setError(result.error ?? null);
     }).catch(cause => setError(errorText(cause)));
   }, []);
+
+  useEffect(() => {
+    if (!dashboard?.syncRunning) return;
+    const controller = new AbortController();
+    let timer: number;
+    let failures = 0;
+    async function check() {
+      try {
+        if (!await api.syncStatus(controller.signal)) {
+          const next = await api.dashboard();
+          if (!controller.signal.aborted) {
+            setDashboard(next);
+            setError(error => error === waitingForServer ? null : error);
+          }
+          if (!next.syncRunning) return;
+        }
+        failures = 0;
+      } catch {
+        if (controller.signal.aborted) return;
+        if (++failures === 3) setError(waitingForServer);
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(check, failures ? 6000 : 2500);
+    }
+    timer = window.setTimeout(check, 1000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [dashboard?.syncRunning, dashboard?.userName]);
 
   function openPanel(panel: Panel) {
     setDialog({ panel, open: true });
@@ -176,13 +203,14 @@ function App() {
   const status = (
     <div className="sync-controls">
       <output>{dashboard && syncLabel(dashboard)}</output>
-      <Button disabled={!!busy} icon={<History20Regular />} onClick={() => run('history')}>
-        Sync history
+      <Button disabled={!!busy} icon={<History20Regular />} onClick={() => run('history')} aria-label="Sync history" title="Sync history">
+        <span className="sync-caption">Sync history</span>
       </Button>
       {access?.canSync && (
-        <Button appearance="primary" disabled={!!busy} onClick={() => run('sync')}
-          icon={busy === 'sync' ? <Spinner size="tiny" /> : <ArrowSync20Regular />}>
-          {busy === 'sync' ? 'Syncing…' : 'Sync now'}
+        <Button appearance="primary" disabled={!!busy || dashboard?.syncRunning} onClick={() => run('sync')} title="Sync now"
+          aria-label={busy === 'sync' || dashboard?.syncRunning ? 'Syncing…' : 'Sync now'}
+          icon={busy === 'sync' || dashboard?.syncRunning ? <Spinner size="tiny" /> : <ArrowSync20Regular />}>
+          <span className="sync-caption">{busy === 'sync' || dashboard?.syncRunning ? 'Syncing…' : 'Sync now'}</span>
         </Button>
       )}
     </div>
@@ -261,7 +289,7 @@ function App() {
               }>{error}</Notice>
             )}
             {deleted && <Notice tone="success">Disconnected. Your local tokens and chart data have been deleted.</Notice>}
-            {dashboard.syncError && (
+            {dashboard.syncError && !dashboard.syncRunning && (
               <Notice tone="error" action={syncErrorAction(access?.errorAction, reconnect)}>{dashboard.syncError}</Notice>
             )}
             {access?.linked ? (

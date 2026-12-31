@@ -6,6 +6,20 @@ namespace GoogleHealthDashboard.Tests;
 
 public sealed class DashboardSettingsTests
 {
+    [Theory]
+    [InlineData("90", "90")]
+    [InlineData("30", "60")]
+    [InlineData("5", "4")]
+    public void TimeoutsMustLeaveRoomForIndependentRequests(string sync, string request)
+    {
+        using var config = new ConfigurationManager
+        {
+            ["GoogleHealthDashboard:SyncTimeoutSeconds"] = sync,
+            ["GoogleHealthDashboard:Google:TimeoutSeconds"] = request
+        };
+        Assert.Throws<InvalidOperationException>(() => new DashboardSettings(config));
+    }
+
     [Fact]
     public void EndurainRequiresPublicHttpsUnlessTheOperatorPinsASpecificSite()
     {

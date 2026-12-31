@@ -17,7 +17,7 @@ internal sealed partial record HealthDay
 }
 
 internal sealed record MainSleepSession(DateTime? Bedtime, DateTime WakeTime, bool Nap, bool Classic,
-    bool Processing, double? RestlessMinutes, SleepBand[]? Stages);
+    bool Processing, double? RestlessMinutes, SleepBand[]? Stages, SleepBand[]? ShortAwakenings = null);
 internal sealed record AdditionalSleep(DateTime? Bedtime, DateTime WakeTime, bool Nap, double? Minutes);
 
 // Elapsed minutes from the start instant, not wall-clock differences across an offset change.
@@ -25,17 +25,17 @@ internal sealed record SleepBand(string Type, double Start, double End);
 
 internal sealed partial class GoogleHealthClient
 {
-    internal async Task ReadSleepAsync(string accessToken, DateOnly start, DateOnly end, HealthDay[] days, CancellationToken ct)
+    internal async Task<Func<HealthDay, HealthDay>> ReadSleepAsync(string accessToken, DateOnly start, DateOnly end, CancellationToken ct)
     {
         const string fields = "nextPageToken,dataPoints(dataPointName,sleep(type," +
             "interval(civilStartTime,civilEndTime,startTime,endTime,startUtcOffset,endUtcOffset)," +
             "metadata(mainSleep,nap,processed,stagesStatus)," +
             "summary(minutesAsleep,minutesInSleepPeriod,minutesToFallAsleep,minutesAwake,stagesSummary(type,minutes))," +
-            "stages(type,startTime,endTime)))";
+            "stages(type,startTime,endTime),shortAwakenings(startTime,endTime)))";
         var filter = FormattableString.Invariant($"sleep.interval.civil_end_time >= \"{start:yyyy-MM-dd}\" AND sleep.interval.civil_end_time < \"{end:yyyy-MM-dd}\"");
         var url = $"users/me/dataTypes/sleep/dataPoints:reconcile?filter={Uri.EscapeDataString(filter)}&pageSize=25&fields={fields}";
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var sessions = new List<SleepLog>?[days.Length];
+        var sessions = new List<SleepLog>?[end.DayNumber - start.DayNumber];
         await ReadPagesAsync<SleepPoint>(accessToken, token => GetPage(url, token), point =>
         {
             var sleep = point.Sleep ?? throw InvalidResponse();
@@ -46,8 +46,7 @@ internal sealed partial class GoogleHealthClient
             (sessions[date.DayNumber - start.DayNumber] ??= []).Add(sleep);
         }, ct);
 
-        for (var i = 0; i < days.Length; i++)
-            days[i] = WithSleep(days[i], sessions[i]);
+        return day => WithSleep(day, sessions[day.Date.DayNumber - start.DayNumber]);
     }
 
     private static HealthDay WithSleep(HealthDay day, List<SleepLog>? sessions)
@@ -86,6 +85,21 @@ internal sealed partial class GoogleHealthClient
             if (Value(stage.Minutes) is { } minutes) totals[stage.Type] = minutes;
         double? Stage(string type) => totals.TryGetValue(type, out var minutes) ? minutes : null;
 
+        var brief = new List<SleepBand>();
+        if (origin is { } start && main?.ShortAwakenings is { } awakenings)
+        {
+            foreach (var awakening in awakenings.OrderBy(item => item.StartTime))
+            {
+                if (awakening.EndTime <= awakening.StartTime || awakening.StartTime < start || awakening.EndTime > interval?.EndTime)
+                    continue;
+                var from = (awakening.StartTime - start).TotalMinutes;
+                var to = (awakening.EndTime - start).TotalMinutes;
+                if (brief.Count != 0 && from <= brief[^1].End)
+                    brief[^1] = brief[^1] with { End = Math.Max(brief[^1].End, to) };
+                else
+                    brief.Add(new SleepBand("SHORT_AWAKE", from, to));
+            }
+        }
         var classic = main?.Type == "CLASSIC" || totals.ContainsKey("ASLEEP") || totals.ContainsKey("RESTLESS");
         return day with
         {
@@ -99,7 +113,8 @@ internal sealed partial class GoogleHealthClient
             DeepMinutes = Stage("DEEP"),
             SleepEfficiency = inBed > 0 && asleep <= inBed ? 100 * asleep / inBed : null,
             SleepSession = main == null ? null : new MainSleepSession(main.Bedtime, main.WakeTime, main.Nap,
-                classic, main.Metadata?.Processed == false, Stage("RESTLESS"), bands.Count == 0 ? null : [.. bands]),
+                classic, main.Metadata?.Processed == false, Stage("RESTLESS"), bands.Count == 0 ? null : [.. bands],
+                brief.Count == 0 ? null : [.. brief]),
             OtherSleeps = sessions is not { Count: > 1 } ? null : sessions.Where(s => !ReferenceEquals(s, main))
                 .OrderBy(s => s.WakeTime).Select(s => new AdditionalSleep(s.Bedtime, s.WakeTime, s.Nap, s.Summary?.MinutesAsleep)).ToArray()
         };
@@ -107,7 +122,7 @@ internal sealed partial class GoogleHealthClient
 
     private sealed record SleepPoint(string? DataPointName = null, SleepLog? Sleep = null);
     private sealed record SleepLog(SleepWindow Interval, string? Type = null, SleepFlags? Metadata = null,
-        SleepTotals? Summary = null, SleepStageData[]? Stages = null)
+        SleepTotals? Summary = null, SleepStageData[]? Stages = null, Awakening[]? ShortAwakenings = null)
     {
         internal bool Nap => Metadata?.Nap == true || Metadata?.StagesStatus == "REJECTED_NAP";
         internal bool HasStages => Type == "STAGES" || Stages?.Any(s => s.Type is "REM" or "LIGHT" or "DEEP") == true
@@ -122,6 +137,7 @@ internal sealed partial class GoogleHealthClient
         long? MinutesToFallAsleep = null, long? MinutesAwake = null, SleepStageTotal[]? StagesSummary = null);
     private sealed record SleepStageTotal(string Type, long? Minutes = null);
     private sealed record SleepStageData(string Type, DateTimeOffset StartTime, DateTimeOffset EndTime);
+    private sealed record Awakening(DateTimeOffset StartTime, DateTimeOffset EndTime);
     private sealed record SleepWindow(SleepCivil? CivilStartTime = null, SleepCivil? CivilEndTime = null,
         DateTimeOffset? StartTime = null, DateTimeOffset? EndTime = null, string? StartUtcOffset = null, string? EndUtcOffset = null);
     private sealed record SleepCivil(CivilDate Date, SleepClock? Time = null);

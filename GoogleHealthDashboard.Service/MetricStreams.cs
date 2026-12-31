@@ -93,7 +93,7 @@ internal sealed partial class GoogleHealthClient
         };
     }
 
-    private async Task ReadHeightAsync(string token, DateOnly first, DateOnly end, HealthDay[] days, CancellationToken ct)
+    private async Task<Func<HealthDay, HealthDay>> ReadHeightAsync(string token, DateOnly first, DateOnly end, CancellationToken ct)
     {
         var readings = new Dictionary<DateOnly, HeightValue>();
         var url = ReconciledUrl("height", "height.sample_time.civil_time", first, end)
@@ -105,8 +105,7 @@ internal sealed partial class GoogleHealthClient
             if (!readings.TryGetValue(day, out var prior) || height.SampleTime.PhysicalTime > prior.SampleTime.PhysicalTime)
                 readings[day] = height;
         }, ct);
-        for (var i = 0; i < days.Length; i++)
-            days[i] = days[i] with { HeightCm = Value(readings.GetValueOrDefault(days[i].Date)?.HeightMillimeters) / 10 };
+        return day => day with { HeightCm = Value(readings.GetValueOrDefault(day.Date)?.HeightMillimeters) / 10 };
     }
 
     private static DateTimeOffset MidnightUtc(DateOnly day, TimeZoneInfo zone)
@@ -118,8 +117,8 @@ internal sealed partial class GoogleHealthClient
             : new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(midnight, zone));
     }
 
-    private async Task ReadHoursAsync(string token, string type, DateOnly first, DateOnly end, TimeZoneInfo zone,
-        HealthDay[] days, CancellationToken ct)
+    private async Task<Func<HealthDay, HealthDay>> ReadHoursAsync(string token, string type, DateOnly first, DateOnly end,
+        TimeZoneInfo zone, CancellationToken ct)
     {
         var pulse = type == "heart-rate";
         var buckets = new Dictionary<DateOnly, double?[]>();
@@ -143,10 +142,10 @@ internal sealed partial class GoogleHealthClient
                     series[local.Hour] = prior == null ? n : pulse ? (prior + n) / 2 : prior + n;
                 }, ct);
         }
-        for (var i = 0; i < days.Length; i++)
+        return day =>
         {
-            var values = buckets.GetValueOrDefault(days[i].Date);
-            days[i] = pulse ? days[i] with { HourlyBpm = values } : days[i] with { HourlySteps = values };
-        }
+            var values = buckets.GetValueOrDefault(day.Date);
+            return pulse ? day with { HourlyBpm = values } : day with { HourlySteps = values };
+        };
     }
 }
