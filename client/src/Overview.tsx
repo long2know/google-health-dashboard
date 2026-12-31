@@ -73,6 +73,7 @@ export function Overview({ data, api, controls, renderWorkout, connect, openProf
   const current = days.at(-1)!;
   const date = current.date;
   const through = { ...data, days, today: date };
+  const charts = { ...through, days: trendDays };
   const cards = panelKeys(section, data);
   const has = (key: Metric) => hasMetric(key, data.grants, data);
   const connectMetric = (key: Metric) => metrics[key].grant === 'withings' ? openProfile?.() : connect?.();
@@ -186,7 +187,7 @@ export function Overview({ data, api, controls, renderWorkout, connect, openProf
       {tiles.length > 0 && (
         <fieldset className="metrics" data-view={section} aria-label="Key metrics. Select a metric to explore its trend.">
           {tiles.map(key => (
-            <MetricTile key={key} metric={key} data={through} section={section} shared={has(key)} selected={key === metric}
+            <MetricTile key={key} metric={key} data={charts} section={section} shared={has(key)} selected={key === metric}
               disabled={!has(key) && !connect} onClick={() => has(key) ? explore(key) : connectMetric(key)} />
           ))}
         </fieldset>
@@ -225,7 +226,8 @@ export function Overview({ data, api, controls, renderWorkout, connect, openProf
         {section === 'fitness' && has('steps') && <ActivityPanel {...activityProps} />}
         {section === 'health' && has('averageBpm') && <HeartPanel {...activityProps} />}
       </div>
-      {metric && <Trend data={{ ...through, days: trendDays }} metric={metric} />}
+      {metric && <Trend data={charts} metric={metric}
+        changeSmoothing={bodyTrendDays => saveLayout({ ...layout, bodyTrendDays })} />}
       <Availability section={section} />
       <WidgetEditor open={editing} close={() => setEditing(false)} data={data} section={section}
         saveLayout={saveLayout} connect={connect} />

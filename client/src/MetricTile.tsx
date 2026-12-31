@@ -6,7 +6,7 @@ import './metricTile.css';
 type Tile = NonNullable<ReturnType<typeof metricTileData>>;
 
 function TilePlot({ tile }: { tile: Tile }) {
-  const { values, bar, range, target, zones } = tile;
+  const { values, bar, range, target, zones, trend } = tile;
   const readings = values.filter(v => v != null);
   if (!readings.length) {
     return <span className="metric-tile-empty">{values.length === 24 && 'No hourly readings'}</span>;
@@ -14,6 +14,7 @@ function TilePlot({ tile }: { tile: Tile }) {
 
   const bands = range ? [range] : zones;
   const scale = [...readings, ...bands.flatMap(b => [b.low, b.high])];
+  if (trend) scale.push(...trend.values.filter(value => value !== null));
   if (target != null) scale.push(target);
   const min = bar ? 0 : Math.min(...scale);
   const max = Math.max(...scale);
@@ -46,15 +47,23 @@ function TilePlot({ tile }: { tile: Tile }) {
           <svg viewBox="0 0 100 100" preserveAspectRatio="none">
             {segments(values).map(line => line.length > 1 && (
               <polyline key={line[0]!.index} points={line.map(p => `${x(p.index)},${y(p.value)}`).join(' ')}
-                fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"
+                fill="none" stroke={trend ? 'var(--observed)' : 'currentColor'} strokeWidth={trend ? 1.2 : 2}
+                strokeLinejoin="round" strokeLinecap="round"
                 vectorEffect="non-scaling-stroke" />
             ))}
           </svg>
           {values.map((v, i) => {
             if (v == null || (values.length === 90 && (values[i - 1] != null || values[i + 1] != null))) return null;
-            return <circle key={i} cx={`${x(i)}%`} cy={`${y(v)}%`} fill="currentColor" r={values.length === 7 ? 3.8 : 1.6}
+            return <circle key={i} cx={`${x(i)}%`} cy={`${y(v)}%`} fill={trend ? 'var(--observed)' : 'currentColor'} r={values.length === 7 ? 3.8 : 1.6}
               stroke={values.length === 7 ? 'var(--surface)' : 'none'} strokeWidth="1.3" />;
           })}
+          {trend && <svg className="moving-average" viewBox="0 0 100 100" preserveAspectRatio="none">
+            {trend.lines.map(line => line.length > 1 && (
+              <polyline key={line[0]!.index} points={line.map(p => `${x(p.index)},${y(p.value)}`).join(' ')}
+                fill="none" stroke="var(--distance)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"
+                vectorEffect="non-scaling-stroke" />
+            ))}
+          </svg>}
         </>
       )}
     </svg>

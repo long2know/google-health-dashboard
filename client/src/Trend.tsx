@@ -1,14 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { DataArea20Regular } from '@fluentui/react-icons';
-import { dateLabel, isBodyMetric, isWithingsMetric, metrics, reading, segments, seriesFor, trendAxis } from './health.ts';
+import { bodyTrendWindows, dateLabel, hasBodyTrend, isBodyMetric, isWithingsMetric, metrics, reading, segments,
+  seriesFor, trendAxis, weeklyRate } from './health.ts';
 import { metricNotes } from './dashboard.ts';
-import type { HealthData, Metric, Range, TrendSource } from './health.ts';
+import { errorText } from './api.ts';
+import type { BodyTrendDays, HealthData, Metric, Range, TrendSource } from './health.ts';
 
 const fullDate = { month: 'short', day: 'numeric', year: 'numeric' } as const;
 
 type Series = ReturnType<typeof seriesFor>;
 
-function Plot({ metric, dates, values, miles }: Series & { metric: Metric; miles: boolean }) {
+function Plot({ metric, dates, values, trend, miles }: Series & { metric: Metric; miles: boolean }) {
   const [active, setActive] = useState<number | null>(null);
   const [width, setWidth] = useState(640);
   const container = useRef<HTMLDivElement>(null);
@@ -22,7 +24,9 @@ function Plot({ metric, dates, values, miles }: Series & { metric: Metric; miles
   }, []);
 
   const height = Math.round(Math.min(360, Math.max(208, width * .2)));
-  const { min, max, ticks } = trendAxis(metric, values.filter(value => value !== null), miles);
+  const overlay = trend?.lines.length ? trend : null;
+  const scale = overlay ? [...values, ...overlay.values] : values;
+  const { min, max, ticks } = trendAxis(metric, scale.filter(value => value !== null), miles);
   const interval = width / dates.length;
   const barWidth = Math.min(80, interval * .64);
   const x = (i: number) => (i + .5) * interval;
@@ -35,6 +39,9 @@ function Plot({ metric, dates, values, miles }: Series & { metric: Metric; miles
   const focus = active ?? dates.length - 1;
   const date = dateLabel(dates[focus]!, { weekday: 'short', ...fullDate });
   const value = reading(metric, values[focus], miles);
+  const mean = overlay?.values[focus];
+  const trendValue = mean != null && overlay ? `${overlay.window}-day avg: ${reading(metric, mean, miles)}` : null;
+  const tooltipBelow = overlay && y(Math.max(values[focus] ?? min, mean ?? min)) < height / 2;
 
   return (
     <div className="graph">
@@ -63,17 +70,30 @@ function Plot({ metric, dates, values, miles }: Series & { metric: Metric; miles
                 const points = line.map(p => `${x(p.index)},${y(p.value)}`).join(' ');
                 return (
                   <g key={start}>
-                    <polygon points={`${x(start)},${height} ${points} ${x(end)},${height}`} fill={`url(#${fillId})`} />
-                    <polyline points={points} fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round" />
+                    {!overlay && <polygon points={`${x(start)},${height} ${points} ${x(end)},${height}`} fill={`url(#${fillId})`} />}
+                    <polyline points={points} fill="none" stroke={overlay ? 'var(--observed)' : 'currentColor'}
+                      strokeWidth={overlay ? 1.6 : 2.5} strokeLinejoin="round" />
                     {line.map(p => (line.length < 8 || p.index === active) && (
-                      <circle key={p.index} cx={x(p.index)} cy={y(p.value)} r="4" fill="currentColor" stroke="var(--surface)" strokeWidth="1.5" />
+                      <circle key={p.index} cx={x(p.index)} cy={y(p.value)} r={overlay && p.index !== active ? 2.8 : 4}
+                        fill={overlay ? 'var(--observed)' : 'currentColor'} stroke="var(--surface)" strokeWidth="1" />
                     ))}
                   </g>
                 );
               })}
+              {overlay?.lines.map(line => (
+                <g key={line[0]!.index} className="moving-average">
+                  <polyline points={line.map(p => `${x(p.index)},${y(p.value)}`).join(' ')} fill="none"
+                    stroke="var(--distance)" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />
+                  {line.map(p => (line.length === 1 || p.index === active) && (
+                    <circle key={p.index} cx={x(p.index)} cy={y(p.value)} r="4.5" fill="var(--distance)"
+                      stroke="var(--surface)" strokeWidth="1.5" />
+                  ))}
+                </g>
+              ))}
             </>
           )}
-          {active !== null && <line transform={`translate(${x(active)},0)`} y2={height} stroke="currentColor" strokeDasharray="4 5" />}
+          {active !== null && <line transform={`translate(${x(active)},0)`} y2={height}
+            stroke={overlay ? 'var(--distance)' : 'currentColor'} strokeDasharray="4 5" />}
         </svg>
         <div className="x-axis" aria-hidden="true">
           {Array.from({ length: labels }, (_, i) => {
@@ -86,7 +106,7 @@ function Plot({ metric, dates, values, miles }: Series & { metric: Metric; miles
           })}
         </div>
         <input type="range" className="day-picker" aria-label={`Explore daily ${metrics[metric].label.toLowerCase()}`}
-          aria-valuetext={`${date}, ${value}`} min={0} max={dates.length - 1} value={focus}
+          aria-valuetext={`${date}, ${value}${trendValue ? `, ${trendValue}` : ''}`} min={0} max={dates.length - 1} value={focus}
           onChange={event => setActive(event.currentTarget.valueAsNumber)}
           onFocus={() => setActive(focus)} onBlur={() => setActive(null)}
           onPointerLeave={() => setActive(null)}
@@ -95,8 +115,9 @@ function Plot({ metric, dates, values, miles }: Series & { metric: Metric; miles
             setActive(Math.min(dates.length - 1, Math.max(0, Math.floor((event.clientX - left) / interval))));
           }} />
         {active !== null && (
-          <span aria-hidden="true" className="chart-tooltip" style={{ left: `clamp(72px, ${x(active)}px, 100% - 72px)` }}>
-            {date}<strong>{value}</strong>
+          <span aria-hidden="true" className="chart-tooltip" style={{ left: `clamp(72px, ${x(active)}px, 100% - 72px)`,
+            ...(tooltipBelow && { top: 'auto', bottom: 8 }) }}>
+            {date}<strong>{value}</strong>{trendValue}
           </span>
         )}
       </div>
@@ -104,14 +125,41 @@ function Plot({ metric, dates, values, miles }: Series & { metric: Metric; miles
   );
 }
 
-export function Trend({ data, metric }: { data: HealthData; metric: Metric }) {
-  const [selected, setRange] = useState<Range>(7);
+type ChangeSmoothing = (days: BodyTrendDays) => Promise<void>;
+
+function Smoothing({ days, change }: { days: BodyTrendDays; change: ChangeSmoothing }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function update(next: BodyTrendDays) {
+    setSaving(true);
+    setError(null);
+    try { await change(next); }
+    catch (cause) { setError(errorText(cause)); }
+    finally { setSaving(false); }
+  }
+  return (
+    <>
+      <label>Smoothing
+        <select value={days} disabled={saving} title="Saved for body composition charts and cards"
+          onChange={event => update(Number(event.target.value) as BodyTrendDays)}>
+          {bodyTrendWindows.map(n => <option key={n} value={n}>{n ? `${n} days` : 'Off'}</option>)}
+        </select>
+      </label>
+      {error && <p role="alert" className="error-text">{error}</p>}
+    </>
+  );
+}
+
+export function Trend({ data, metric, changeSmoothing }: { data: HealthData; metric: Metric; changeSmoothing: ChangeSmoothing }) {
+  const [selected, setRange] = useState<Range>();
   const [choice, setChoice] = useState<{ metric: Metric; source: TrendSource }>();
+  const body = hasBodyTrend(metric);
   const ranges = ([7, 30, 90, 365] as const).filter(days => days <= (data.calendarDays ?? data.historyDays ?? 90));
-  const range = ranges.includes(selected) ? selected : 90;
+  const range = selected == null ? (body ? 30 : 7) : ranges.includes(selected) ? selected : 90;
   const compare = data.withings?.connected && (isWithingsMetric(metric) || (isBodyMetric(metric) && data.grants.includes('metrics')));
   const source = compare && choice?.metric === metric ? choice.source : 'daily';
   const series = seriesFor(data, range, metric, source);
+  const { trend } = series;
   const miles = data.layout?.workoutMiles ?? false;
   const start = series.dates[0]!;
   const crossesYear = start.slice(0, 4) !== data.today.slice(0, 4);
@@ -130,13 +178,18 @@ export function Trend({ data, metric }: { data: HealthData; metric: Metric }) {
           ))}
         </fieldset>
       </div>
-      {compare && <label className="trend-source">Source
-        <select value={source} onChange={event => setChoice({ metric, source: event.target.value as TrendSource })}>
-          <option value="daily">Reconciled</option>
-          <option value="withings">Withings only</option>
-          {isBodyMetric(metric) ? <option value="google">Google Health only</option> : <option value="manual">Manual only</option>}
-        </select>
-      </label>}
+      {(compare || body) && (
+        <div className="trend-controls">
+          {compare && <label>Source
+            <select value={source} onChange={event => setChoice({ metric, source: event.target.value as TrendSource })}>
+              <option value="daily">Reconciled</option>
+              <option value="withings">Withings only</option>
+              {isBodyMetric(metric) ? <option value="google">Google Health only</option> : <option value="manual">Manual only</option>}
+            </select>
+          </label>}
+          {body && <Smoothing days={trend?.window ?? 0} change={changeSmoothing} />}
+        </div>
+      )}
       {source === 'daily' && metricNotes[metric] && <p className="metric-note">{metricNotes[metric]}</p>}
       {metrics[metric].grant === 'withings' && <p className="metric-note">Latest available Withings reading per day.</p>}
       {source === 'daily' && metrics[metric].grant === 'android' && <p className="metric-note">{isWithingsMetric(metric)
@@ -154,12 +207,22 @@ export function Trend({ data, metric }: { data: HealthData; metric: Metric }) {
       ) : (
         <>
           <p className="trend-summary">
-            Daily average <strong>{reading(metric, series.average, miles)}</strong>
+            {trend ? 'Period average' : 'Daily average'} <strong>{reading(metric, series.average, miles)}</strong>
             <span>{series.count} of {range} days recorded</span>
+            {trend?.weeklyChange != null && <span title="Change between the first and last averages in the latest continuous trend">
+              Trend over {trend.elapsed} days <strong>{weeklyRate(metric, trend.weeklyChange, miles)}</strong>
+            </span>}
           </p>
+          {trend && (trend.lines.length ? (
+            <div className="trend-legend">
+              <span>Daily reading</span>
+              <span>Trailing {trend.window}-day average</span>
+            </div>
+          ) : <p className="metric-note">The moving average needs two recorded days within {trend.window} days.</p>)}
           <Plot key={`${metric}-${range}-${source}`} metric={metric} miles={miles} {...series} />
           <div className="plot-caption">
             <span>Explore daily values by touch, pointer or arrow keys.</span>
+            {!!trend?.lines.length && <span>Only recorded days count. The line is not a forecast.</span>}
             {series.count < range && <span>Gaps indicate missing readings.</span>}
           </div>
         </>

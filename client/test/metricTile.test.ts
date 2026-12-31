@@ -101,3 +101,14 @@ test('90-day trends retain gaps and never carry an old measurement or infer a VO
   assert.equal(metricTileData('vo2Max', { ...data, days: [day(0, { cardioFitnessLevel, vo2Max: 42 })] })?.chip, 'Very good');
   assert.equal(metricTileData('vo2Max', { ...data, days: [day(0, { cardioFitnessLevel })] })?.chip, '0 of 90 days');
 });
+
+test('a body composition card distinguishes the latest measurement from the smoothed line', () => {
+  const source = { ...data, layout: { ...initialLayout(data.grants), workoutMiles: true },
+    days: [day(-4, { boneMassKg: 3 }), day(-2, { boneMassKg: 3.2 }), day(0, { boneMassKg: 3.1 })] };
+  const tile = metricTileData('boneMassKg', source)!;
+  assert.equal(tile.amount, '6.83 lb');
+  assert.deepEqual(tile.values.slice(-5), [3, null, 3.2, null, 3.1]);
+  assert.equal(tile.trend?.values.at(-3), 3.1);
+  assert.equal(tile.trend?.lines.length, 1);
+  assert.equal(metricTileData('boneMassKg', { ...source, layout: { ...source.layout, bodyTrendDays: 0 } })?.trend, null);
+});

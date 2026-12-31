@@ -526,7 +526,7 @@ public sealed partial class SignInTests : IAsyncLifetime
     {
         var layout = new DashboardLayout(new() { ["today"] = ["mainSleepMinutes", "sleepEfficiency"] },
             "mainSleepMinutes", 450, 8, 17, 450, null, null, ["health", "sleep"], "https://apps.example.org/endurain",
-            WorkoutMiles: true);
+            WorkoutMiles: true, BodyTrendDays: 14);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send("api/layout", HttpMethod.Post, content: JsonContent.Create(layout))).StatusCode);
         Assert.Equal("?connection=connected", await SignIn("alice"));
         Assert.Equal(HttpStatusCode.NoContent, (await Send("api/layout", HttpMethod.Post, content: JsonContent.Create(layout))).StatusCode);
@@ -537,6 +537,8 @@ public sealed partial class SignInTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, (await Send("api/layout", HttpMethod.Post,
             content: JsonContent.Create(layout with { WeeklyCardioTarget = 0 }))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Send("api/layout", HttpMethod.Post,
+            content: JsonContent.Create(layout with { BodyTrendDays = 365 }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send("api/layout", HttpMethod.Post,
             content: JsonContent.Create(layout with { EndurainBaseUrl = "https://example.org/?key=private" }))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Send("api/layout", HttpMethod.Post, "https://wrong.example",
             JsonContent.Create(layout))).StatusCode);
@@ -544,6 +546,7 @@ public sealed partial class SignInTests : IAsyncLifetime
         Assert.Equal(["health", "sleep"], preferences.GetProperty("workoutViews").Deserialize<string[]>()!);
         Assert.Equal(layout.EndurainBaseUrl, preferences.GetProperty("endurainBaseUrl").GetString());
         Assert.True(preferences.GetProperty("workoutMiles").GetBoolean());
+        Assert.Equal(14, preferences.GetProperty("bodyTrendDays").GetInt32());
         Assert.Equal(450, preferences.GetProperty("target").GetInt32());
         Assert.Equal("sleepEfficiency", preferences.GetProperty("panels").GetProperty("today")[1].GetString());
         await Send("api/logout", HttpMethod.Post);

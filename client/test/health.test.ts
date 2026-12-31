@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  connectionState, datesEndingOn, reading, segments, seriesFor, syncLabel, trendAxis,
+  connectionState, datesEndingOn, reading, segments, seriesFor, syncLabel, trendAxis, weeklyRate,
   type Dashboard, type Day, type HealthData,
 } from '../src/health.ts';
 import { mileMeters } from '../src/workoutFormat.ts';
+import { initialLayout } from '../src/dashboard.ts';
 
 const day = (date: string, steps: number | null): Day => ({
   date, steps, distanceMeters: null, activeZoneMinutes: null,
@@ -85,6 +86,38 @@ test('unshared categories never expose readings, even if a stale day has data', 
   assert.ok(result.values.every(value => value === null));
   assert.equal(result.average, null);
   assert.equal(seriesFor({ ...data, grants: ['sleep'] }, 30, 'sleepMinutes').average, 450);
+});
+
+test('body trend uses measured calendar days, never future samples or zeros for gaps, and keeps the raw range', () => {
+  const body: HealthData = { ...data, grants: ['metrics'], days: [
+    { date: '2024-02-19', weightKg: 120 }, { date: '2024-02-20', weightKg: 70 },
+    { date: '2024-02-26', weightKg: 74 }, { date: '2024-02-29', weightKg: 72 },
+    { date: '2024-03-01', weightKg: 73 }, { date: '2024-03-03', weightKg: 99 },
+  ] };
+  const week = seriesFor(body, 7, 'weightKg');
+  assert.deepEqual(week.values, [null, 74, null, null, 72, 73, null]);
+  assert.equal(week.count, 3);
+  assert.equal(week.average, 73);
+  assert.deepEqual(week.trend?.values, [null, 72, null, null, 73, 73, null]);
+  assert.deepEqual(seriesFor(body, 30, 'weightKg').trend?.values.slice(-7), week.trend?.values);
+  assert.equal(week.trend?.weeklyChange, null);
+  assert.equal(seriesFor({ ...body, grants: [] }, 7, 'weightKg').trend?.lines.length, 0);
+  assert.equal(seriesFor({ ...body, layout: { ...initialLayout(body.grants), bodyTrendDays: 0 } }, 7, 'weightKg').trend, null);
+  assert.equal(seriesFor(body, 7, 'restingBpm').trend, null);
+  assert.equal(seriesFor(data, 7, 'steps').trend, null);
+});
+
+test('the rate uses elapsed days on the latest continuous trend, and units only affect display', () => {
+  const dates = datesEndingOn(data.today, 30);
+  const body: HealthData = { ...data, layout: { ...initialLayout(data.grants), bodyTrendDays: 14 },
+    days: [0, 2, 3, 20, 22, 24, 29].map(i => ({ date: dates[i]!, boneMassKg: 4 - i / 100 })),
+  };
+  const trend = seriesFor(body, 30, 'boneMassKg').trend!;
+  assert.deepEqual(trend.lines.map(line => line.map(point => point.index)), [[2, 3], [22, 24, 29]]);
+  assert.equal(trend.elapsed, 7);
+  assert.equal(weeklyRate('boneMassKg', trend.weeklyChange!, false), '-0.03 kg/week');
+  assert.equal(weeklyRate('boneMassKg', 0.45359237, true), '+1 lb/week');
+  assert.equal(weeklyRate('bodyFatPercent', -0.15, true), '-0.15 pts/week');
 });
 
 test('rounded sleep averages carry into hours and short distances retain meters', () => {

@@ -1,5 +1,5 @@
 import {
-  datesEndingOn, metricKeys, metrics, supplementalMetric, type Day, type Grant, type HealthData,
+  bodyTrendWindows, datesEndingOn, metricKeys, metrics, supplementalMetric, type Day, type Grant, type HealthData,
   type Layout, type Metric, type Section, type WorkoutView,
 } from './health.ts';
 import { activeHours } from './activity.ts';
@@ -130,7 +130,8 @@ export function chartDays(data: HealthData, layout: Layout): Day[] {
 export function dashboardWindow(calendar: Day[], anchor: string | null) {
   const index = anchor ? calendar.findIndex(day => day.date === anchor) : -1;
   const end = index < 0 ? calendar.length : index + 1;
-  const trendDays = calendar.slice(Math.max(0, end - 365), end);
+  // Warm up even the longest moving average before the first visible point.
+  const trendDays = calendar.slice(Math.max(0, end - 365 - (Math.max(...bodyTrendWindows) - 1)), end);
   return { days: trendDays.slice(-90), trendDays };
 }
 

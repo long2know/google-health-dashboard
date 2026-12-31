@@ -179,6 +179,7 @@ export interface Layout {
   workoutViews?: WorkoutView[] | null;
   endurainBaseUrl?: string | null;
   workoutMiles?: boolean;
+  bodyTrendDays?: BodyTrendDays;
   previewRoutes?: boolean;
   workoutStreets?: boolean;
   weeklyCardioTarget?: number | null;
@@ -342,8 +343,17 @@ export function datesEndingOn(today: string, range: number) {
 
 export type TrendSource = 'daily' | 'google' | 'withings' | 'manual';
 
+export const bodyTrendWindows = [0, 7, 14, 30] as const;
+export type BodyTrendDays = typeof bodyTrendWindows[number];
+
+export function hasBodyTrend(metric: Metric) {
+  return metrics[metric].unit === 'kg' || metric === 'bmi' || metric === 'visceralFatIndex' || metric === 'waistCm' ||
+    metric === 'bodyFatPercent' || metric === 'musclePercent' || metric === 'bonePercent' || metric === 'bodyWaterPercent';
+}
+
 export function seriesFor(data: HealthData, range: Range, metric: Metric, source: TrendSource = 'daily') {
-  const dates = datesEndingOn(data.today, range);
+  const window = hasBodyTrend(metric) ? data.layout?.bodyTrendDays ?? 7 : 0;
+  const dates = datesEndingOn(data.today, range + Math.max(0, window - 1));
   const shared = metrics[metric].grant === 'android' || data.grants.includes(metrics[metric].grant) ||
     supplementalMetric(metric, data);
   function value(day: Day) {
@@ -353,24 +363,42 @@ export function seriesFor(data: HealthData, range: Range, metric: Metric, source
     return day[metric];
   }
   const byDate = new Map(data.days.map(day => [day.date, value(day)]));
-  const values = dates.map(date => shared ? byDate.get(date) ?? null : null);
+  const history = dates.map(date => shared ? byDate.get(date) ?? null : null);
+  const values = history.slice(-range);
   const recorded = values.filter(value => value !== null);
   const average = recorded.length
     ? recorded.reduce((sum, value) => sum + value, 0) / recorded.length
     : null;
-  return { dates, values, count: recorded.length, average };
+  const trend = window ? bodyTrend(history, window) : null;
+  return { dates: dates.slice(-range), values, count: recorded.length, average, trend };
 }
 
-export function segments(values: (number | null)[]) {
+function bodyTrend(history: (number | null)[], window: Exclude<BodyTrendDays, 0>) {
+  // Include the days just before the chart, but never predict a value on an unmeasured day.
+  const values = history.slice(window - 1).map((reading, i) => {
+    if (reading === null) return null;
+    const samples = history.slice(i, i + window).filter(value => value !== null);
+    return samples.length < 2 ? null : samples.reduce((sum, sample) => sum + sample, 0) / samples.length;
+  });
+  const lines = segments(values, Math.min(window - 1, 7));
+  const latest = lines.at(-1);
+  const first = latest?.[0];
+  const last = latest?.at(-1);
+  const elapsed = first && last ? last.index - first.index : 0;
+  const weeklyChange = first && last && elapsed >= 7 ? 7 * (last.value - first.value) / elapsed : null;
+  return { window, values, lines, weeklyChange, elapsed };
+}
+
+export function segments(values: (number | null)[], maxSpacing = 1) {
   const lines: { index: number; value: number }[][] = [];
   let line: (typeof lines)[number] = [];
   values.forEach((value, index) => {
-    if (value === null) {
+    if (value === null) return;
+    if (!line.length || index - line.at(-1)!.index > maxSpacing) {
       line = [];
-    } else {
-      if (!line.length) lines.push(line);
-      line.push({ index, value });
+      lines.push(line);
     }
+    line.push({ index, value });
   });
   return lines;
 }
@@ -409,6 +437,14 @@ export function trendAxis(metric: Metric, values: number[], miles = false) {
 
 const integer = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const signed = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+
+export function weeklyRate(metric: Metric, change: number, miles: boolean) {
+  const unit = metrics[metric].unit;
+  const [scale, suffix] = displayScale(unit, miles);
+  const label = unit === '%' ? ' pts' : unit === 'cm' ? ' cm' : suffix;
+  return `${signed.format(change / scale)}${label}/week`;
+}
 
 export function reading(metric: Metric, value: number | null | undefined, miles = false): string {
   if (value == null || !Number.isFinite(value)) return 'No reading';

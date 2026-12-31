@@ -4,7 +4,7 @@ internal sealed record DashboardLayout(
     Dictionary<string, string[]> Panels, string Primary, double Target,
     int FirstHour, int LastHour, int SleepTarget, double? FoodTarget, double? HeightCm,
     string[]? WorkoutViews = null, string? EndurainBaseUrl = null, bool WorkoutMiles = false,
-    bool PreviewRoutes = false, bool WorkoutStreets = false, int? WeeklyCardioTarget = null)
+    bool PreviewRoutes = false, bool WorkoutStreets = false, int? WeeklyCardioTarget = null, int BodyTrendDays = 7)
 {
     internal bool IsValid()
     {
@@ -13,7 +13,7 @@ internal sealed record DashboardLayout(
             Target is <= 0 or > 1_000_000 || !double.IsFinite(Target) || FirstHour is < 0 or > 23 ||
             LastHour <= FirstHour || LastHour > 24 || SleepTarget is < 1 or > 1440 ||
             FoodTarget is <= 0 or > 100_000 || HeightCm is <= 0 or > 300 ||
-            WeeklyCardioTarget is <= 0 or > 100_000 || Panels is not { Count: <= 4 })
+            WeeklyCardioTarget is <= 0 or > 100_000 || BodyTrendDays is not (0 or 7 or 14 or 30) || Panels is not { Count: <= 4 })
             return false;
         if (WorkoutViews is { } views && (views.Length > 3 || views.Distinct().Count() != views.Length ||
             !views.All(view => view is "today" or "sleep" or "health")))

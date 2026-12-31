@@ -119,6 +119,10 @@ On **Today**, your first three cards appear beside the progress ring. Switch rin
 
 Choose **Customize → Measurement units** for metric (km, m, kg) or imperial (mi, ft, lb). The **km / mi** switch on workouts changes the same account preference. This also updates pace, speed, elevation, distance goals, charts, individual weigh-ins and manual mass inputs. Stored kilograms and meters, BMI and clinical units such as mmHg and m/s for pulse wave velocity don't change.
 
+**Body trends:** Select weight, fat, muscle, bone, water, lean mass, BMI, waist or visceral fat index. Gray shows daily readings; blue shows a trailing average, not a forecast. Choose **Smoothing → 7 days** (default), **14 days**, **30 days** or **Off**. The setting applies to body charts and their 90-day cards and is saved per account. The chart range controls the visible dates, not the averaging window. The selected source is applied first; the period average, count and card headline still use the daily values.
+
+Each moving average needs at least two recorded dates in the window ending on that day, including the day itself. Earlier history can contribute to the first displayed average. Missing days aren't zero or new measurements. The trend connects readings at most a week apart and breaks when their windows no longer overlap. When the latest connected stretch spans at least a week, the rate is the difference between its last and first averages divided by elapsed days and multiplied by seven. Percentage metrics use **percentage points per week**.
+
 The **Sleep** tab opens with tracked sleep, the score or local index, goal progress and the stage timeline. Google’s short awakenings appear on a separate amber lane when recorded; they can overlap stages and do not increase the awake total. Restlessness is shown only when explicitly reported. **Fitness** and **Health** include comparison charts; a local personal range is the min–max of at least seven readings from the prior 30 days, excluding the selected day. It is not a clinical range or Google's own baseline.
 
 ### Step leaderboard

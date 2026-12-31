@@ -108,6 +108,24 @@ test('Withings-only body charts use paired group values and do not expose stale 
   assert.equal(health.vitals, null);
 });
 
+test('body smoothing is applied after daily reconciliation and separately to each selectable source', () => {
+  const group = { systolic: null, diastolic: null, boneMassKg: null, bodyWaterKg: null };
+  const source: HealthData = { ...data, withings: {
+    connected: true, configured: true, redirectUri: '', reconnectRequired: false, lastSyncedAt: null, error: null,
+  }, days: [
+    { date: '2026-02-27', weightKg: 96 },
+    { date: '2026-02-28', weightKg: 90, withings: [
+      { ...group, at: '2026-02-28T06:00:00Z', weightKg: 82 },
+      { ...group, at: '2026-02-28T07:00:00Z', weightKg: 80 },
+    ] },
+    { date: data.today, weightKg: 92, withings: [{ ...group, at: '2026-03-02T07:00:00Z', weightKg: 76 }] },
+  ] };
+  const chart = { ...source, days: chartDays(source, initialLayout(source.grants)) };
+  assert.equal(seriesFor(chart, 7, 'weightKg').trend?.values.at(-1), (96 + 80 + 76) / 3);
+  assert.equal(seriesFor(chart, 7, 'weightKg', 'withings').trend?.values.at(-1), 78);
+  assert.equal(seriesFor(chart, 7, 'weightKg', 'google').trend?.values.at(-1), (96 + 90 + 92) / 3);
+});
+
 test('Endurain provides workout metrics without unlocking Google activity totals', () => {
   const endurain: HealthData = { ...data, grants: ['sleep'], endurainUrl: 'https://fitness.example.org',
     days: [{ date: data.today, workoutDistanceMeters: 5000, steps: 7200, distanceMeters: 12000 }] };
@@ -117,10 +135,18 @@ test('Endurain provides workout metrics without unlocking Google activity totals
 });
 
 test('dashboard date navigation bounds daily and annual windows without leaking later readings', () => {
-  const calendar = chartDays({ ...data, historyDays: 733 }, initialLayout(data.grants));
-  const { days, trendDays } = dashboardWindow(calendar, '2025-03-01');
+  const today = '2025-03-01';
+  const calendar = chartDays({ ...data, historyDays: 733, days: [
+    { date: '2024-02-29', weightKg: 72 }, { date: '2024-03-02', weightKg: 74 },
+    { date: today, weightKg: 70 }, { date: '2025-03-02', weightKg: 99 },
+  ] }, initialLayout(data.grants));
+  const { days, trendDays } = dashboardWindow(calendar, today);
   assert.equal(days[0]?.date, '2024-12-02');
-  assert.equal(trendDays[0]?.date, '2024-03-02');
+  const annual = seriesFor({ ...data, days: trendDays, today }, 365, 'weightKg');
+  assert.equal(annual.dates[0], '2024-03-02');
+  assert.equal(annual.count, 2);
+  assert.equal(annual.average, 72);
+  assert.equal(annual.trend?.values[0], 73);
   assert.equal(days.at(-1)?.date, '2025-03-01');
   assert.equal(trendDays.at(-1)?.date, '2025-03-01');
   assert.equal(dashboardWindow(calendar, '2024-02-29').days.length, 1);

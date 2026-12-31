@@ -1,6 +1,6 @@
 import { hourlyValues, timeInZones } from './activity.ts';
 import { hasMetric, initialLayout, offsetDate } from './dashboard.ts';
-import { dateLabel, metrics, reading, seriesFor, type Day, type HealthData, type Metric } from './health.ts';
+import { dateLabel, hasBodyTrend, metrics, reading, seriesFor, type Day, type HealthData, type Metric } from './health.ts';
 
 const vitals: Metric[] = ['restingBpm', 'hrvMs', 'oxygenPercent', 'respiratoryRate', 'skinTemperatureDelta'];
 const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'narrow', timeZone: 'UTC' });
@@ -47,8 +47,9 @@ export function metricTileData(metric: Metric, data: HealthData) {
   const value = day?.[metric];
   const format = (amount: number) => reading(metric, amount, data.layout?.workoutMiles);
   const hourly = metric === 'averageBpm';
-  const long = metric === 'weightKg' || metric === 'vo2Max';
-  const series = hourly ? { dates: [], values: hourlyValues(day?.hourlyBpm) } : seriesFor(data, long ? 90 : 7, metric);
+  const long = hasBodyTrend(metric) || metric === 'vo2Max';
+  const series = hourly ? { dates: [], values: hourlyValues(day?.hourlyBpm), trend: null } : seriesFor(data, long ? 90 : 7, metric);
+  const trend = series.trend?.lines.some(line => line.length > 1) ? series.trend : null;
   let values = series.values.map(v => recorded(v) ? v : null);
   let axis = hourly ? ['12 AM', '12 PM', '12 AM'] : long ?
     [0, 44, 89].map(index => dateLabel(series.dates[index]!)) :
@@ -109,7 +110,11 @@ export function metricTileData(metric: Metric, data: HealthData) {
   } else if (metric === 'vo2Max' && recorded(value)) {
     chip = fitnessLabel(day?.cardioFitnessLevel) ?? coverage;
   }
+  if (trend) {
+    caption = `${trend.window}-day trend`;
+    detail += ` Gray: daily readings. Blue: trailing ${trend.window}-day average.`;
+  }
 
   const active = metric === 'weeklyCardio' ? (new Date(data.today).getUTCDay() + 6) % 7 : values.length - 1;
-  return { label, amount, values, axis, range, target, zones, chip, caption, detail, active, bar: config.chart === 'bar' };
+  return { label, amount, values, trend, axis, range, target, zones, chip, caption, detail, active, bar: config.chart === 'bar' };
 }
