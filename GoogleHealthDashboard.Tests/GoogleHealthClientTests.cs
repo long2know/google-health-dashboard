@@ -334,6 +334,56 @@ public sealed class GoogleHealthClientTests
     private static string Rollup(string field) =>
         "{\"rollupDataPoints\":[{\"civilStartTime\":{\"date\":{\"year\":2026,\"month\":3,\"day\":7}}," + field + "}]}";
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MinuteEstimateUsesFreshHeartZonesAndDoesNotReplaceEarlierDataWhenThrottled(bool throttled)
+    {
+        var cached = new HealthDay(Start, Steps: 80) { EstimatedCardioLoad = 77 };
+        using var http = FakeResponse((request, body) =>
+        {
+            var type = request.RequestUri!.AbsolutePath;
+            var minute = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("windowSize", out var size)
+                && size.GetString() == "60s";
+            if (minute && throttled && type == Root + "heart-rate/dataPoints:rollUp")
+                return Reply(HttpStatusCode.TooManyRequests, "private error");
+            return Reply(HttpStatusCode.OK, type switch
+            {
+                Root + "steps/dataPoints:dailyRollUp" => Rollup("\"steps\":{\"countSum\":\"880\"}"),
+                Root + "daily-resting-heart-rate/dataPoints:reconcile" => """
+                    {"dataPoints":[{"dailyRestingHeartRate":{"date":{"year":2026,"month":3,"day":7},"beatsPerMinute":"60"}}]}
+                    """,
+                Root + "daily-heart-rate-zones/dataPoints:reconcile" => """
+                    {"dataPoints":[{"dailyHeartRateZones":{"date":{"year":2026,"month":3,"day":7},
+                    "heartRateZones":[{"heartRateZoneType":"PEAK","minBeatsPerMinute":"145","maxBeatsPerMinute":"160"}]}}]}
+                    """,
+                Root + "steps/dataPoints:rollUp" when minute => """
+                    {"rollupDataPoints":[{"startTime":"2026-03-07T01:00:00Z","steps":{"countSum":"66"}}]}
+                    """,
+                Root + "heart-rate/dataPoints:rollUp" when minute => """
+                    {"rollupDataPoints":[{"startTime":"2026-03-07T01:00:00Z","heartRate":{"beatsPerMinuteAvg":110}}]}
+                    """,
+                _ => "{}"
+            });
+        });
+        var result = await new GoogleHealthClient(http).ReadAsync("test-access-token",
+            new HashSet<string> { GoogleScopes.Activity, GoogleScopes.Metrics }, Start, Start, CancellationToken.None, [cached]);
+        var day = Assert.Single(result.Days);
+        Assert.Equal(880, day.Steps);
+        Assert.Equal(60, day.RestingBpm);
+        if (throttled)
+        {
+            Assert.Equal("RATE_LIMIT_EXCEEDED", Assert.Single(result.Denied).Reason);
+            Assert.Equal(77, day.EstimatedCardioLoad);
+        }
+        else
+        {
+            Assert.Empty(result.Denied);
+            Assert.Equal(.7851, day.EstimatedCardioLoad!.Value, 4);
+            Assert.Equal(1, day.LoadObservedMinutes);
+        }
+    }
+
     [Fact]
     public async Task FailureRetainsStatusButNotThePayload()
     {

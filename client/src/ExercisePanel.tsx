@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  ChevronDown20Regular, ChevronLeft20Regular, ChevronRight20Regular, Dumbbell24Regular, Map16Regular,
-  Run24Regular, Sport24Regular, Steps24Regular, SwimmingPool24Regular, VehicleBicycle24Regular,
+  ChevronLeft20Regular, ChevronRight20Regular, Run24Regular,
 } from '@fluentui/react-icons';
 import { dateLabel, datesEndingOn, reading, type Day } from './health.ts';
 import { recentWorkouts } from './dashboard.ts';
+import { activityName, altitudeLabel, mileMeters, paceLabel, speedLabel, workoutDistance } from './workoutFormat.ts';
 import {
   calendarMonth, clockLabel, exerciseWeek, workoutPace, workoutsThrough,
   type Workout, type WorkoutEntry, type WorkoutSplit,
@@ -12,9 +12,7 @@ import {
 import './exercise.css';
 
 const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-const distance = (meters?: number | null) => meters == null ? null : reading('distanceMeters', meters);
 const calories = (kcal?: number | null) => kcal == null ? null : `${Math.round(kcal).toLocaleString('en-US')} kcal`;
-const pace = (seconds: number | null) => seconds == null ? null : `${clockLabel(seconds)} /km`;
 const countLabel = (count: number) => `${count} workout${count === 1 ? '' : 's'}`;
 
 function duration(seconds?: number | null) {
@@ -30,15 +28,9 @@ function weekTime(minutes: number | null) {
   return minutes == null ? null : duration((minutes < 1 ? minutes : Math.round(minutes)) * 60);
 }
 
-function activityName(type: string) {
-  if (type === 'EXERCISE_TYPE_UNSPECIFIED' || type === 'OTHER') return 'Workout';
-  if (type === 'HIIT') return type;
-  return type.slice(0, 1) + type.slice(1).toLowerCase().replaceAll('_', ' ');
-}
-
 type DayPicker = { selected: string | null; select: (date: string) => void };
 
-function WeeklyProgress({ history, date, selected, select }: DayPicker & { history: WorkoutEntry[]; date: string }) {
+function WeeklyProgress({ history, date, selected, select, miles }: DayPicker & { history: WorkoutEntry[]; date: string; miles: boolean }) {
   const dates = datesEndingOn(date, 7);
   const week = exerciseWeek(history, dates);
   const peak = Math.max(1, ...week.days.map(day => day.minutes ?? 0));
@@ -70,14 +62,14 @@ function WeeklyProgress({ history, date, selected, select }: DayPicker & { histo
       <dl className="exercise-stats">
         <div><dt>Workouts</dt><dd>{week.workoutCount ?? '—'}</dd></div>
         <div><dt>{week.includesElapsed ? 'Workout time' : 'Active time'}</dt><dd>{weekTime(week.workoutMinutes) ?? '—'}</dd></div>
-        <div><dt>Distance</dt><dd>{distance(week.workoutDistanceMeters) ?? '—'}</dd></div>
+        <div><dt>Distance</dt><dd>{workoutDistance(week.workoutDistanceMeters, miles) ?? '—'}</dd></div>
         <div><dt>Calories</dt><dd>{calories(week.workoutCalories) ?? '—'}</dd></div>
       </dl>
       {week.runCount > 0 && (
         <div className="exercise-running">
           <Run24Regular />
           <strong>{week.runCount} {week.runCount === 1 ? 'run' : 'runs'}</strong>
-          <span>{[distance(week.runningDistanceMeters), weekTime(week.runningMinutes), pace(week.runningPace)]
+          <span>{[workoutDistance(week.runningDistanceMeters, miles), weekTime(week.runningMinutes), paceLabel(week.runningPace, miles)]
             .filter(Boolean).join(' · ')}</span>
         </div>
       )}
@@ -126,7 +118,7 @@ function ExerciseCalendar({ history, months, month, changeMonth, selected, selec
   );
 }
 
-function Splits({ splits }: { splits: WorkoutSplit[] }) {
+function Splits({ splits, miles }: { splits: WorkoutSplit[]; miles: boolean }) {
   const hasPulse = splits.some(split => split.averageBpm != null);
   return (
     <div className="exercise-splits">
@@ -134,7 +126,7 @@ function Splits({ splits }: { splits: WorkoutSplit[] }) {
         <caption>Splits</caption>
         <thead><tr>
           <th scope="col">#</th><th scope="col">Distance</th><th scope="col">Time</th>
-          <th scope="col">Pace/km</th>{hasPulse && <th scope="col">BPM</th>}
+          <th scope="col">Pace/{miles ? 'mi' : 'km'}</th>{hasPulse && <th scope="col">BPM</th>}
         </tr></thead>
         <tbody>
           {splits.map((split, i) => {
@@ -142,9 +134,9 @@ function Splits({ splits }: { splits: WorkoutSplit[] }) {
             const splitPace = workoutPace(split);
             return (
               <tr key={i}>
-                <th scope="row">{i + 1}</th><td>{distance(split.distanceMeters) ?? '—'}</td>
+                <th scope="row">{i + 1}</th><td>{workoutDistance(split.distanceMeters, miles) ?? '—'}</td>
                 <td>{seconds == null ? '—' : clockLabel(seconds)}</td>
-                <td>{splitPace == null ? '—' : clockLabel(splitPace)}</td>
+                <td>{splitPace == null ? '—' : clockLabel(splitPace * (miles ? mileMeters / 1000 : 1))}</td>
                 {hasPulse && <td>{split.averageBpm ?? '—'}</td>}
               </tr>
             );
@@ -156,23 +148,19 @@ function Splits({ splits }: { splits: WorkoutSplit[] }) {
   );
 }
 
-function Measurements({ workout: w }: { workout: Workout }) {
+export function Measurements({ workout: w, miles }: { workout: Workout; miles: boolean }) {
   const details = [
     ['Active time', duration(w.activeSeconds)],
     ['Elapsed time', duration(w.elapsedSeconds)],
-    ['Distance', distance(w.distanceMeters)],
-    ['Average pace', pace(workoutPace(w))],
+    ['Distance', workoutDistance(w.distanceMeters, miles)],
+    ['Average pace', paceLabel(workoutPace(w), miles)],
     ['Calories', calories(w.calories)],
     ['Average heart rate', w.averageBpm == null ? null : `${w.averageBpm} bpm`],
     ['Steps', w.steps == null ? null : number.format(w.steps)],
-    ['Elevation gain', w.elevationGainMeters == null ? null : `${number.format(w.elevationGainMeters)} m`],
-    ['Average speed', w.speedKph == null ? null : `${number.format(w.speedKph)} km/h`],
+    ['Elevation gain', w.elevationGainMeters == null ? null : altitudeLabel(w.elevationGainMeters, miles)],
+    ['Average speed', w.speedKph == null ? null : speedLabel(w.speedKph, miles)],
     ['Cadence', w.cadence == null ? null : `${number.format(w.cadence)} steps/min`],
     ['Stride length', w.strideMeters == null ? null : `${number.format(w.strideMeters)} m`],
-    ['Light zone', duration(w.lightSeconds)],
-    ['Moderate zone', duration(w.moderateSeconds)],
-    ['Vigorous zone', duration(w.vigorousSeconds)],
-    ['Peak zone', duration(w.peakSeconds)],
     ['Active Zone Minutes', w.activeZoneMinutes == null ? null : reading('activeZoneMinutes', w.activeZoneMinutes)],
     ['Run VO₂ max', w.runVo2Max == null ? null : reading('vo2Max', w.runVo2Max)],
     ['Swim lengths', w.swimLengths == null ? null : number.format(w.swimLengths)],
@@ -186,57 +174,34 @@ function Measurements({ workout: w }: { workout: Workout }) {
           {details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl>
       )}
-      {w.splits?.length ? <Splits splits={w.splits} /> : null}
-      {!details.length && !w.splits?.length && <p>No measurements were recorded for this workout.</p>}
+      {w.splits?.length ? <Splits splits={w.splits} miles={miles} /> : null}
+      {!details.length && !w.splits?.length && [w.lightSeconds, w.moderateSeconds, w.vigorousSeconds, w.peakSeconds].every(v => v == null) &&
+        <p>No Google measurements were recorded for this workout.</p>}
     </div>
   );
 }
 
-type WorkoutExtras = { workoutExtras?: (w: WorkoutEntry) => ReactNode };
-type ExerciseProps = WorkoutExtras & { days: Day[]; date: string };
+export type RenderWorkout = (w: WorkoutEntry, compact: boolean) => ReactNode;
+type ExerciseProps = { days: Day[]; date: string; miles: boolean; renderWorkout: RenderWorkout };
 
-function WorkoutRow({ workout: w, workoutExtras }: WorkoutExtras & { workout: WorkoutEntry }) {
-  const [open, setOpen] = useState(false);
-  const Icon = w.isRun ? Run24Regular : w.type.includes('WALK') ? Steps24Regular
-    : /BIK|CYCL/.test(w.type) ? VehicleBicycle24Regular : w.type.includes('SWIM') ? SwimmingPool24Regular
-    : /STRENGTH|WEIGHT/.test(w.type) ? Dumbbell24Regular : Sport24Regular;
-  const time = `${String(Math.floor(w.startMinute / 60)).padStart(2, '0')}:${String(w.startMinute % 60).padStart(2, '0')}`;
+function WorkoutRows({ workouts, date, renderWorkout, compact = false }: {
+  workouts: WorkoutEntry[]; date: string; renderWorkout: RenderWorkout; compact?: boolean;
+}) {
+  if (!workouts.length) return <p>No workouts recorded through {dateLabel(date)}.</p>;
   return (
-    <details onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary>
-        <span className="exercise-icon" data-run={w.isRun}><Icon /></span>
-        <span className="exercise-activity">
-          <strong>{activityName(w.type)}{w.hasGps && <span className="exercise-gps"><Map16Regular /> GPS</span>}</strong>
-          <time dateTime={`${w.date}T${time}`}>{dateLabel(w.date)} · {time}</time>
-        </span>
-        <span className="exercise-brief">
-          {[duration(w.activeSeconds ?? w.elapsedSeconds), distance(w.distanceMeters) ?? calories(w.calories),
-            w.isRun && pace(workoutPace(w))].filter(Boolean).join(' · ')}
-        </span>
-        <ChevronDown20Regular className="exercise-chevron" />
-      </summary>
-      {open && (
-        <>
-          {workoutExtras?.(w)}
-          <Measurements workout={w} />
-        </>
-      )}
-    </details>
+    <div className={compact ? 'workout-list' : 'workout-gallery'}>
+      {workouts.map((w, i) => (
+        <Fragment key={w.id ?? `${w.date}-${w.startMinute}-${w.type}-${i}`}>{renderWorkout(w, compact)}</Fragment>
+      ))}
+    </div>
   );
 }
 
-function WorkoutRows({ workouts, date, workoutExtras }: WorkoutExtras & { workouts: WorkoutEntry[]; date: string }) {
-  if (!workouts.length) return <p>No workouts recorded through {dateLabel(date)}.</p>;
-  return workouts.map((w, i) => (
-    <WorkoutRow key={w.id ?? `${w.date}-${w.startMinute}-${w.type}-${i}`} workout={w} workoutExtras={workoutExtras} />
-  ));
-}
-
-export function RecentWorkouts({ days, date, workoutExtras, openLog }: ExerciseProps & { openLog: () => void }) {
+export function RecentWorkouts({ days, date, miles, renderWorkout, openLog }: ExerciseProps & { openLog: () => void }) {
   const { latest, week } = recentWorkouts(days, date);
   const summary = week.workoutCount
     ? [`7 days through ${dateLabel(date)}`, countLabel(week.workoutCount), weekTime(week.workoutMinutes),
-      distance(week.workoutDistanceMeters)].filter(Boolean).join(' · ')
+      workoutDistance(week.workoutDistanceMeters, miles)].filter(Boolean).join(' · ')
     : `Latest sessions through ${dateLabel(date)}`;
   return (
     <div className="exercise-panel">
@@ -250,7 +215,7 @@ export function RecentWorkouts({ days, date, workoutExtras, openLog }: ExerciseP
             <button type="button" onClick={openLog}>View all in Fitness <ChevronRight20Regular /></button>
           </div>
         </div>
-        <WorkoutRows workouts={latest} date={date} workoutExtras={workoutExtras} />
+        <WorkoutRows workouts={latest} date={date} renderWorkout={renderWorkout} />
       </section>
     </div>
   );
@@ -263,7 +228,7 @@ function focusLog(heading: HTMLHeadingElement | null) {
   heading?.scrollIntoView({ block: 'start' });
 }
 
-export function ExercisePanel({ days, date, workoutExtras, jumpToLog = false }: ExerciseProps & { jumpToLog?: boolean }) {
+export function ExercisePanel({ days, date, miles, renderWorkout, jumpToLog = false }: ExerciseProps & { jumpToLog?: boolean }) {
   const history = workoutsThrough(days, date);
   const months = [...new Set([date.slice(0, 7), ...days.filter(d => d.date <= date).map(d => d.date.slice(0, 7))])].sort();
   const [month, setMonth] = useState('');
@@ -289,7 +254,7 @@ export function ExercisePanel({ days, date, workoutExtras, jumpToLog = false }: 
   return (
     <section className="exercise-panel" aria-label="Fitness">
       <div className="exercise-overview">
-        <WeeklyProgress history={history} date={date} selected={active} select={select} />
+        <WeeklyProgress history={history} date={date} selected={active} select={select} miles={miles} />
         <ExerciseCalendar history={history} months={months} month={months.includes(month) ? month : months.at(-1)!}
           changeMonth={value => { setMonth(value); setSelected(null); }} selected={active} select={select} />
       </div>
@@ -312,7 +277,7 @@ export function ExercisePanel({ days, date, workoutExtras, jumpToLog = false }: 
             </div>
           )}
         </div>
-        <WorkoutRows workouts={visible} date={date} workoutExtras={workoutExtras} />
+        <WorkoutRows workouts={visible} date={date} renderWorkout={renderWorkout} compact={!!all || !!active} />
       </section>
     </section>
   );

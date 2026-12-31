@@ -1,5 +1,5 @@
 import type { AndroidReadings, Dashboard, Layout } from './health.ts';
-import type { WorkoutLinks, WorkoutRoute } from './exercise.ts';
+import type { EndurainActivity, WorkoutLinks, WorkoutRoute, WorkoutTelemetry } from './exercise.ts';
 
 export function createApi(basePath: string, send: typeof fetch = fetch) {
   const base = basePath.replace(/\/+$/, '');
@@ -33,6 +33,15 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     saveLayout: (layout: Layout) => request('layout', 'POST', layout),
     saveAndroid: (readings: AndroidReadings) => request('android-readings', 'POST', readings),
     saveWorkoutLinks: (id: string, links: WorkoutLinks) => request('workouts/links', 'POST', { id, links }),
+    connectEndurain: (baseUrl: string, apiKey: string) => request('endurain/connect', 'POST', { baseUrl, apiKey }),
+    disconnectEndurain: () => request('endurain/disconnect', 'POST'),
+    async endurainActivity(id: string, signal: AbortSignal): Promise<EndurainActivity | null> {
+      const response = await request('workouts/endurain', 'POST', { id }, signal);
+      return (await response.json()).activity;
+    },
+    async workoutTelemetry(id: string, signal: AbortSignal): Promise<WorkoutTelemetry> {
+      return (await request('workouts/telemetry', 'POST', { id }, signal)).json();
+    },
     async workoutRoute(id: string, signal?: AbortSignal): Promise<WorkoutRoute> {
       return (await request('workouts/route', 'POST', { id }, signal)).json();
     },

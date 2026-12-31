@@ -1,0 +1,61 @@
+.workout-charts {
+  min-width: 0;
+  margin-block: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.workout-charts-head, .workout-chart-grid figcaption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.workout-charts-head { justify-content: space-between; flex-wrap: wrap; }
+.workout-charts-head h3 { color: var(--ink); font-size: 18px; margin: 0; letter-spacing: -.025em; }
+.workout-charts p { margin: 4px 0 0; font-size: 13px; }
+.workout-chart-grid {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 14px;
+}
+.workout-chart-grid figure {
+  container: stream / inline-size;
+  min-width: 0;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.workout-chart-grid figcaption::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.workout-chart-grid strong { color: var(--ink); font-size: 16px; }
+.workout-chart-grid figcaption span { color: var(--muted); font-size: 13px; }
+.workout-chart-grid b { color: var(--ink); }
+.workout-chart-plot {
+  position: relative;
+  height: clamp(116px, 30cqi, 174px);
+  margin: 20px 5px 26px 43px;
+}
+.workout-chart-plot input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  cursor: crosshair;
+}
+.workout-chart-plot:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 4px; }
+.workout-chart-plot svg { display: block; overflow: visible; pointer-events: none; }
+.workout-chart-plot text { font-size: 11px; fill: var(--muted); }
+@container stream (max-width: 360px) {
+  .workout-chart-plot text[data-minor='true'] { display: none; }
+  .workout-chart-grid p { font-size: 12px; }
+}

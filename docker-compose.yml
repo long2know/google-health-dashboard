@@ -16,6 +16,7 @@ services:
       GoogleHealthDashboard__Google__AllowedEmails: "${GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS:-}"
       GoogleHealthDashboard__EncryptionKey: "${GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY:-}"
       GoogleHealthDashboard__SyncMinutes: "${GOOGLE_HEALTH_DASHBOARD_SYNC_MINUTES:-60}"
+      GoogleHealthDashboard__Endurain__TrustedBaseUrl: "${GOOGLE_HEALTH_DASHBOARD_ENDURAIN_TRUSTED_BASE_URL:-}"
       GoogleHealthDashboard__SqlitePath: /data/google-health-dashboard.sqlite
     ports:
       - "${GOOGLE_HEALTH_DASHBOARD_BIND_ADDRESS:-127.0.0.1}:${GOOGLE_HEALTH_DASHBOARD_HOST_PORT:-8940}:3000"

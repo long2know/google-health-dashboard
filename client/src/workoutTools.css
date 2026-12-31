@@ -5,8 +5,8 @@
   gap: 10px 16px;
   padding: 0 0 16px;
 }
-.workout-tools > *, .route-panel > * { min-width: 0; }
-.workout-tools :is(.route-access, .route-panel, .workout-links) > :is(button, a) {
+.workout-tools > * { min-width: 0; }
+.route-access button, .workout-source, .workout-links > :is(button, a) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -16,21 +16,52 @@
   font-weight: 700;
   color: var(--teal);
 }
-.workout-tools :is(.route-access, .route-panel, .workout-links) > button {
+.route-access button, .workout-source, .workout-links > button {
   padding: 8px 14px;
   border: 0;
   border-radius: 12px;
   background: var(--control);
 }
-.workout-tools button:hover { background: var(--exercise-tint); }
-.workout-tools .route-panel > button[aria-expanded='true'] { color: var(--surface); background: var(--teal); }
+.workout-tools button:hover, .route-access button:hover { box-shadow: inset 0 0 0 1px currentColor; }
 .route-access, .workout-links { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
-.route-panel:has(> :nth-child(2)) { display: grid; gap: 12px; flex: 1 0 100%; }
-.route-panel > button { justify-self: start; }
-.route-panel output { color: var(--muted); font-size: 14px; }
-.route-panel .workout-map { margin-top: 0; }
-.activity-link-editor label { display: grid; gap: 6px; min-width: 0; }
-.activity-link-editor input {
+.workout-dialog.connection-panel.fui-DialogSurface { width: calc(100% - 28px); max-width: 1320px; overflow-wrap: anywhere; }
+.workout-dialog .fui-DialogBody { max-height: calc(100dvh - 96px); }
+.workout-dialog .fui-DialogContent { min-width: 0; padding: 4px 10px 8px 2px; }
+.workout-body { container: detail / inline-size; }
+.workout-body .workout-highlights { margin-block: 18px; }
+.workout-body h3 { margin: 14px 0 8px; }
+.workout-body .recorded-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); margin-block: 12px; }
+.workout-body .recorded-metrics dd { font-size: 17px; }
+.workout-body .workout-notice { color: var(--warning); font-size: 14px; }
+.workout-zones p { font-size: 13px; }
+.workout-zones dl > div, .workout-zones dd { display: flex; gap: 10px; align-items: center; }
+.workout-zones dl > div { margin-bottom: 9px; }
+.workout-zones dt { flex: 0 0 100px; font-weight: 700; }
+.workout-zones dt small { display: block; font-weight: 500; color: var(--muted); }
+.workout-zones dd { margin: 0; flex: 1; font-variant-numeric: tabular-nums; font-size: 13px; }
+.workout-zones span { flex: 1; background: var(--control); }
+.workout-zones span, .workout-zones i { height: 10px; display: block; border-radius: 10px; }
+.workout-zones i { background: var(--heart); }
+.workout-zones dl > :nth-child(1) i { background: var(--distance); }
+.workout-zones dl > :nth-child(2) i { background: var(--activity); }
+.workout-zones dl > :nth-child(3) i { background: var(--zone); }
+.workout-zones dl > :nth-child(5) i { background: var(--hrv); }
+.workout-trace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.workout-trace > .workout-map, .workout-trace > .workout-charts { margin-block: 12px; }
+@container detail (min-width: 850px) {
+  .workout-trace[data-paired='true'] { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; gap: 24px; }
+  .workout-trace .workout-map { position: sticky; top: 0; }
+  .workout-highlights { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@container detail (max-width: 480px) {
+  .workout-highlights, .workout-body .exercise-measurements .exercise-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workout-body .exercise-measurements { padding: 12px 8px; }
+}
+.endurain-profile h2 { margin-top: 16px; }
+.endurain-profile .panel-content { overflow-wrap: anywhere; }
+.endurain-profile output { color: var(--teal); }
+.activity-link-editor label, .endurain-profile label { display: grid; gap: 6px; min-width: 0; }
+.activity-link-editor input, .endurain-profile input {
   width: 100%;
   min-width: 0;
   height: 42px;
@@ -41,4 +72,4 @@
   border-radius: 10px;
   font: inherit;
 }
-.activity-link-editor input:focus-visible { outline: 2px solid var(--focus); }
+.activity-link-editor input:focus-visible, .endurain-profile input:focus-visible { outline: 2px solid var(--focus); }

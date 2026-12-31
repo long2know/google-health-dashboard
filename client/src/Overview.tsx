@@ -9,14 +9,14 @@ import {
 import { dateLabel, metrics, permissions, reading, segments, seriesFor } from './health.ts';
 import type { AndroidReadings, Day, HealthData, Layout, Metric, Section } from './health.ts';
 import { chartDays, goalProgress, hasWorkoutWidget, initialLayout, matchingMetrics, offsetDate, panelKeys, sections } from './dashboard.ts';
-import type { WorkoutEntry } from './exercise.ts';
 import { WidgetEditor } from './WidgetEditor.tsx';
 import { Trend } from './Trend.tsx';
 import { SleepPanel } from './SleepPanel.tsx';
-import { ExercisePanel, RecentWorkouts } from './ExercisePanel.tsx';
+import { ExercisePanel, RecentWorkouts, type RenderWorkout } from './ExercisePanel.tsx';
 import { HealthPanel, RecoveryPanel } from './HealthPanel.tsx';
 import { ActivityPanel, HeartPanel } from './ActivityPanel.tsx';
 import { PhoneReadings } from './AndroidReadings.tsx';
+import { LocalEstimates } from './LocalEstimates.tsx';
 
 const icons: Partial<Record<Metric, typeof Steps24Regular>> = {
   steps: Steps24Regular,
@@ -84,9 +84,9 @@ function PrimaryGoal({ day, layout, edit }: { day?: Day; layout: Layout; edit: (
 
 function Availability({ section }: { section: Section }) {
   const note = {
-    today: 'Google’s Readiness and Resilience scores aren’t returned by the public API. Recovery comparisons here describe your own recorded trends.',
-    fitness: 'Google does not publish Cardio Load, its personalized target or training status through this API. Zone minutes and VO₂ max are different measurements.',
-    sleep: 'Google’s Sleep Score, adaptive sleep need and sleep debt aren’t provided by the API. Efficiency and the gap to your own sleep goal are local calculations.',
+    today: 'Readiness here is a local comparison of HRV, resting heart rate and sleep. Google’s Readiness and Resilience results are not in the public API.',
+    fitness: 'Estimated load uses minute heart rate and movement, not weighted zone minutes or VO₂ max. The weekly baseline and load comparison are local, not Google’s target or training status.',
+    sleep: 'The sleep index uses your goal and recorded efficiency. The public API does not include Google’s Sleep Score, adaptive sleep need or sleep debt.',
     health: 'Google Health’s public data API doesn’t currently expose medical records, blood pressure, body responses, mood or cycle history for these read-only dashboards.',
   };
   return (
@@ -103,13 +103,13 @@ function Availability({ section }: { section: Section }) {
 interface OverviewProps {
   data: HealthData;
   controls?: ReactNode;
-  workoutExtras?: (w: WorkoutEntry) => ReactNode;
+  renderWorkout: RenderWorkout;
   connect?: () => void;
   saveLayout: (value: Layout) => Promise<void>;
   saveAndroid: (value: AndroidReadings) => Promise<void>;
 }
 
-export function Overview({ data, controls, workoutExtras, connect, saveLayout, saveAndroid }: OverviewProps) {
+export function Overview({ data, controls, renderWorkout, connect, saveLayout, saveAndroid }: OverviewProps) {
   const [section, setSection] = useState<Section>('today');
   const [jumpToLog, setJumpToLog] = useState(false);
   const [anchor, setAnchor] = useState<string | null>(null);
@@ -129,6 +129,7 @@ export function Overview({ data, controls, workoutExtras, connect, saveLayout, s
   const metric = selection && has(selection) ? selection :
     allowed.find(key => through.days.some(day => day[key] != null)) ?? allowed[0];
   const activityProps = { days, date, firstHour: layout.firstHour, lastHour: layout.lastHour };
+  const workoutProps = { days, date, miles: !!layout.workoutMiles, renderWorkout };
   const edit = () => setEditing(true);
   const matches = exploring ? matchingMetrics(search) : [];
   function changeView(tab: Section, openLog = false) {
@@ -238,12 +239,13 @@ export function Overview({ data, controls, workoutExtras, connect, saveLayout, s
       </div>
       <div className="dashboard-sections">
         {has('workoutCount') && hasWorkoutWidget(section, layout) && (
-          <RecentWorkouts days={days} date={date} workoutExtras={workoutExtras} openLog={() => changeView('fitness', true)} />
+          <RecentWorkouts {...workoutProps} openLog={() => changeView('fitness', true)} />
         )}
+        <LocalEstimates days={days} date={date} grants={data.grants} section={section} explore={explore} />
         {section === 'today' && <RecoveryPanel days={days} date={date} grants={data.grants} />}
         {section === 'today' && <PhoneReadings key={date} date={date} days={days} save={saveAndroid} preview={!connect} explore={explore} />}
         {section === 'fitness' && has('workoutCount') && (
-          <ExercisePanel days={days} date={date} workoutExtras={workoutExtras} jumpToLog={jumpToLog} />
+          <ExercisePanel {...workoutProps} jumpToLog={jumpToLog} />
         )}
         {section === 'sleep' && has('sleepMinutes') && <SleepPanel days={days} date={date} />}
         {section === 'health' && <HealthPanel days={days} date={date} grants={data.grants} foodTarget={layout.foodTarget} connect={connect ?? edit} />}

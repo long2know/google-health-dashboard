@@ -22,6 +22,7 @@ internal sealed record WorkoutSummary(
 {
     public string? Id { get; init; }
     public bool? HasGps { get; init; }
+    public DateTimeOffset? StartTime { get; init; }
     public bool IsRun => Type is "RUNNING" or "TRAIL_RUN" or "TRACK_RUN" or "INCLINE_RUN" or "STROLLER_RUN"
         or "ULTRA_RUNNING" or "SKYRUNNING" or "TREADMILL";
     internal double? DurationSeconds => ActiveSeconds ?? ElapsedSeconds;
@@ -62,7 +63,10 @@ internal sealed partial class GoogleHealthClient
             if (id != null && !ids.Add(id)) return;
             if (interval.StartTime is { } stamp && !seen.Add((stamp, interval.EndTime, exercise.ExerciseType))) return;
             var index = date.DayNumber - start.DayNumber;
-            (sessions[index] ??= []).Add(exercise.Summary(minute) with { Id = id, HasGps = exercise.ExerciseMetadata?.HasGps });
+            (sessions[index] ??= []).Add(exercise.Summary(minute) with
+            {
+                Id = id, HasGps = exercise.ExerciseMetadata?.HasGps, StartTime = interval.StartTime?.ToUniversalTime()
+            });
         }, ct);
 
         for (var i = 0; i < days.Length; i++)

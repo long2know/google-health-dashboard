@@ -17,6 +17,7 @@ internal sealed class DashboardSettings
     internal string? ClientSecret { get; }
     internal byte[]? EncryptionKey { get; }
     internal int SyncMinutes { get; }
+    internal string? TrustedEndurainBaseUrl { get; }
     internal bool Configured => ClientId != null && ClientSecret != null && EncryptionKey != null && AllowedEmails.Count > 0;
 
     internal bool Allows(string email) => AllowedEmails.Contains("*") || AllowedEmails.Contains(email);
@@ -46,6 +47,10 @@ internal sealed class DashboardSettings
         SyncMinutes = section.GetValue("SyncMinutes", 60);
         if (SyncMinutes != 0 && SyncMinutes is < 15 or > 1440)
             throw new InvalidOperationException("SyncMinutes must be 0 (manual only) or between 15 and 1440.");
+        TrustedEndurainBaseUrl = Value("Endurain:TrustedBaseUrl")?.TrimEnd('/');
+        if (TrustedEndurainBaseUrl is { } addressOverride && (!WorkoutLinks.IsEndurainAddress(addressOverride)
+            || !addressOverride.StartsWith("https://", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Endurain:TrustedBaseUrl must be the HTTPS root of your Endurain site.");
     }
 
     private static byte[] ParseEncryptionKey(string encoded)

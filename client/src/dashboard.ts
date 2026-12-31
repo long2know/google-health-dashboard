@@ -3,6 +3,7 @@ import {
 } from './health.ts';
 import { activeHours } from './activity.ts';
 import { exerciseWeek, workoutsThrough } from './exercise.ts';
+import { withEstimates } from './estimates.ts';
 
 export const sections = { today: 'Today', fitness: 'Fitness', sleep: 'Sleep', health: 'Health' } as const;
 
@@ -66,7 +67,7 @@ export function chartDays(data: HealthData, layout: Layout): Day[] {
   let height = layout.heightCm;
   const byDate = new Map(data.days.map(day => [day.date, day]));
   const manual = new Map(data.androidDays?.map(entry => [entry.date, entry.values]));
-  return datesEndingOn(data.today, 90).map(date => {
+  const days = datesEndingOn(data.today, 90).map(date => {
     const day: Day = { date, ...byDate.get(date), ...manual.get(date) };
     if (layout.heightCm == null && day.heightCm != null && day.heightCm > 0) height = day.heightCm;
     const kg = day.weightKg;
@@ -79,6 +80,7 @@ export function chartDays(data: HealthData, layout: Layout): Day[] {
       sleepShortfall: day.mainSleepMinutes != null ? Math.max(0, layout.sleepTarget - day.mainSleepMinutes) : null,
     };
   });
+  return withEstimates(days, data.grants, layout.sleepTarget);
 }
 
 export function matchingMetrics(query: string) {
@@ -87,7 +89,8 @@ export function matchingMetrics(query: string) {
     const meta = metrics[key];
     const aliases = key === 'oxygenPercent' ? 'spo2 blood oxygen' : key === 'respiratoryRate' ? 'respiration' :
       key === 'totalCalories' ? 'calories burned' : key === 'vo2Max' ? 'vo2 max' : key === 'activeZoneMinutes' ? 'azm' :
-      key === 'workoutCount' ? 'workouts' : '';
+      key === 'workoutCount' ? 'workouts' : key === 'sleepIndex' ? 'sleep score' :
+      key === 'loadRatio' ? 'training status' : key === 'weekSleepGap' ? 'sleep debt' : '';
     const text = `${key} ${meta.label} ${meta.grant} ${meta.unit} ${aliases}`.toLowerCase();
     return terms.every(term => text.includes(term));
   });
@@ -104,6 +107,13 @@ export function scoreBand(metric: Metric, value: number) {
 }
 
 export const metricNotes: Partial<Record<Metric, string>> = {
+  estimatedReadiness: 'Local 0–100 comparison, not Google Readiness. Equal weight for HRV, lower resting HR and recent main sleep versus your prior 28 days. Needs 7 baseline nights with heart data and 4 recent nights.',
+  sleepIndex: 'Local 0–100 index: sleep efficiency multiplied by the fraction of your nightly sleep goal reached, capped at 100%. Not Google Sleep Score.',
+  weekSleepGap: 'The shortfall against seven nights of your sleep goal, offset by longer nights. Requires all seven nights. Not Google’s adaptive sleep debt.',
+  estimatedCardioLoad: 'Local TRIMP estimate from minute heart rate during workouts or movement. Not Google Cardio Load. Depends on wear time and recorded heart zones.',
+  estimatedWorkoutLoad: 'The part of estimated cardio load during recorded workouts. Already included in the daily estimate.',
+  weeklyLoadReference: 'Estimated weekly load based on the previous four calendar weeks, starting Monday. Needs 21 days with at least 12 hours of readings. Not a training prescription.',
+  loadRatio: 'Last seven days of estimated load as a percentage of the preceding four-week baseline. Requires 7 days and 21 baseline days with at least 12 hours of readings. Not Google training status.',
   activeZoneMinutes: 'Google’s earned minutes already count vigorous and peak minutes twice. Actual time in zones is shown separately.',
   activeMinutes: 'Moderate and vigorous activity minutes, without zone weighting.',
   activeHours: 'Hours in your activity window with at least 250 steps. Missing hours are not assumed to be inactive.',

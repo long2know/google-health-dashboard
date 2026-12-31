@@ -31,6 +31,7 @@ internal sealed partial class GoogleHealthClient(HttpClient http)
         DateOnly from, DateOnly through, CancellationToken ct, IReadOnlyList<HealthDay>? cached = null, TimeZoneInfo? zone = null)
     {
         ct.ThrowIfCancellationRequested();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         ArgumentOutOfRangeException.ThrowIfLessThan(through, from);
         var end = through.AddDays(1);
         var result = new HealthRead();
@@ -38,14 +39,14 @@ internal sealed partial class GoogleHealthClient(HttpClient http)
         while (from < end)
         {
             var until = DateOnly.FromDayNumber(Math.Min(from.DayNumber + WindowDays, end.DayNumber));
-            await ReadWindowAsync(accessToken, scopes, from, until, result, previous, zone ?? TimeZoneInfo.Utc, ct);
+            await ReadWindowAsync(accessToken, scopes, from, until, result, previous, zone ?? TimeZoneInfo.Utc, started, ct);
             from = until;
         }
         return result;
     }
 
     private async Task ReadWindowAsync(string accessToken, IReadOnlySet<string> scopes, DateOnly start, DateOnly end,
-        HealthRead result, IReadOnlyDictionary<DateOnly, HealthDay>? previous, TimeZoneInfo zone, CancellationToken ct)
+        HealthRead result, IReadOnlyDictionary<DateOnly, HealthDay>? previous, TimeZoneInfo zone, long started, CancellationToken ct)
     {
         var days = Enumerable.Range(0, end.DayNumber - start.DayNumber)
             .Select(i => start.AddDays(i)).Select(date => previous?.GetValueOrDefault(date) ?? new HealthDay(date)).ToArray();
@@ -140,6 +141,29 @@ internal sealed partial class GoogleHealthClient(HttpClient http)
             await Stream("electrocardiogram", rows => ReadEventsAsync(accessToken, true, start, end, zone, rows, ct), true);
         if (scopes.Contains(GoogleScopes.Rhythm))
             await Stream("irregular-rhythm-notification", rows => ReadEventsAsync(accessToken, false, start, end, zone, rows, ct), true);
+        if (scopes.Contains(GoogleScopes.Activity) && scopes.Contains(GoogleScopes.Metrics) &&
+            !result.Denied.Any(error => error.Operation is "exercise" or "daily-resting-heart-rate" or "daily-heart-rate-zones"))
+        {
+            // Never discard the successfully synced summaries because a high-resolution read timed out.
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var left = 50 - System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
+            if (left <= 0) budget.Cancel();
+            else budget.CancelAfter(TimeSpan.FromSeconds(Math.Min(25, left)));
+            try
+            {
+                await Stream("cardio estimate", rows => ReadCardioEstimateAsync(accessToken, start, end, zone, rows, budget.Token), true);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                result.Denied.Add(new GoogleHealthAccessException(HttpStatusCode.RequestTimeout, Operation, "TIMEOUT"));
+            }
+            catch (HttpRequestException e) when (e.StatusCode != HttpStatusCode.Unauthorized)
+            {
+                result.Denied.Add(e as GoogleHealthAccessException ?? new GoogleHealthAccessException(
+                    e.StatusCode ?? HttpStatusCode.BadGateway, Operation, e.StatusCode == HttpStatusCode.TooManyRequests
+                        ? "RATE_LIMIT_EXCEEDED" : "UNAVAILABLE_STREAM"));
+            }
+        }
         result.Days.AddRange(days);
 
         Task RollUp(string type, Func<HealthDay, Rollup?, HealthDay> set, int limit = WindowDays) => Stream(type, async rows =>

@@ -4,8 +4,8 @@ import { sampleSleep, type SleepDetails } from './sleep.ts';
 export const permissions = {
   activity: { name: 'Activity', detail: 'Steps, calories, zones and workout summaries' },
   sleep: { name: 'Sleep', detail: 'Nightly stages, sleep schedule and naps' },
-  metrics: { name: 'Heart metrics', detail: 'Heart rate, oxygen, breathing, temperature, body and glucose' },
-  location: { name: 'Workout routes', detail: 'Read recorded GPS tracks only when you choose Show route. Requires Activity.' },
+  metrics: { name: 'Heart metrics', detail: 'Heart rate, oxygen, breathing, temperature, body, glucose and local estimates' },
+  location: { name: 'Workout routes', detail: 'Read GPS tracks for workout details and optional map previews. Requires Activity.' },
   nutrition: { name: 'Food & water', detail: 'Daily energy, macronutrients and hydration' },
   mindfulness: { name: 'Mindfulness', detail: 'Session minutes and mindful days (Google Health API beta)' },
   ecg: { name: 'ECG', detail: 'Number of ECG recordings, without waveforms or results' },
@@ -100,6 +100,13 @@ export const metrics = {
   mindfulMinutes: metric('Mindful minutes', 'mindfulness', 'min'),
   ecgCount: metric('ECG recordings', 'ecg', 'count'),
   irregularRhythmCount: metric('Irregular rhythm notifications', 'rhythm', 'count'),
+  estimatedReadiness: metric('Readiness estimate', 'metrics', 'count', 'line'),
+  sleepIndex: metric('Local sleep index', 'sleep', 'count', 'line'),
+  weekSleepGap: metric('7-night sleep gap', 'sleep', 'time'),
+  estimatedCardioLoad: metric('Estimated cardio load', 'activity', 'count'),
+  estimatedWorkoutLoad: metric('Estimated workout load', 'activity', 'count'),
+  weeklyLoadReference: metric('Weekly load baseline', 'activity', 'count', 'line'),
+  loadRatio: metric('Training load vs baseline', 'activity', '%', 'line'),
   ...androidMetrics,
 };
 
@@ -107,6 +114,9 @@ export type Metric = keyof typeof metrics;
 export const metricKeys = Object.keys(metrics) as Metric[];
 export type Day = SleepDetails & ExerciseDetails & Partial<Record<Metric, number | null>> & {
   date: string;
+  loadMaxBpm?: number | null;
+  loadObservedMinutes?: number | null;
+  loadRatioDate?: string | null;
   hourlySteps?: (number | null)[] | null;
   hourlyBpm?: (number | null)[] | null;
   mealCalories?: Record<string, number> | null;
@@ -119,6 +129,9 @@ export interface Layout {
   panels: Partial<Record<Section, Metric[]>>;
   workoutViews?: WorkoutView[] | null;
   endurainBaseUrl?: string | null;
+  workoutMiles?: boolean;
+  previewRoutes?: boolean;
+  workoutStreets?: boolean;
   primary: Metric;
   target: number;
   firstHour: number;
@@ -135,6 +148,7 @@ export interface HealthData {
   timeZone: string;
   days: Day[];
   layout?: Layout | null;
+  endurainUrl?: string | null;
   workoutLinks?: Record<string, WorkoutLinks>;
   androidDays?: AndroidReadings[];
 }
@@ -270,6 +284,9 @@ export function sampleData(today: string, timeZone: string): HealthData {
       distanceMeters: noWatch ? null : Math.round(steps * .74),
       hourlySteps: noWatch ? null : hourly.map(v => Math.round(v * steps / stepTotal)),
       activeZoneMinutes: noWatch ? null : moderate + (vigorous + peak) * 2,
+      estimatedCardioLoad: noWatch ? null : 18 + steps / 500 + vigorous,
+      estimatedWorkoutLoad: noWatch ? null : i % 7 === 1 ? 0 : 8 + vigorous,
+      loadObservedMinutes: noWatch ? null : 1310 + i, loadMaxBpm: noWatch ? null : 195,
       activeMinutes: noWatch ? null : moderate + vigorous + peak,
       moderateMinutes: noWatch ? null : moderate, vigorousMinutes: noWatch ? null : vigorous,
       peakMinutes: noWatch ? null : peak, lightZoneMinutes: noWatch ? null : 180 + i % 39,

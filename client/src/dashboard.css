@@ -116,6 +116,23 @@
 .phone-values { background: var(--surface); padding: clamp(14px, 2vw, 28px); border-radius: 22px; border: 1px solid var(--border); }
 .phone-values h2 { display: flex; align-items: center; gap: 8px; }
 .phone-values p { font-size: 13px; }
+.local-estimates h2 { margin-bottom: 6px; }
+.local-estimates summary { color: var(--teal); font-weight: 700; font-size: 14px; cursor: pointer; }
+.local-estimates details { margin-top: 8px; }
+.local-estimates details p { margin-top: 8px; max-width: 100ch; }
+.load-range { margin-block: 16px; }
+.load-range > div { display: flex; margin-block: 8px; gap: 4px; flex-wrap: wrap; }
+.load-range span {
+  flex: 1 1 68px;
+  text-align: center;
+  padding: 6px 0;
+  background: var(--control);
+  border-radius: 8px;
+  color: var(--control-ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+.load-range span[data-current='true'] { background: var(--teal); color: var(--surface); }
 .phone-cards { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0; }
 .phone-cards button {
   flex: 1 1 134px;
@@ -173,6 +190,10 @@
 .widget-settings { background: var(--control); padding: 14px; border-radius: 14px; }
 .endurain-address { display: grid; gap: 6px; margin: 12px 0 8px; }
 .endurain-address + p { font-size: 13px; }
+.workout-preferences { display: grid; gap: 8px; }
+.workout-preferences label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.workout-preferences input { width: 18px; height: 18px; accent-color: var(--teal); flex: none; }
+.workout-preferences p { font-size: 13px; }
 .widget-fields { margin-top: 14px; gap: 12px; }
 .widget-fields label { display: grid; gap: 6px; min-width: 0; }
 .widget-editor input[type=search] { width: 100%; }

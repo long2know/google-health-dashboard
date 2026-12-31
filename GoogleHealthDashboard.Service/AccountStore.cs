@@ -6,6 +6,7 @@ using Microsoft.Data.Sqlite;
 namespace GoogleHealthDashboard;
 
 internal sealed record GoogleGrant(string AccessToken, string RefreshToken, DateTimeOffset ExpiresAt, string[] Scopes);
+internal sealed record EndurainConnection(string BaseUrl, string ApiKey);
 internal sealed record SyncIssue(string Operation, int? Status, string Reason);
 internal sealed record SyncAttempt(DateTimeOffset At, string Trigger, string Outcome, long DurationMs, IReadOnlyList<SyncIssue> Issues);
 
@@ -22,7 +23,8 @@ internal sealed record HealthAccount(
     IReadOnlyList<SyncAttempt>? SyncHistory = null,
     DashboardLayout? Layout = null,
     IReadOnlyList<AndroidReadings>? AndroidDays = null,
-    IReadOnlyDictionary<string, WorkoutLinks>? WorkoutLinks = null);
+    IReadOnlyDictionary<string, WorkoutLinks>? WorkoutLinks = null,
+    EndurainConnection? Endurain = null);
 
 internal sealed class AccountStore
 {

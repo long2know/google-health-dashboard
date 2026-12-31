@@ -77,6 +77,7 @@ public sealed class ExerciseStreamTests
         Assert.Equal(5000.25, day.RunningDistanceMeters);
         var run = day.Workouts![0];
         Assert.Equal("2026443605080188808", run.Id);
+        Assert.Equal(new DateTimeOffset(2026, 3, 8, 7, 50, 0, TimeSpan.Zero), run.StartTime);
         Assert.True(run.HasGps);
         Assert.Null(day.Workouts[1].Id);
         Assert.Null(day.Workouts[1].HasGps);

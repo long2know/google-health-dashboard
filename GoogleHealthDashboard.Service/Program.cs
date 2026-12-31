@@ -40,6 +40,11 @@ internal static class Program
         services.AddHostedService<SyncWorker>();
         RegisterClient(services, "oauth", "https://oauth2.googleapis.com/");
         RegisterClient(services, "health", "https://health.googleapis.com/v4/");
+        services.AddHttpClient("endurain", client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(12);
+            client.MaxResponseContentBufferSize = 8 * 1024 * 1024;
+        }).RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(() => EndurainTransport.Create(settings));
         GoogleSignIn.Register(services, settings);
 
         var app = builder.Build();
@@ -114,7 +119,37 @@ internal static class Program
         app.MapGet("/api/dashboard", (HttpContext context, HealthAccounts accounts) =>
             accounts.View(DashboardUser.From(context.User, settings)));
         app.MapPost("/api/google/connect", GoogleSignIn.Start);
-        app.MapPost("/api/workouts/route", WorkoutRouteAsync);
+        app.MapPost("/api/workouts/route", (HttpContext context, HealthAccounts accounts, WorkoutRequest request) =>
+            GoogleWorkoutAsync(context, accounts, settings, request, false));
+        app.MapPost("/api/workouts/telemetry", (HttpContext context, HealthAccounts accounts, WorkoutRequest request) =>
+            GoogleWorkoutAsync(context, accounts, settings, request, true));
+        app.MapPost("/api/endurain/connect", async Task<IResult> (HttpContext context, HealthAccounts accounts, EndurainConnection connection) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            if (user == null) return SignInRequired();
+            if (!EndurainTransport.Allowed(connection.BaseUrl, settings))
+                return Results.BadRequest(new { error = "Use the permitted HTTPS address of your Endurain site." });
+            if (connection.ApiKey is not { Length: >= 16 and <= 256 } ||
+                !connection.ApiKey.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+                return Results.BadRequest(new { error = "Enter an Endurain API key with activities:read access." });
+            return await EndurainAsync(context, async ct =>
+                await accounts.SetEndurainAsync(user.Owner, connection, ct) ? Results.NoContent()
+                    : Results.Conflict(new { error = "Connect Google Health with Activity access first." }));
+        });
+        app.MapPost("/api/endurain/disconnect", async Task<IResult> (HttpContext context, HealthAccounts accounts) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            if (user == null) return SignInRequired();
+            await accounts.SetEndurainAsync(user.Owner, null, context.RequestAborted);
+            return Results.NoContent();
+        });
+        app.MapPost("/api/workouts/endurain", async Task<IResult> (HttpContext context, HealthAccounts accounts, WorkoutRequest request) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            if (user == null) return SignInRequired();
+            return await EndurainAsync(context, async ct =>
+                Results.Json(new { activity = await accounts.FindEndurainAsync(user.Owner, request.Id, ct) }));
+        });
         app.MapPost("/api/workouts/links", async Task<IResult> (HttpContext context, HealthAccounts accounts, LinkRequest request) =>
         {
             var user = DashboardUser.From(context.User, settings);
@@ -174,14 +209,36 @@ internal static class Program
     private sealed record WorkoutRequest(string Id);
     private sealed record LinkRequest(string Id, WorkoutLinks Links);
 
-    private static async Task<IResult> WorkoutRouteAsync(HttpContext context, HealthAccounts accounts,
-        DashboardSettings settings, WorkoutRequest request)
+    private static async Task<IResult> EndurainAsync(HttpContext context, Func<CancellationToken, Task<IResult>> action)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        try { return await action(timeout.Token); }
+        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException or
+            OperationCanceledException or System.Text.Json.JsonException)
+        {
+            context.RequestAborted.ThrowIfCancellationRequested();
+            var error = e switch
+            {
+                HttpRequestException { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized } =>
+                    "Endurain rejected the key. Check its expiration and activities:read permission in Profile.",
+                HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } =>
+                    "Endurain’s request limit was reached. Try again later.",
+                OperationCanceledException => "Endurain took too long to respond. Try again later.",
+                _ => "Could not read Endurain. Check the HTTPS site address and that the dashboard can reach its v1 API."
+            };
+            return Results.Json(new { error }, statusCode: 502);
+        }
+    }
+
+    private static async Task<IResult> GoogleWorkoutAsync(HttpContext context, HealthAccounts accounts,
+        DashboardSettings settings, WorkoutRequest request, bool telemetry)
     {
         var user = DashboardUser.From(context.User, settings);
         if (user == null) return SignInRequired();
         try
         {
-            var route = await accounts.ReadRouteAsync(user.Owner, request.Id, context.RequestAborted);
+            var route = await accounts.ReadGoogleWorkoutAsync(user.Owner, request.Id, telemetry, context.RequestAborted);
             return route == null
                 ? Results.NotFound(new { error = "Workout not found. Sync now to refresh your workouts." })
                 : Results.Json(route);
@@ -189,7 +246,9 @@ internal static class Program
         catch (HttpRequestException e) when (e is GoogleTokens.ReconnectException ||
             e.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
         {
-            return Results.Json(new { error = "Reconnect Google Health and allow Activity and Workout routes." }, statusCode: 403);
+            return Results.Json(new { error = telemetry
+                ? "Reconnect Google Health and check Activity, Heart metrics and Workout routes."
+                : "Reconnect Google Health and allow Activity and Workout routes." }, statusCode: 403);
         }
         catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.TooManyRequests)
         {
@@ -199,7 +258,7 @@ internal static class Program
             or OperationCanceledException or System.Text.Json.JsonException)
         {
             context.RequestAborted.ThrowIfCancellationRequested();
-            return Results.Json(new { error = "Could not load this route from Google Health. Try again later." }, statusCode: 502);
+            return Results.Json(new { error = "Could not load workout details from Google Health. Try again later." }, statusCode: 502);
         }
     }
 

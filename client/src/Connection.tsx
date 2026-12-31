@@ -198,7 +198,7 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
               <SetupGuide redirectUri={dashboard.redirectUri ?? window.location.origin + api.callbackPath} />
             ) : confirmDelete ? (
               <>
-                <p>Syncing will stop and you’ll be signed out. This deletes your Google tokens, sync history, dashboard layout, goals, workout links, manual Android values and synced chart data from this server.</p>
+                <p>Syncing will stop and you’ll be signed out. This deletes your Google tokens, Endurain key, sync history, dashboard layout, goals, workout links, manual Android values and synced chart data from this server.</p>
                 <p>Your original Google Health data won’t change. If you only sign out, the server keeps syncing.</p>
                 {deleteError && <p className="error-text" role="alert">{deleteError}</p>}
               </>
@@ -207,8 +207,9 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
                 <p>Google identifies your account for sign-in. This dashboard requests <strong>read-only access</strong> to show your personal trends. Choose at least one data category on Google’s consent screen.</p>
                 <Permissions dashboard={linked ? dashboard : undefined} />
                 <p>This server encrypts your Google tokens, personal layout and goals, up to 90 days of readings (including any Android values you enter), workout summaries and sleep stages, and the last 20 sync attempts. Signing out leaves scheduled syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
-                <p>Enabling Workout routes lets this server read a GPS track from Google when you open its map. Coordinates aren’t saved. Only Show streets requests map tiles from OpenStreetMap, revealing the displayed area, your IP address and this site’s origin. Your browser may cache tiles.</p>
-                <p>Strava and Endurain links you add are encrypted on this server. They open in a new tab without uploading a workout. Choosing Find on Endurain sends the selected workout date to your configured Endurain server.</p>
+                <p>Minute heart rate and steps are used during sync for estimated load. Only day totals and coverage are saved. Local estimates aren’t Google scores.</p>
+                <p>Opening workout details or enabling map previews loads available GPS and sensor samples in memory. Locations aren’t saved. If you enable streets, your browser requests tiles from OpenStreetMap, revealing the displayed area, your IP and this site’s origin. Tiles may be cached.</p>
+                <p>Manual links and an optional Endurain key are encrypted on this server. Matching requests your own activities near the selected date from your Endurain site. It does not upload a workout or contact Strava. Disconnect in Profile to remove the stored key.</p>
                 <p>Server logs include failed operations and safe error codes, not account names, tokens or readings. Only the appearance setting is saved in browser local storage.</p>
                 {panel === 'reconnect' && dashboard.configured && <ConnectForm api={api} dashboard={dashboard} optional />}
                 <p>This dashboard’s use of Google Health data adheres to the <Link

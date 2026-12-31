@@ -10,9 +10,46 @@ export interface WorkoutRoute {
   segments: [number, number][][];
 }
 
+export interface WorkoutSample {
+  seconds: number;
+  distanceMeters?: number | null;
+  elevationMeters?: number | null;
+  bpm?: number | null;
+  speedMps?: number | null;
+  cadence?: number | null;
+  powerWatts?: number | null;
+  temperatureCelsius?: number | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
 export interface WorkoutLinks {
   strava: string | null;
   endurain: string | null;
+}
+
+export interface WorkoutTelemetry extends WorkoutRoute {
+  samples: WorkoutSample[];
+  maxBpm?: number | null;
+  warning?: string | null;
+}
+
+export interface EndurainActivity {
+  links: WorkoutLinks;
+  samples: WorkoutSample[];
+  name: string | null;
+  location: string | null;
+  averageBpm: number | null;
+  maxBpm: number | null;
+  elevationGainMeters: number | null;
+  elevationLossMeters: number | null;
+  averageSpeedMps: number | null;
+  maxSpeedMps: number | null;
+  averageCadence: number | null;
+  maxCadence: number | null;
+  averagePowerWatts: number | null;
+  maxPowerWatts: number | null;
+  zones?: { number: number; range: string | null; seconds: number }[];
 }
 
 function endurainUrl(value: string) {
@@ -53,6 +90,7 @@ export function activityLinks(stravaInput: string, endurainInput: string): Worko
 export interface Workout extends WorkoutSplit {
   id?: string | null;
   hasGps?: boolean | null;
+  startTime?: string | null;
   type: string;
   startMinute: number;
   isRun: boolean;

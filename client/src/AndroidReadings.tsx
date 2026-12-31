@@ -64,7 +64,7 @@ export function PhoneReadings({ days, date, preview, save, explore }: Props) {
         <h2><Phone20Regular /> From Android</h2>
         <Button onClick={() => { setError(null); setOpen(true); }}>{entered.length ? 'Edit values' : 'Add values'}</Button>
       </div>
-      <p>Manual · Scores like Readiness, Sleep Score and Cardio Load aren’t shared by the public API.</p>
+      <p>Optional · Enter your phone’s exact scores for comparison. This does not change the automatic estimates.</p>
       {entered.length > 0 && (
         <div className="phone-cards">
           {entered.map(key => {

@@ -9,11 +9,14 @@ interface LinkProps {
   workout: WorkoutEntry;
   endurainBase?: string | null;
   links?: WorkoutLinks;
+  matched?: WorkoutLinks;
   preview: boolean;
   save: (id: string, links: WorkoutLinks) => Promise<void>;
 }
 
-export function ActivityLinks({ workout: { id, date }, endurainBase, links, preview, save }: LinkProps) {
+export function ActivityLinks({ workout: { id, date }, endurainBase, links, matched, preview, save }: LinkProps) {
+  const strava = links?.strava ?? matched?.strava;
+  const endurain = links?.endurain ?? matched?.endurain;
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,9 +39,9 @@ export function ActivityLinks({ workout: { id, date }, endurainBase, links, prev
 
   return (
     <div className="workout-links">
-      {links?.strava && <a href={links.strava} target="_blank" rel="noopener noreferrer">View on Strava <Open16Regular /></a>}
-      {links?.endurain ? (
-        <a href={links.endurain} target="_blank" rel="noopener noreferrer">View on Endurain <Open16Regular /></a>
+      {strava && <a href={strava} target="_blank" rel="noopener noreferrer">View on Strava <Open16Regular /></a>}
+      {endurain ? (
+        <a href={endurain} target="_blank" rel="noopener noreferrer">View on Endurain <Open16Regular /></a>
       ) : endurainBase && (
         <a href={`${endurainBase}/activities?startDate=${date}&endDate=${date}`} target="_blank" rel="noopener noreferrer">
           Find {dateLabel(date)} on Endurain <Open16Regular />
@@ -46,7 +49,7 @@ export function ActivityLinks({ workout: { id, date }, endurainBase, links, prev
       )}
       {id && (
         <button type="button" onClick={() => { setError(null); setOpen(true); }}>
-          <Link20Regular />{links ? 'Edit links' : 'Link Strava or Endurain'}
+          <Link20Regular />{links ? 'Edit links' : matched ? 'Override links' : 'Link Strava or Endurain'}
         </button>
       )}
       <Dialog open={open} onOpenChange={(_, state) => { if (!saving) setOpen(state.open); }}>
@@ -55,8 +58,8 @@ export function ActivityLinks({ workout: { id, date }, endurainBase, links, prev
             <DialogBody>
               <DialogTitle>Link this workout</DialogTitle>
               <DialogContent className="panel-content">
-                <p>Paste the matching activity from your browser. This saves a shortcut, not a second copy of your workout.
-                  No account connection or upload is needed.</p>
+                <p>Paste the matching activity from your browser. A saved link takes priority over automatic matching.
+                  This never uploads your workout.</p>
                 <label>Strava activity URL or ID
                   <input name="strava" defaultValue={links?.strava ?? ''} maxLength={1024} spellCheck={false}
                     placeholder="https://www.strava.com/activities/123" />

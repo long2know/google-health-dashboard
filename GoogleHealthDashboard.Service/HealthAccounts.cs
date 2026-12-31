@@ -22,12 +22,14 @@ internal sealed class HealthAccounts(
     private static bool RetainsCachedScopes(GoogleGrant previous, GoogleGrant next) =>
         previous.Scopes.All(scope => scope == GoogleScopes.Location || next.Scopes.Contains(scope));
 
-    private WorkoutSummary? FindWorkout(HealthAccount account, string id)
+    private (DateOnly Date, WorkoutSummary Workout)? FindWorkout(HealthAccount account, string id)
     {
         if (!WorkoutSummary.IsId(id) || !account.Grant.Scopes.Contains(GoogleScopes.Activity)) return null;
         var today = Today(account.TimeZone);
-        return account.Days.Where(day => day.Date > today.AddDays(-90) && day.Date <= today)
-            .SelectMany(day => day.Workouts ?? []).FirstOrDefault(workout => workout.Id == id);
+        foreach (var day in account.Days)
+            if (day.Date > today.AddDays(-90) && day.Date <= today && day.Workouts?.FirstOrDefault(w => w.Id == id) is { } workout)
+                return (day.Date, workout);
+        return null;
     }
 
     private static Dictionary<string, WorkoutLinks> LinksFor(HealthAccount? account, IEnumerable<HealthDay> days)
@@ -58,29 +60,69 @@ internal sealed class HealthAccounts(
         finally { gate.Release(); }
     }
 
-    internal async Task<WorkoutRoute?> ReadRouteAsync(string owner, string id, CancellationToken ct)
+    internal async Task<bool> SetEndurainAsync(string owner, EndurainConnection? connection, CancellationToken ct)
     {
         var gate = Gate(owner);
         await gate.WaitAsync(ct);
         try
         {
             var account = store.Read(owner);
-            if (account == null || FindWorkout(account, id) is not { } workout) return null;
-            if (workout.HasGps == false) return new([]);
-            if (account.ReconnectRequired || !account.Grant.Scopes.Contains(GoogleScopes.Location))
-                throw new GoogleTokens.ReconnectException();
+            if (account == null) return false;
+            if (connection != null)
+            {
+                if (!account.Grant.Scopes.Contains(GoogleScopes.Activity)) return false;
+                using var client = http.CreateClient("endurain");
+                await new EndurainClient(client).VerifyAsync(connection, ct);
+            }
+            store.Save(owner, account with { Endurain = connection });
+            return true;
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<EndurainActivity?> FindEndurainAsync(string owner, string id, CancellationToken ct)
+    {
+        var account = store.Read(owner);
+        if (account?.Endurain is not { } connection || !EndurainTransport.Allowed(connection.BaseUrl, settings) ||
+            FindWorkout(account, id) is not { } entry) return null;
+        using var client = http.CreateClient("endurain");
+        return await new EndurainClient(client).FindAsync(connection, entry.Workout, entry.Date,
+            account.WorkoutLinks?.GetValueOrDefault(id), ct);
+    }
+
+    internal async Task<object?> ReadGoogleWorkoutAsync(string owner, string id, bool telemetry, CancellationToken ct)
+    {
+        var gate = Gate(owner);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var account = store.Read(owner);
+            if (account == null || FindWorkout(account, id) is not { } entry) return null;
+            var workout = entry.Workout;
+            if (!telemetry && workout.HasGps == false) return new WorkoutRoute([]);
+            if (account.ReconnectRequired) throw new GoogleTokens.ReconnectException();
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
             using var client = http.CreateClient("health");
             if (account.Grant.ExpiresAt > clock.GetUtcNow().AddMinutes(2))
             {
-                try { return await WorkoutRoute.ReadAsync(client, account.Grant.AccessToken, id, timeout.Token); }
+                try { return await Read(account.Grant); }
                 catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Unauthorized) { }
             }
             var refreshed = await RefreshAsync(owner, account, timeout.Token);
-            if (!refreshed.Grant.Scopes.Contains(GoogleScopes.Location)) throw new GoogleTokens.ReconnectException();
-            return await WorkoutRoute.ReadAsync(client, refreshed.Grant.AccessToken, id, timeout.Token);
+            return await Read(refreshed.Grant);
+
+            async Task<object> Read(GoogleGrant grant)
+            {
+                var location = grant.Scopes.Contains(GoogleScopes.Location);
+                if (!grant.Scopes.Contains(GoogleScopes.Activity) || !telemetry && !location)
+                    throw new GoogleTokens.ReconnectException();
+                if (telemetry)
+                    return await new GoogleHealthClient(client).ReadTelemetryAsync(grant.AccessToken, workout,
+                        location, grant.Scopes.Contains(GoogleScopes.Metrics), timeout.Token);
+                return await WorkoutRoute.ReadAsync(client, grant.AccessToken, id, timeout.Token);
+            }
         }
         finally { gate.Release(); }
     }
@@ -107,6 +149,7 @@ internal sealed class HealthAccounts(
             partialSync = account?.SyncHistory?.FirstOrDefault()?.Outcome == "partial",
             syncHistory = account?.SyncHistory ?? [],
             layout = account?.Layout,
+            endurainUrl = account?.Endurain?.BaseUrl,
             androidDays = account?.AndroidDays?.Where(row => row.Date > today.AddDays(-90) && row.Date <= today) ?? [],
             today,
             timeZone = zone,
@@ -134,7 +177,8 @@ internal sealed class HealthAccounts(
                 ? previous with { Grant = grant, Email = user.Email, ReconnectRequired = false, SyncError = null, SyncAction = null }
                 : new HealthAccount(grant, user.Email, zone, [], SyncHistory: previous?.SyncHistory,
                     Layout: previous?.Layout, AndroidDays: previous?.AndroidDays,
-                    WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.WorkoutLinks : null);
+                    WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.WorkoutLinks : null,
+                    Endurain: previous?.Endurain);
             store.Save(user.Owner, account);
             return "connected";
         }
@@ -302,7 +346,8 @@ internal sealed class HealthAccounts(
             ? account with { Grant = grant }
             : new HealthAccount(grant, account.Email, account.TimeZone, [], SyncHistory: account.SyncHistory,
                 Layout: account.Layout, AndroidDays: account.AndroidDays,
-                WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? account.WorkoutLinks : null);
+                WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? account.WorkoutLinks : null,
+                Endurain: account.Endurain);
         // A rotated refresh token must survive even if the following data read fails.
         store.Save(owner, updated);
         return updated;

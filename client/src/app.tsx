@@ -7,15 +7,16 @@ import {
 import {
   ArrowSync20Regular, CheckmarkCircle20Regular, ChevronDown16Regular, Dismiss20Regular,
   Eye20Regular, History20Regular, Info20Regular, LinkDismiss20Regular, ShieldCheckmark20Regular,
-  SignOut20Regular, Warning20Regular,
+  Person20Regular, SignOut20Regular, Warning20Regular,
 } from '@fluentui/react-icons';
 import { consumeConnection, createApi, errorText, initialDashboard } from './api.ts';
 import { AppearanceSwitch, useAppearance } from './Appearance.tsx';
 import { ConnectionPanel, Setup, type Panel } from './Connection.tsx';
 import { connectionState, sampleData, syncLabel, type AndroidReadings, type Dashboard, type HealthData, type Layout } from './health.ts';
 import { Overview } from './Overview.tsx';
-import { RoutePanel } from './WorkoutRoute.tsx';
-import { ActivityLinks } from './ActivityLinks.tsx';
+import { initialLayout } from './dashboard.ts';
+import { Profile } from './Profile.tsx';
+import { WorkoutCard } from './WorkoutCard.tsx';
 import type { WorkoutEntry, WorkoutLinks } from './exercise.ts';
 import './app.css';
 import './dashboard.css';
@@ -68,6 +69,8 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
+  const [profile, setProfile] = useState(false);
+  const [profileVersion, setProfileVersion] = useState(0);
 
   useEffect(() => {
     initial.then(result => {
@@ -121,15 +124,11 @@ function App() {
     }
   }
 
-  function workoutExtras(workout: WorkoutEntry) {
+  function renderWorkout(workout: WorkoutEntry, compact: boolean) {
     const data = sample ?? dashboard!;
     return (
-      <div className="workout-tools">
-        <RoutePanel workout={workout} shared={data.grants.includes('location')} api={sample ? undefined : api}
-          reconnect={() => openPanel('reconnect')} />
-        <ActivityLinks workout={workout} links={workout.id ? data.workoutLinks?.[workout.id] : undefined}
-          endurainBase={data.layout?.endurainBaseUrl} preview={!!sample} save={saveLinks} />
-      </div>
+      <WorkoutCard key={profileVersion} workout={workout} compact={compact} data={data} api={sample ? undefined : api}
+        saveLinks={saveLinks} reconnect={() => openPanel('reconnect')} />
     );
   }
 
@@ -218,6 +217,9 @@ function App() {
                 </MenuTrigger>
                 <MenuPopover>
                   <MenuList>
+                    {access?.linked && (
+                      <MenuItem icon={<Person20Regular />} onClick={() => setProfile(true)}>Profile</MenuItem>
+                    )}
                     {access?.linked && dashboard.configured && (
                       <MenuItem icon={<ArrowSync20Regular />} onClick={() => openPanel('reconnect')}>Reconnect Google Health</MenuItem>
                     )}
@@ -249,7 +251,7 @@ function App() {
             <Notice tone="sample" action={<Button onClick={() => setSample(null)}>Exit preview</Button>}>
               <strong>Sample preview</strong> Fictional readings only. Nothing is synced or saved.
             </Notice>
-            <Overview key="preview" data={sample} saveLayout={saveLayout} saveAndroid={saveAndroid} workoutExtras={workoutExtras} />
+            <Overview key="preview" data={sample} saveLayout={saveLayout} saveAndroid={saveAndroid} renderWorkout={renderWorkout} />
           </>
         ) : (
           <>
@@ -272,12 +274,15 @@ function App() {
                   <Notice tone="info" action={reconnect}>{access.reconnectHint}</Notice>
                 )}
                 <Overview key={dashboard.userName} data={dashboard} controls={status} saveLayout={saveLayout} saveAndroid={saveAndroid}
-                  workoutExtras={workoutExtras}
+                  renderWorkout={renderWorkout}
                   connect={() => openPanel('reconnect')} />
               </>
             ) : (
               <Setup api={api} dashboard={dashboard} openSetup={() => openPanel('setup')}
-                preview={() => setSample(sampleData(dashboard.today, dashboard.timeZone))} />
+                preview={() => {
+                  const sample = sampleData(dashboard.today, dashboard.timeZone);
+                  setSample({ ...sample, layout: { ...initialLayout(sample.grants), previewRoutes: true, workoutMiles: true } });
+                }} />
             )}
           </>
         )}
@@ -286,6 +291,13 @@ function App() {
         <span>For personal tracking, not medical advice.</span>
         {dashboard && <span>Version {dashboard.version}</span>}
       </footer>
+      {profile && dashboard?.signedIn && (
+        <Profile key={dashboard.userName} dashboard={dashboard} api={api} close={() => setProfile(false)}
+          changed={endurainUrl => {
+            setProfileVersion(version => version + 1);
+            setDashboard(current => current && current.userName === dashboard.userName ? { ...current, endurainUrl } : current);
+          }} />
+      )}
       {dashboard && (
         <ConnectionPanel {...dialog} dashboard={dashboard} api={api} close={closePanel}
           disconnect={() => run('disconnect')} deleting={busy === 'disconnect'} deleteError={deleteError} />

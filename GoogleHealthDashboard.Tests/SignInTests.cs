@@ -356,6 +356,59 @@ public sealed class SignInTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ProfileOnlySavesVerifiedKeysAndUsesTheOwnersConnectionForAnOwnedWorkout()
+    {
+        const string site = "https://fitness.example.org";
+        var key = "demo_" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        Task<HttpResponseMessage> Connect(string url, string apiKey) =>
+            Send("api/endurain/connect", HttpMethod.Post, content: JsonContent.Create(new { baseUrl = url, apiKey }));
+        async Task<JsonElement> Read(string id = FakeGoogle.RunId)
+        {
+            var response = await Send("api/workouts/endurain", HttpMethod.Post, content: JsonContent.Create(new { id }));
+            response.EnsureSuccessStatusCode();
+            var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.DoesNotContain(key, result.GetRawText());
+            return result.GetProperty("activity");
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Connect(site, key)).StatusCode);
+        google.IncludeActivity = true;
+        await SignIn("alice");
+        await Dashboard(sync: true);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Connect(site + "?q=x", key)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Connect("http://fitness.example.org", key)).StatusCode);
+        Assert.Equal(0, google.EndurainCalls);
+        google.ExpectedKey = key;
+        Assert.Equal(HttpStatusCode.NoContent, (await Connect(site, key)).StatusCode);
+        Assert.Equal(1, google.EndurainCalls);
+        var rejected = await Connect(site, key + "wrong");
+        Assert.Equal(HttpStatusCode.BadGateway, rejected.StatusCode);
+        Assert.DoesNotContain(key, await rejected.Content.ReadAsStringAsync());
+        var view = await Dashboard(sync: true);
+        Assert.Equal(site, view.GetProperty("endurainUrl").GetString());
+        Assert.DoesNotContain(key, view.GetRawText());
+        Assert.DoesNotContain(key, Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Database)));
+        Assert.Equal(JsonValueKind.Null, (await Read("999")).ValueKind);
+        Assert.Equal(2, google.EndurainCalls);
+        var matched = await Read();
+        Assert.Equal("https://www.strava.com/activities/4832123456789876", matched.GetProperty("links").GetProperty("strava").GetString());
+        Assert.Equal(142, matched.GetProperty("samples")[0].GetProperty("bpm").GetInt32());
+        Assert.Equal(4, google.EndurainCalls);
+        Assert.DoesNotContain("4832123456789876", (await Dashboard()).GetRawText());
+
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("bob");
+        Assert.Equal(JsonValueKind.Null, (await Dashboard(sync: true)).GetProperty("endurainUrl").ValueKind);
+        Assert.Equal(JsonValueKind.Null, (await Read()).ValueKind);
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("alice");
+        Assert.Equal(HttpStatusCode.NoContent, (await Send("api/endurain/disconnect", HttpMethod.Post)).StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await Read()).ValueKind);
+        Assert.Equal(4, google.EndurainCalls);
+        Assert.Equal(JsonValueKind.Null, (await Dashboard()).GetProperty("endurainUrl").ValueKind);
+    }
+
+    [Fact]
     public async Task LayoutSurvivesSyncAndIsPrivateToItsOwner()
     {
         var layout = new DashboardLayout(new() { ["today"] = ["mainSleepMinutes", "sleepEfficiency"] },
@@ -512,6 +565,8 @@ public sealed class SignInTests : IAsyncLifetime
         internal bool IncludeLocation { get; set; }
         internal bool DropLocationOnRefresh { get; set; }
         internal bool RejectFirstExport { get; set; }
+        internal int EndurainCalls { get; private set; }
+        internal string? ExpectedKey { get; set; }
         internal int RouteCount { get; private set; }
         internal const string RunId = "2026443605080188808";
         internal string Tcx { get; set; } = """
@@ -546,6 +601,26 @@ public sealed class SignInTests : IAsyncLifetime
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.RequestUri!.Host == "fitness.example.org")
+            {
+                EndurainCalls++;
+                Assert.Null(request.Headers.Authorization);
+                Assert.Equal(HttpMethod.Get, request.Method);
+                var key = Assert.Single(request.Headers.GetValues("X-API-Key"));
+                Assert.DoesNotContain(key, request.RequestUri.AbsoluteUri);
+                if (key != ExpectedKey)
+                    return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent(key) };
+                if (request.RequestUri.AbsolutePath.EndsWith("/streams"))
+                    return Json(new { offsets_ms = new[] { 0, 5000 }, heart_rate = new[] { 142, 149 } });
+                Assert.Equal("/api/v1/activities", request.RequestUri.AbsolutePath);
+                var run = new
+                {
+                    id = "c6486239-d626-49a7-9c5f-e39ab89f61bd", activity_type = "run", start_time = yesterday.Date.AddHours(8),
+                    total_elapsed_time = 900, strava_activity_id = 4832123456789876L
+                };
+                return Json(new { items = new[] { run }, total = 1 });
+            }
+            Assert.False(request.Headers.Contains("X-API-Key"));
             if (request.RequestUri!.AbsolutePath == "/revoke")
             {
                 Revoked = true;
@@ -606,7 +681,8 @@ public sealed class SignInTests : IAsyncLifetime
                     exercise = new
                     {
                         exerciseType = type, exerciseMetadata = new { hasGps },
-                        interval = new { civilStartTime = new { date, time = new { hours } } }
+                        interval = new { civilStartTime = new { date, time = new { hours } },
+                            startTime = yesterday.Date.AddHours(hours), endTime = yesterday.Date.AddHours(hours).AddMinutes(15) }
                     }
                 };
                 return Json(new { dataPoints = new[] { Workout(RunId, "RUNNING", 8, true), Workout("378", "YOGA", 14, false) } });

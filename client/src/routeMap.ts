@@ -1,15 +1,25 @@
+import type { WorkoutSample } from './exercise.ts';
+import { mileMeters } from './workoutFormat.ts';
+
 type Point = [number, number];
 
-function scaleBar(world: number, centerY: number, width: number) {
+function scaleBar(world: number, centerY: number, width: number, miles: boolean) {
   // Ground resolution at the center latitude of the Mercator view.
   const metersPerPixel = 2 * Math.PI * 6_378_137 / (world * Math.cosh(Math.PI * (1 - 2 * centerY)));
-  const target = Math.min(100, width / 4) * metersPerPixel;
+  const length = Math.min(100, width / 4) * metersPerPixel;
+  const [factor, suffix]: [number, string] = miles ? length < mileMeters / 2 ? [.3048, 'ft'] : [mileMeters, 'mi']
+    : length >= 1000 ? [1000, 'km'] : [1, 'm'];
+  const target = length / factor;
   const unit = 10 ** Math.floor(Math.log10(target));
-  const meters = unit * (target >= 5 * unit ? 5 : target >= 2 * unit ? 2 : 1);
-  return { width: meters / metersPerPixel, label: meters >= 1000 ? `${meters / 1000} km` : `${meters} m` };
+  const amount = unit * (target >= 5 * unit ? 5 : target >= 2 * unit ? 2 : 1);
+  return { width: amount * factor / metersPerPixel, label: `${amount} ${suffix}` };
 }
 
-export function fitRoute(segments: Point[][], width: number, height: number) {
+function northing(lat: number) {
+  return Math.max(0, Math.min(1, .5 - Math.asinh(Math.tan(lat * Math.PI / 180)) / (2 * Math.PI)));
+}
+
+export function fitRoute(segments: Point[][], width: number, height: number, miles = false) {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
   const lines: Point[][] = [];
   let west = Infinity, east = -Infinity, north = Infinity, south = -Infinity;
@@ -25,7 +35,7 @@ export function fitRoute(segments: Point[][], width: number, height: number) {
       let x = (lon + 180) / 360;
       if (previousX != null) x += Math.round(previousX - x);
       previousX = x;
-      const y = Math.max(0, Math.min(1, .5 - Math.asinh(Math.tan(lat * Math.PI / 180)) / (2 * Math.PI)));
+      const y = northing(lat);
       west = Math.min(west, x);
       east = Math.max(east, x);
       north = Math.min(north, y);
@@ -53,8 +63,30 @@ export function fitRoute(segments: Point[][], width: number, height: number) {
   const path = lines.map(line => `M${line.map(project).join(' ')}${line.length === 1 ? 'l0 0' : ''}`).join('');
   return {
     path, start: project(lines[0]![0]!), finish: project(lines.at(-1)!.at(-1)!), gaps: lines.length - 1,
-    width, height, zoom, size, left, top, scale: scaleBar(world, centerY, width),
+    width, height, zoom, size, left, top, scale: scaleBar(world, centerY, width, miles),
   };
+}
+
+export function samplePosition(map: NonNullable<ReturnType<typeof fitRoute>>, sample?: WorkoutSample | null) {
+  if (sample?.latitude == null || sample.longitude == null) return null;
+  const world = map.size * 2 ** map.zoom;
+  const x = (sample.longitude + 180) / 360;
+  const copy = Math.round((map.left + map.width / 2) / world - x);
+  return { x: (x + copy) * world - map.left, y: northing(sample.latitude) * world - map.top };
+}
+
+export function routeSegments(samples: WorkoutSample[]): Point[][] {
+  const segments: Point[][] = [];
+  let current: Point[] = [];
+  for (const sample of samples) {
+    if (sample.latitude == null || sample.longitude == null) {
+      current = [];
+      continue;
+    }
+    current.push([sample.latitude, sample.longitude]);
+    if (current.length === 2) segments.push(current);
+  }
+  return segments;
 }
 
 export function visibleTiles({ width, height, zoom, size, left, top }: NonNullable<ReturnType<typeof fitRoute>>) {

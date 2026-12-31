@@ -3,7 +3,8 @@ namespace GoogleHealthDashboard;
 internal sealed record DashboardLayout(
     Dictionary<string, string[]> Panels, string Primary, double Target,
     int FirstHour, int LastHour, int SleepTarget, double? FoodTarget, double? HeightCm,
-    string[]? WorkoutViews = null, string? EndurainBaseUrl = null)
+    string[]? WorkoutViews = null, string? EndurainBaseUrl = null, bool WorkoutMiles = false,
+    bool PreviewRoutes = false, bool WorkoutStreets = false)
 {
     internal bool IsValid()
     {

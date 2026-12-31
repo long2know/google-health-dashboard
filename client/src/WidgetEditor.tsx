@@ -78,6 +78,21 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
             </label>
           )}
           {shared('workoutCount') && (
+            <div className="workout-preferences">
+              <label><input type="checkbox" checked={layout.workoutMiles ?? false}
+                onChange={event => setLayout({ ...layout, workoutMiles: event.target.checked })} />
+                Show workouts in miles and feet</label>
+              <label><input type="checkbox" checked={layout.previewRoutes ?? false}
+                onChange={event => setLayout({ ...layout, previewRoutes: event.target.checked })} />
+                Load maps on recent workout cards</label>
+              <p>Reads the GPS track and workout measurements for recent cards when you visit this view.</p>
+              <label><input type="checkbox" checked={layout.workoutStreets ?? false}
+                onChange={event => setLayout({ ...layout, workoutStreets: event.target.checked })} />
+                Show streets on workout maps by default</label>
+              <p>Loading streets shares the visible map area, your IP address and this site's origin with OpenStreetMap.</p>
+            </div>
+          )}
+          {shared('workoutCount') && !data.endurainUrl && (
             <details className="widget-settings">
               <summary>Find workouts on Endurain</summary>
               <label className="endurain-address">Endurain web address (optional)
@@ -85,7 +100,7 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
                   maxLength={512} value={layout.endurainBaseUrl ?? ''}
                   onChange={event => setLayout({ ...layout, endurainBaseUrl: event.target.value })} />
               </label>
-              <p>Show a shortcut on every workout. Opening it sends the workout date to your Endurain server to find that day’s activities. Clear the address to remove the shortcuts.</p>
+              <p>Show a shortcut to that day’s activities. For automatic matching and charts, connect an API key under Account → Profile.</p>
             </details>
           )}
           <details className="widget-settings">
