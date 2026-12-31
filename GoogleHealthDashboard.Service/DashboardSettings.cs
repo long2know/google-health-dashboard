@@ -42,13 +42,21 @@ internal sealed class DashboardSettings
         ClientId = Value("Google:ClientId");
         ClientSecret = Value("Google:ClientSecret");
         if (Value("EncryptionKey") is { } encoded)
-        {
-            EncryptionKey = new byte[32];
-            if (!Convert.TryFromBase64String(encoded, EncryptionKey, out var size) || size != EncryptionKey.Length)
-                throw new InvalidOperationException("EncryptionKey must be 32 bytes encoded in base64.");
-        }
+            EncryptionKey = ParseEncryptionKey(encoded);
         SyncMinutes = section.GetValue("SyncMinutes", 60);
         if (SyncMinutes != 0 && SyncMinutes is < 15 or > 1440)
             throw new InvalidOperationException("SyncMinutes must be 0 (manual only) or between 15 and 1440.");
+    }
+
+    private static byte[] ParseEncryptionKey(string encoded)
+    {
+        const int keyBytes = 32;
+        if (encoded.Length == keyBytes * 2 && encoded.All(char.IsAsciiHexDigit))
+            return Convert.FromHexString(encoded);
+
+        var key = new byte[keyBytes];
+        if (Convert.TryFromBase64String(encoded, key, out var written) && written == keyBytes)
+            return key;
+        throw new InvalidOperationException("EncryptionKey must be 32 bytes encoded as 64 hexadecimal characters or Base64.");
     }
 }

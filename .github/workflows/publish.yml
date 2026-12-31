@@ -37,6 +37,8 @@ jobs:
         run: |
           export DOCKER_DATA="$RUNNER_TEMP/dashboard"
           export GOOGLE_HEALTH_DASHBOARD_UID="$(id -u)" GOOGLE_HEALTH_DASHBOARD_GID="$(id -g)"
+          export GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY
+          GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY=$(openssl rand -hex 32)
           mkdir -p "$DOCKER_DATA/google-health-dashboard/data"
           compose=(docker compose --env-file .env.example)
           trap '"${compose[@]}" down' EXIT

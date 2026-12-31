@@ -40,13 +40,15 @@ One **Continue with Google** flow signs in and requests read-only access. Users 
    https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly
    ```
 
-2. Create an OAuth client of type **Web application**. Register the exact public callback, including the mount and no trailing slash:
+2. In [Google Auth Platform → Clients](https://console.cloud.google.com/auth/clients), create or select a **Web application** client. Under **Authorized redirect URIs**, click **Add URI** and enter the exact public callback, including the mount and no trailing slash:
 
    ```text
    https://apps.long2know.com/google-health-dashboard/oauth/google/callback
    ```
 
-3. Set `GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_ID` and `GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET` in `.env`. Generate a key with `openssl rand -base64 32` and assign its output to `GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY`. Keep it stable across container replacements and back it up separately from the database.
+   A client can list multiple exact callback URLs, not wildcards. For independent apps, consider separate Google Cloud projects: [revoking access](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) on disconnect affects that user's grants across all clients in the project.
+
+3. Set `GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_ID` and `GOOGLE_HEALTH_DASHBOARD_GOOGLE_CLIENT_SECRET` in `.env`. For a new installation, run `openssl rand -hex 32` once and assign the 64-character output to `GOOGLE_HEALTH_DASHBOARD_ENCRYPTION_KEY`. Base64 keys from `openssl rand -base64 32` are also supported. Keep an existing key unchanged across upgrades and back it up separately from the database.
 4. Set `GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS=alice@example.org,bob@example.org` for an exact, case-insensitive list of verified addresses, or `GOOGLE_HEALTH_DASHBOARD_ALLOWED_EMAILS=*` for **any eligible Google account**. Blank disables sign-in. An asterisk does not bypass Google's test-user limits or let users view each other's data.
 5. Run `docker compose up -d --wait`. Open the public URL and authorize at least one category. Use **Reconnect Google Health** to change permissions or renew expired access.
 
