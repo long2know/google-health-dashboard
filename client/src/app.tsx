@@ -12,7 +12,7 @@ import {
 import { consumeConnection, createApi, errorText, initialDashboard } from './api.ts';
 import { AppearanceSwitch, useAppearance } from './Appearance.tsx';
 import { ConnectionPanel, Setup, type Panel } from './Connection.tsx';
-import { connectionState, sampleData, syncLabel, type AndroidReadings, type Dashboard, type HealthData, type Layout } from './health.ts';
+import { connectionState, sampleData, syncLabel, type AndroidReadings, type Dashboard, type HealthData, type HistoryProgress, type Layout } from './health.ts';
 import { Overview } from './Overview.tsx';
 import { initialLayout } from './dashboard.ts';
 import { Profile } from './Profile.tsx';
@@ -70,8 +70,9 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
-  const [profile, setProfile] = useState(false);
+  const [profile, setProfile] = useState(connection === 'withings-connected');
   const [profileVersion, setProfileVersion] = useState(0);
+  const [progress, setProgress] = useState<HistoryProgress | null>(null);
 
   useEffect(() => {
     initial.then(result => {
@@ -87,7 +88,10 @@ function App() {
     let failures = 0;
     async function check() {
       try {
-        if (!await api.syncStatus(controller.signal)) {
+        const status = await api.syncStatus(controller.signal);
+        if (controller.signal.aborted) return;
+        if (status.historyProgress) setProgress(status.historyProgress);
+        if (!status.syncRunning) {
           const next = await api.dashboard();
           if (!controller.signal.aborted) {
             setDashboard(next);
@@ -103,7 +107,7 @@ function App() {
       if (!controller.signal.aborted) timer = window.setTimeout(check, failures ? 6000 : 2500);
     }
     timer = window.setTimeout(check, 1000);
-    return () => { controller.abort(); window.clearTimeout(timer); };
+    return () => { controller.abort(); window.clearTimeout(timer); setProgress(null); };
   }, [dashboard?.syncRunning, dashboard?.userName]);
 
   function openPanel(panel: Panel) {
@@ -159,7 +163,7 @@ function App() {
     );
   }
 
-  async function run(action: Action) {
+  async function run(action: Action, options?: Parameters<typeof api.sync>[0]) {
     if (busy) return;
     setBusy(action);
     setError(null);
@@ -176,7 +180,7 @@ function App() {
         if (latest.signedIn) openPanel('history');
         return;
       }
-      setDashboard(await api[action]());
+      setDashboard(action === 'sync' ? await api.sync(options) : await api.disconnect());
       if (action === 'disconnect') {
         closePanel();
         setDeleted(true);
@@ -202,7 +206,9 @@ function App() {
   );
   const status = (
     <div className="sync-controls">
-      <output>{dashboard && syncLabel(dashboard)}</output>
+      <output>{dashboard && syncLabel(dashboard)}
+        {dashboard?.syncRunning && progress && progress.checked < progress.total &&
+          ` · History ${Math.floor(100 * progress.checked / progress.total)}%`}</output>
       <Button disabled={!!busy} icon={<History20Regular />} onClick={() => run('history')} aria-label="Sync history" title="Sync history">
         <span className="sync-caption">Sync history</span>
       </Button>
@@ -292,6 +298,9 @@ function App() {
             {dashboard.syncError && !dashboard.syncRunning && (
               <Notice tone="error" action={syncErrorAction(access?.errorAction, reconnect)}>{dashboard.syncError}</Notice>
             )}
+            {dashboard.withings?.error && !dashboard.syncRunning && (
+              <Notice tone="error" action={<Button onClick={() => setProfile(true)}>Profile</Button>}>{dashboard.withings.error}</Notice>
+            )}
             {access?.linked ? (
               <>
                 {!dashboard.configured ? (
@@ -302,7 +311,7 @@ function App() {
                   <Notice tone="info" action={reconnect}>{access.reconnectHint}</Notice>
                 )}
                 <Overview key={dashboard.userName} data={dashboard} controls={status} saveLayout={saveLayout} saveAndroid={saveAndroid}
-                  renderWorkout={renderWorkout}
+                  renderWorkout={renderWorkout} openHistory={() => run('history')}
                   connect={() => openPanel('reconnect')} />
               </>
             ) : (
@@ -321,6 +330,7 @@ function App() {
       </footer>
       {profile && dashboard?.signedIn && (
         <Profile key={dashboard.userName} dashboard={dashboard} api={api} close={() => setProfile(false)}
+          updateDashboard={setDashboard}
           changed={endurainUrl => {
             setProfileVersion(version => version + 1);
             setDashboard(current => current && current.userName === dashboard.userName ? { ...current, endurainUrl } : current);
@@ -328,6 +338,7 @@ function App() {
       )}
       {dashboard && (
         <ConnectionPanel {...dialog} dashboard={dashboard} api={api} close={closePanel}
+          progress={progress} sync={options => run('sync', options)} busy={!!busy} syncError={error}
           disconnect={() => run('disconnect')} deleting={busy === 'disconnect'} deleteError={deleteError} />
       )}
     </FluentProvider>

@@ -41,6 +41,7 @@ internal static class Program
         services.AddHostedService(provider => provider.GetRequiredService<SyncWorker>());
         RegisterClient(services, "oauth", "https://oauth2.googleapis.com/", settings);
         RegisterClient(services, "health", "https://health.googleapis.com/v4/", settings);
+        RegisterClient(services, "withings", "https://wbsapi.withings.net/", settings);
         services.AddHttpClient("endurain", client =>
         {
             client.Timeout = TimeSpan.FromSeconds(12);
@@ -106,7 +107,7 @@ internal static class Program
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
                 <meta name="robots" content="noindex,nofollow">
-                <title>Google Health Dashboard</title>
+                <title>Health Dashboard</title>
                 <link rel="stylesheet" href="{mount}/app.css">
                 <script type="module" src="{mount}/app.js"></script>
               </head>
@@ -122,12 +123,14 @@ internal static class Program
             var user = DashboardUser.From(context.User, settings);
             return accounts.View(user, syncRunning: user != null && worker.IsRunning(user.Owner));
         });
-        app.MapGet("/api/sync/status", (HttpContext context, SyncWorker worker) =>
+        app.MapGet("/api/sync/status", (HttpContext context, SyncWorker worker, HealthAccounts accounts) =>
         {
             var user = DashboardUser.From(context.User, settings);
-            return new { syncRunning = user != null && worker.IsRunning(user.Owner) };
+            var syncRunning = user != null && worker.IsRunning(user.Owner);
+            return new { syncRunning, historyProgress = syncRunning ? accounts.Progress(user!.Owner) : null };
         });
         app.MapPost("/api/google/connect", GoogleSignIn.Start);
+        WithingsEndpoints.Map(app, settings);
         app.MapPost("/api/workouts/route", (HttpContext context, HealthAccounts accounts, WorkoutRequest request) =>
             GoogleWorkoutAsync(context, accounts, settings, request, false));
         app.MapPost("/api/workouts/telemetry", (HttpContext context, HealthAccounts accounts, WorkoutRequest request) =>
@@ -191,12 +194,17 @@ internal static class Program
             await context.SignOutAsync();
             return Results.Ok();
         });
-        app.MapPost("/api/sync", async Task<IResult> (HttpContext context, HealthAccounts accounts, SyncWorker worker) =>
+        app.MapPost("/api/sync", async Task<IResult> (HttpContext context, HealthAccounts accounts, SyncWorker worker, SyncRequest? request) =>
         {
             var user = DashboardUser.From(context.User, settings);
             if (user == null)
                 return SignInRequired();
-            var run = worker.StartSyncAsync(user.Owner);
+            if (request?.HistoryDays is < HealthAccounts.DefaultDays or > HealthAccounts.MaxDays)
+                return Results.BadRequest(new { error = $"Choose between {HealthAccounts.DefaultDays} and {HealthAccounts.MaxDays} days." });
+            var run = request is { ChangesHistory: true }
+                ? worker.TryStartHistory(user.Owner, request) : worker.StartSyncAsync(user.Owner);
+            if (run == null)
+                return Results.Conflict(new { error = "A sync is already running. Change history after it finishes." });
             if (!run.IsCompleted && context.Request.Headers["Prefer"] != "respond-async")
                 await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(3), context.RequestAborted));
             var pending = !run.IsCompleted;

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Threading.RateLimiting;
 
 namespace GoogleHealthDashboard;
 
@@ -10,11 +11,14 @@ internal static class GoogleRequests
 
     // Only for idempotent Health reads (including rollup POSTs) and refreshes, never consent or revocation.
     internal static async Task<HttpResponseMessage> SendAsync(HttpClient client, Func<HttpRequestMessage> create,
-        CancellationToken ct, Action? retrying = null)
+        CancellationToken ct, Action? retrying = null, RateLimiter? quota = null)
     {
         for (var attempt = 0; ; attempt++)
         {
             ct.ThrowIfCancellationRequested();
+            using var permit = quota == null ? null : await quota.AcquireAsync(1, ct);
+            if (permit is { IsAcquired: false })
+                throw new HttpRequestException("Google Health request limit reached.", null, HttpStatusCode.TooManyRequests);
             var delay = TimeSpan.FromMilliseconds(Random.Shared.Next(350, 700));
             using var request = create();
             try

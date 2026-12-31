@@ -1,19 +1,20 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ChevronLeft20Regular, ChevronRight20Regular, Run24Regular,
+  CalendarLtr20Regular, ChevronLeft20Regular, ChevronRight20Regular, Run24Regular,
 } from '@fluentui/react-icons';
 import { dateLabel, datesEndingOn, reading, type Day } from './health.ts';
 import { recentWorkouts } from './dashboard.ts';
 import { activityName, altitudeLabel, mileMeters, paceLabel, speedLabel, workoutDistance } from './workoutFormat.ts';
 import {
-  calendarMonth, clockLabel, exerciseWeek, workoutPace, workoutsThrough,
+  calendarMonth, clockLabel, exerciseWeek, workoutActivity, workoutCoverage, workoutMonths, workoutPace, workoutPage, workoutsThrough,
   type Workout, type WorkoutEntry, type WorkoutSplit,
 } from './exercise.ts';
 import './exercise.css';
 
 const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const calories = (kcal?: number | null) => kcal == null ? null : `${Math.round(kcal).toLocaleString('en-US')} kcal`;
-const countLabel = (count: number) => `${count} workout${count === 1 ? '' : 's'}`;
+const countLabel = (count: number) => `${number.format(count)} workout${count === 1 ? '' : 's'}`;
+const historyDate = (date: string) => dateLabel(date, { dateStyle: 'medium' });
 
 function duration(seconds?: number | null) {
   if (seconds == null) return null;
@@ -77,11 +78,19 @@ function WeeklyProgress({ history, date, selected, select, miles }: DayPicker & 
   );
 }
 
-function ExerciseCalendar({ history, months, month, changeMonth, selected, select }: DayPicker & {
+function ExerciseCalendar({ history, coveredFrom, date, months, month, changeMonth, selected, select }: DayPicker & {
+  coveredFrom: string | null; date: string;
   history: WorkoutEntry[]; months: string[]; month: string; changeMonth: (month: string) => void;
 }) {
   const index = months.indexOf(month);
+  const year = month.slice(0, 4);
+  const years = [...new Set(months.map(m => m.slice(0, 4)))].reverse();
+  function changeYear(value: string) {
+    const target = value + month.slice(4);
+    changeMonth(target < months[0]! ? months[0]! : target > months.at(-1)! ? months.at(-1)! : target);
+  }
   const { dates, offset } = calendarMonth(month);
+  const monthLabel = dateLabel(dates[0]!, { month: 'long', year: 'numeric' });
   const counts = new Map<string, number>();
   for (const entry of history) {
     if (entry.date.startsWith(month)) counts.set(entry.date, (counts.get(entry.date) ?? 0) + 1);
@@ -95,7 +104,13 @@ function ExerciseCalendar({ history, months, month, changeMonth, selected, selec
       <div className="exercise-month">
         <button type="button" aria-label="Previous month" disabled={index === 0}
           onClick={() => changeMonth(months[index - 1]!)}><ChevronLeft20Regular /></button>
-        <strong aria-live="polite">{dateLabel(dates[0]!, { month: 'long', year: 'numeric' })}</strong>
+        <select aria-label="Calendar month" value={month} onChange={event => changeMonth(event.target.value)}>
+          {months.filter(m => m.startsWith(year)).map(m =>
+            <option key={m} value={m}>{dateLabel(`${m}-01`, { month: 'short' })}</option>)}
+        </select>
+        <select aria-label="Calendar year" value={year} onChange={event => changeYear(event.target.value)}>
+          {years.map(y => <option key={y}>{y}</option>)}
+        </select>
         <button type="button" aria-label="Next month" disabled={index === months.length - 1}
           onClick={() => changeMonth(months[index + 1]!)}><ChevronRight20Regular /></button>
       </div>
@@ -104,16 +119,18 @@ function ExerciseCalendar({ history, months, month, changeMonth, selected, selec
         {Array.from({ length: offset }, (_, i) => <span key={`pad${i}`} />)}
         {dates.map((day, i) => {
           const count = counts.get(day) ?? 0;
-          const label = `${dateLabel(day, { dateStyle: 'full' })}: ${countLabel(count)}`;
+          const outside = !count && (!coveredFrom || day < coveredFrom || day > date);
+          const label = `${dateLabel(day, { dateStyle: 'full' })}: ${outside ? 'Outside available history' : countLabel(count)}`;
           return (
             <button type="button" key={day} aria-label={label} title={label} aria-pressed={selected === day}
-              disabled={!count} onClick={() => select(day)}>
+              disabled={!count} data-outside={outside} onClick={() => select(day)}>
               {i + 1}
             </button>
           );
         })}
       </div>
-      <p>{counts.size ? 'Select a marked day to see its workouts.' : 'No workouts recorded this month.'}</p>
+      <p aria-live="polite">{counts.size ? `Select a marked day in ${monthLabel} to see its workouts.` :
+        `No saved workouts in ${monthLabel}.`}</p>
     </section>
   );
 }
@@ -182,34 +199,70 @@ export function Measurements({ workout: w, miles }: { workout: Workout; miles: b
 }
 
 export type RenderWorkout = (w: WorkoutEntry, compact: boolean) => ReactNode;
-type ExerciseProps = { days: Day[]; date: string; miles: boolean; renderWorkout: RenderWorkout };
+type ExerciseProps = { days: Day[]; date: string; earliest?: string; miles: boolean; renderWorkout: RenderWorkout };
 
-function WorkoutRows({ workouts, date, renderWorkout, compact = false }: {
-  workouts: WorkoutEntry[]; date: string; renderWorkout: RenderWorkout; compact?: boolean;
+function HistorySummary({ coverage, date, shown }: {
+  coverage: ReturnType<typeof workoutCoverage>; date: string; shown?: number;
 }) {
-  if (!workouts.length) return <p>No workouts recorded through {dateLabel(date)}.</p>;
+  const { start, coveredFrom, total } = coverage;
+  if (!start) return null;
+  return (
+    <p className="exercise-coverage">
+      {total > 0 && <strong>{shown == null ? countLabel(total) : `Latest ${shown} of ${countLabel(total)}`}</strong>}
+      {coveredFrom ? <span>Coverage: {coveredFrom !== date && `${historyDate(coveredFrom)} – `}{historyDate(date)}</span>
+        : <span>Through {historyDate(date)}</span>}
+      {start !== coveredFrom && <span>Oldest saved workout: {historyDate(start)}</span>}
+    </p>
+  );
+}
+
+function WorkoutRows({ workouts, date, renderWorkout, compact = false, viewDay, filtered }: {
+  workouts: WorkoutEntry[]; date: string; renderWorkout: RenderWorkout; compact?: boolean;
+  viewDay?: (date: string) => void; filtered?: boolean;
+}) {
+  if (!workouts.length) return (
+    <output className="exercise-matches">
+      {filtered ? 'No workouts match these filters.' : `No saved workouts through ${historyDate(date)}.`}
+    </output>
+  );
   return (
     <div className={compact ? 'workout-list' : 'workout-gallery'}>
-      {workouts.map((w, i) => (
-        <Fragment key={w.id ?? `${w.date}-${w.startMinute}-${w.type}-${i}`}>{renderWorkout(w, compact)}</Fragment>
-      ))}
+      {workouts.map((w, i) => {
+        const year = w.date.slice(0, 4);
+        const label = viewDay ? `View workouts on ${historyDate(w.date)}` : undefined;
+        return (
+          <Fragment key={w.id ?? `${w.date}-${w.startMinute}-${w.type}-${i}`}>
+            {viewDay && workouts[i - 1]?.date.slice(0, 4) !== year && <h3 className="exercise-year">{year}</h3>}
+            {viewDay ? (
+              <div className="exercise-entry">
+                {renderWorkout(w, compact)}
+                <button type="button" className="exercise-view-day" title={label} aria-label={label} onClick={() => viewDay(w.date)}>
+                  <CalendarLtr20Regular /><span>View day</span>
+                </button>
+              </div>
+            ) : renderWorkout(w, compact)}
+          </Fragment>
+        );
+      })}
     </div>
   );
 }
 
-export function RecentWorkouts({ days, date, miles, renderWorkout, openLog }: ExerciseProps & { openLog: () => void }) {
-  const { latest, week } = recentWorkouts(days, date);
-  const summary = week.workoutCount
-    ? [`7 days through ${dateLabel(date)}`, countLabel(week.workoutCount), weekTime(week.workoutMinutes),
-      workoutDistance(week.workoutDistanceMeters, miles)].filter(Boolean).join(' · ')
-    : `Latest sessions through ${dateLabel(date)}`;
+export function RecentWorkouts({ days, date, earliest, miles, renderWorkout, openLog }: ExerciseProps & { openLog: () => void }) {
+  const { latest, week, coverage } = useMemo(() => ({
+    ...recentWorkouts(days, date), coverage: workoutCoverage(days, date, earliest),
+  }), [days, date, earliest]);
   return (
     <div className="exercise-panel">
       <section className="exercise-card exercise-log exercise-widget" aria-label="Recent workouts">
         <div className="exercise-heading">
           <div>
             <h2>Recent workouts</h2>
-            {latest.length > 0 && <p>{summary}</p>}
+            <HistorySummary coverage={coverage} date={date} shown={latest.length} />
+            {week.workoutCount != null && <p>{[
+              `7 days through ${historyDate(date)}`, countLabel(week.workoutCount), weekTime(week.workoutMinutes),
+              workoutDistance(week.workoutDistanceMeters, miles),
+            ].filter(Boolean).join(' · ')}</p>}
           </div>
           <div className="exercise-controls">
             <button type="button" onClick={openLog}>View all in Fitness <ChevronRight20Regular /></button>
@@ -221,63 +274,133 @@ export function RecentWorkouts({ days, date, miles, renderWorkout, openLog }: Ex
   );
 }
 
-const group = (workout: Workout) => workout.isRun ? 'RUNNING' : workout.type;
+function WorkoutFilters({ types, periods, activity, period, change }: {
+  types: string[]; periods: string[]; activity: string; period: string;
+  change: (period: string, activity: string) => void;
+}) {
+  const years = [...new Set(periods.map(p => p.slice(0, 4)))];
+  const year = period.slice(0, 4);
+  return (
+    <div className="exercise-controls exercise-filters">
+      {types.length > 1 && (
+        <select aria-label="Filter workouts by activity" value={activity} onChange={e => change(period, e.target.value)}>
+          <option value="">All activities</option>
+          {types.map(type => <option key={type} value={type}>{activityName(type)}</option>)}
+        </select>
+      )}
+      {years.length > 1 && (
+        <select aria-label="Filter workouts by year" value={year} onChange={e => change(e.target.value, activity)}>
+          <option value="">All years</option>
+          {years.map(y => <option key={y}>{y}</option>)}
+        </select>
+      )}
+      {periods.length > 1 && (year || years.length === 1) && (
+        <select aria-label="Filter workouts by month" value={period} onChange={e => change(e.target.value, activity)}>
+          <option value={years.length === 1 ? '' : year}>All months</option>
+          {periods.filter(p => p.startsWith(year)).map(p =>
+            <option key={p} value={p}>{dateLabel(`${p}-01`, { month: 'long' })}</option>)}
+        </select>
+      )}
+      {(period || activity) && <button type="button" onClick={() => change('', '')}>Clear filters</button>}
+    </div>
+  );
+}
 
 function focusLog(heading: HTMLHeadingElement | null) {
   heading?.focus({ preventScroll: true });
   heading?.scrollIntoView({ block: 'start' });
 }
 
-export function ExercisePanel({ days, date, miles, renderWorkout, jumpToLog = false }: ExerciseProps & { jumpToLog?: boolean }) {
-  const history = workoutsThrough(days, date);
-  const months = [...new Set([date.slice(0, 7), ...days.filter(d => d.date <= date).map(d => d.date.slice(0, 7))])].sort();
-  const [month, setMonth] = useState('');
-  const [selected, setSelected] = useState<string | null>(null);
+export function ExercisePanel({ days, date, earliest, miles, renderWorkout, jumpToLog = false }: ExerciseProps & { jumpToLog?: boolean }) {
+  const { history, coverage, months, types, periods } = useMemo(() => {
+    const history = workoutsThrough(days, date);
+    const coverage = workoutCoverage(days, date, earliest);
+    const types = [...new Set(history.map(workoutActivity))].sort();
+    const periods = [...new Set(history.map(w => w.date.slice(0, 7)))];
+    return { history, coverage, months: workoutMonths(coverage.start, date), types, periods };
+  }, [days, date, earliest]);
   const [all, setAll] = useState(jumpToLog);
-  const [activity, setActivity] = useState('');
+  const initial = { date, month: date.slice(0, 7), day: '', dayPage: 1, period: '', activity: '', page: 1 };
+  const [saved, setSaved] = useState(initial);
+  const view = saved.date === date ? saved : initial;
+  const update = (next: Partial<typeof view>) => setSaved({ ...view, ...next });
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (jumpToLog) focusLog(heading.current);
   }, [jumpToLog]);
-  const types = [...new Set(history.map(group))].sort();
-  const active = selected && history.some(w => w.date === selected) ? selected : null;
-  const filter = types.includes(activity) ? activity : '';
-  const visible = active ? history.filter(w => w.date === active)
-    : all ? history.filter(w => !filter || group(w) === filter) : history.slice(0, 4);
-  function select(day: string) {
-    setMonth(day.slice(0, 7));
-    setSelected(active === day ? null : day);
-    if (heading.current && heading.current.getBoundingClientRect().top > window.innerHeight - 150) {
-      focusLog(heading.current);
-    }
+  const active = view.day && history.some(w => w.date === view.day) ? view.day : null;
+  const activity = types.includes(view.activity) ? view.activity : '';
+  const period = periods.some(p => p.startsWith(view.period)) ? view.period : '';
+  const results = workoutPage(history, active ? { period: active, page: view.dayPage } : { period, activity, page: view.page });
+  const compact = all || !!active;
+  const visible = compact ? results.workouts : history.slice(0, 4);
+  function select(day: string, fromList = false) {
+    update({ month: day.slice(0, 7), day: active === day ? '' : day, dayPage: 1 });
+    const top = heading.current?.getBoundingClientRect().top;
+    if (fromList || (top != null && (top < 0 || top > window.innerHeight - 150))) focusLog(heading.current);
+  }
+  function showList(showAll: boolean) {
+    setAll(showAll);
+    setSaved(showAll ? { ...view, day: '' } : initial);
+    heading.current?.focus({ preventScroll: true });
+  }
+  function filter(nextPeriod: string, nextActivity: string) {
+    const target = nextPeriod && periods.find(p => p.startsWith(nextPeriod));
+    update({ period: nextPeriod, activity: nextActivity, page: 1, month: nextPeriod === period ? view.month : target || initial.month });
+  }
+  function goToPage(page: number) {
+    update(active ? { dayPage: page } : { page });
+    focusLog(heading.current);
   }
   return (
     <section className="exercise-panel" aria-label="Fitness">
       <div className="exercise-overview">
         <WeeklyProgress history={history} date={date} selected={active} select={select} miles={miles} />
-        <ExerciseCalendar history={history} months={months} month={months.includes(month) ? month : months.at(-1)!}
-          changeMonth={value => { setMonth(value); setSelected(null); }} selected={active} select={select} />
+        <ExerciseCalendar history={history} coveredFrom={coverage.coveredFrom} date={date} months={months}
+          month={months.includes(view.month) ? view.month : initial.month}
+          changeMonth={month => update({ month, day: '' })} selected={active} select={select} />
       </div>
       <section className="exercise-card exercise-log">
         <div className="exercise-heading">
-          <h2 tabIndex={-1} ref={heading} aria-live="polite">
-            {active ? `Workouts · ${dateLabel(active)}` : all ? 'All workouts' : 'Recent workouts'}
-          </h2>
+          <div>
+            <h2 tabIndex={-1} ref={heading} aria-live="polite">
+              {active ? `Workouts · ${historyDate(active)}` : all ? 'All workouts' : 'Recent workouts'}
+            </h2>
+            {active ? <p>{countLabel(results.total)}</p> :
+              <HistorySummary coverage={coverage} date={date} shown={all ? undefined : visible.length} />}
+          </div>
           {history.length > 0 && (
             <div className="exercise-controls">
-              {all && !active && types.length > 1 && (
-                <select aria-label="Filter workouts by activity" value={filter} onChange={e => setActivity(e.target.value)}>
-                  <option value="">All activities</option>
-                  {types.map(type => <option key={type} value={type}>{activityName(type)}</option>)}
-                </select>
+              {(!all || active) && (
+                <button type="button" onClick={() => showList(true)}>
+                  {all ? 'Back to results' : `All workouts (${number.format(history.length)})`}
+                </button>
               )}
-              <button type="button" onClick={() => { setSelected(null); setAll(!all && !active); setActivity(''); }}>
-                {all || active ? 'Recent workouts' : `All workouts (${history.length})`}
-              </button>
+              {compact && <button type="button" onClick={() => showList(false)}>Recent workouts</button>}
             </div>
           )}
         </div>
-        <WorkoutRows workouts={visible} date={date} renderWorkout={renderWorkout} compact={!!all || !!active} />
+        {all && !active && <WorkoutFilters types={types} periods={periods} period={period} activity={activity} change={filter} />}
+        {compact && results.total > 0 && (results.pages > 1 || (!active && (period || activity))) && (
+          <output className="exercise-matches">
+            {results.pages > 1
+              ? `Showing ${number.format(results.offset + 1)}–${number.format(results.offset + visible.length)} of ${countLabel(results.total)}`
+              : `${countLabel(results.total)} found`}
+          </output>
+        )}
+        <WorkoutRows workouts={visible} date={date} renderWorkout={renderWorkout} compact={compact}
+          filtered={!!(period || activity)} viewDay={all && !active ? day => select(day, true) : undefined} />
+        {compact && results.pages > 1 && (
+          <nav className="exercise-controls exercise-pager" aria-label="Workout pages">
+            <button type="button" disabled={results.page === 1} onClick={() => goToPage(results.page - 1)}>
+              <ChevronLeft20Regular />Newer
+            </button>
+            <span>Page {results.page} of {results.pages}</span>
+            <button type="button" disabled={results.page === results.pages} onClick={() => goToPage(results.page + 1)}>
+              Older<ChevronRight20Regular />
+            </button>
+          </nav>
+        )}
       </section>
     </section>
   );

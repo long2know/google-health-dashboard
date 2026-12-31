@@ -26,7 +26,7 @@ export function PhoneReadings({ days, date, preview, save, explore, open, setOpe
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const day = days.find(row => row.date === date);
-  const entered = keys.filter(key => day?.[key] != null);
+  const entered = keys.filter(key => day?.manual?.[key] != null);
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
   const monday = offsetDate(date, -((weekday + 6) % 7));
   const week = days.filter(row => row.date >= monday && row.date <= date);
@@ -101,7 +101,7 @@ export function PhoneReadings({ days, date, preview, save, explore, open, setOpe
                           <input name={key} type="number" min={unit === 'mmHg' ? 1 : 0}
                             max={score ? 100 : unit === 'mmHg' ? 500 : key === 'sleepNeedMinutes' ? 1440 :
                               key === 'sleepDebtMinutes' ? 43200 : key.toLowerCase().includes('load') ? 100000 : 1000}
-                            step={unit === 'kg' || unit === 'cm' ? .1 : 1} defaultValue={day?.[key] ?? ''} />
+                            step={unit === 'kg' || unit === 'cm' ? .1 : 1} defaultValue={day?.manual?.[key] ?? ''} />
                         </label>;
                       })}
                     </div>

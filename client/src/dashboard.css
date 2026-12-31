@@ -134,6 +134,9 @@
 }
 .dashboard-sections .exercise-panel { margin-block: 0; }
 .dashboard-sections:not(:empty) { display: grid; gap: 20px; margin-top: 22px; grid-template-columns: minmax(0, 1fr); }
+.workout-history { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.workout-history p { font-size: 13px; }
+.workout-history .fui-Button { color: var(--teal); }
 .trend-head { flex-wrap: wrap; }
 .trend-head .range-switch { flex-shrink: 0; }
 .range-switch button { white-space: nowrap; }
@@ -252,6 +255,7 @@
   .widget-editor .fui-DialogActions { gap: 6px; }
 }
 @media (max-width: 380px) {
+  .range-switch:has(button:nth-child(4)) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric-head h2 { font-size: 16px; }
   .metric-head .fui-Button { padding-inline: 7px; }
   .metric-head .edit-widgets .fui-Button__icon { display: none; }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  chartDays, goalProgress, hasWorkoutWidget, initialLayout, matchingMetrics, offsetDate, panelKeys, recentWorkouts,
+  chartDays, dashboardWindow, goalProgress, hasWorkoutWidget, initialLayout, matchingMetrics, offsetDate, panelKeys, recentWorkouts,
   scoreBand, setWorkoutWidget,
 } from '../src/dashboard.ts';
 import { sleepInterruptions } from '../src/sleep.ts';
@@ -19,6 +19,7 @@ const data: HealthData = {
 test('daily derivations use only past height, matched body readings and recorded goal hours', () => {
   const layout = initialLayout(data.grants);
   const days = chartDays(data, layout);
+  assert.equal(days.length, 90);
   assert.equal(days.at(-3)?.bmi, null);
   assert.equal(days.at(-3)?.activeHours, null);
   assert.equal(days.at(-3)?.sleepShortfall, 60);
@@ -29,6 +30,53 @@ test('daily derivations use only past height, matched body readings and recorded
   assert.equal(days.at(-1)?.bmi, 20);
   assert.equal(days.at(-1)?.leanMassKg, 60);
   assert.equal(chartDays(data, { ...layout, heightCm: 100 }).at(-3)?.bmi, 70);
+});
+
+test('retained days preserve older workouts, manual values and past height despite partial exercise coverage', () => {
+  const workout = { type: 'RUNNING', isRun: true, startMinute: 400, activeSeconds: 300 };
+  const calendar = chartDays({
+    ...data, historyDays: 733, exerciseFrom: '2026-02-28',
+    days: [...data.days, { date: '2024-02-29', heightCm: 200, workouts: [workout] }],
+    androidDays: [{ date: '2024-03-01', values: { readiness: 0 } }],
+  }, initialLayout(data.grants));
+  assert.equal(calendar[0]?.date, '2024-02-29');
+  assert.equal(calendar[1]?.readiness, 0);
+  assert.equal(calendar[2]?.activeHours, null);
+  assert.equal(calendar.at(-3)?.bmi, 17.5);
+  assert.equal(recentWorkouts(calendar, data.today).latest[0]?.date, '2024-02-29');
+});
+
+test('dashboard date navigation bounds daily and annual windows without leaking later readings', () => {
+  const calendar = chartDays({ ...data, historyDays: 733 }, initialLayout(data.grants));
+  const { days, trendDays } = dashboardWindow(calendar, '2025-03-01');
+  assert.equal(days[0]?.date, '2024-12-02');
+  assert.equal(trendDays[0]?.date, '2024-03-02');
+  assert.equal(days.at(-1)?.date, '2025-03-01');
+  assert.equal(trendDays.at(-1)?.date, '2025-03-01');
+  assert.equal(dashboardWindow(calendar, '2024-02-29').days.length, 1);
+  assert.equal(dashboardWindow(calendar, '2024-02-28').days.at(-1)?.date, data.today);
+});
+
+test('latest paired Withings pressure is independent of scale times, water intake and manual overrides', () => {
+  const base = { systolic: null, diastolic: null, boneMassKg: null, bodyWaterKg: null };
+  const withings = [
+    { ...base, at: '2026-03-02T06:00:00Z', systolic: 125, diastolic: 80 },
+    { ...base, at: '2026-03-02T07:00:00Z', systolic: 118, diastolic: 74 },
+    { ...base, at: '2026-03-02T08:00:00Z', systolic: 111 },
+    { ...base, at: '2026-03-02T09:00:00Z', boneMassKg: 2.95, bodyWaterKg: 40 },
+  ];
+  const imported = { ...data, days: [{ date: data.today, withings, waterMl: 350 }] };
+  const layout = initialLayout(data.grants);
+  const result = chartDays(imported, layout).at(-1)!;
+  assert.deepEqual([result.systolic, result.diastolic, result.boneMassKg, result.bodyWaterKg, result.waterMl],
+    [118, 74, 2.95, 40, 350]);
+  assert.equal(result.manual, undefined);
+  const entered = { systolic: 116, diastolic: 72 };
+  const override = chartDays({ ...imported, androidDays: [{ date: data.today, values: entered }] }, layout).at(-1)!;
+  assert.equal(override.systolic, 116);
+  assert.equal(override.bodyWaterKg, 40);
+  assert.deepEqual(override.manual, entered);
+  assert.deepEqual(override.withings, withings);
 });
 
 test('custom cards keep their order and search recognizes Android metric vocabulary', () => {

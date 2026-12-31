@@ -1,15 +1,18 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
+using System.Threading.RateLimiting;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 namespace GoogleHealthDashboard;
 
-internal sealed class HealthAccounts(
+internal sealed partial class HealthAccounts(
     AccountStore store, GoogleTokens tokens, IHttpClientFactory http, DashboardSettings settings, TimeProvider clock,
     ILogger<HealthAccounts> logger)
 {
     private const int HistoryLimit = 20;
+    internal const int DefaultDays = 90;
+    internal const int MaxDays = 7300;
     internal static readonly string Version = typeof(HealthAccounts).Assembly.GetName().Version!.ToString(3);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> locks = new(StringComparer.Ordinal);
 
@@ -17,6 +20,25 @@ internal sealed class HealthAccounts(
 
     private DateOnly Today(string zone) => DateOnly.FromDateTime(
         TimeZoneInfo.ConvertTime(clock.GetUtcNow(), TimeZoneInfo.FindSystemTimeZoneById(zone)).DateTime);
+
+    internal sealed record HistoryProgress(int Checked, int Total, int WorkoutDays, int CompleteStreams, int Streams);
+
+    internal HistoryProgress? Progress(string owner)
+    {
+        var account = store.ReadMetadata(owner);
+        return account == null ? null : Progress(account, Today(account.TimeZone));
+    }
+
+    private static HistoryProgress? Progress(HealthAccount? account, DateOnly today)
+    {
+        if (account?.Coverage is not { Count: > 0 } coverage) return null;
+        var oldest = today.DayNumber + 1 - account.HistoryDays;
+        int Checked(SyncRange[] ranges) => ranges.Sum(range => Math.Max(0,
+            Math.Min(range.Through.DayNumber, today.DayNumber) - Math.Max(range.From.DayNumber, oldest) + 1));
+        var counts = coverage.Values.Select(Checked).ToArray();
+        return new(counts.Sum(), account.HistoryDays * counts.Length,
+            Checked(coverage.GetValueOrDefault("exercise") ?? []), counts.Count(n => n == account.HistoryDays), counts.Length);
+    }
 
     // Location only authorizes live TCX downloads. No cached readings depend on it.
     private static bool RetainsCachedScopes(GoogleGrant previous, GoogleGrant next) =>
@@ -26,8 +48,9 @@ internal sealed class HealthAccounts(
     {
         if (!WorkoutSummary.IsId(id) || !account.Grant.Scopes.Contains(GoogleScopes.Activity)) return null;
         var today = Today(account.TimeZone);
+        var oldest = today.AddDays(1 - account.HistoryDays);
         foreach (var day in account.Days)
-            if (day.Date > today.AddDays(-90) && day.Date <= today && day.Workouts?.FirstOrDefault(w => w.Id == id) is { } workout)
+            if (day.Date >= oldest && day.Date <= today && day.Workouts?.FirstOrDefault(w => w.Id == id) is { } workout)
                 return (day.Date, workout);
         return null;
     }
@@ -54,7 +77,7 @@ internal sealed class HealthAccounts(
             var updated = LinksFor(account, account.Days);
             if (links.Strava == null && links.Endurain == null) updated.Remove(id);
             else updated[id] = links;
-            store.Save(owner, account with { WorkoutLinks = updated });
+            store.SaveMetadata(owner, account with { WorkoutLinks = updated });
             return true;
         }
         finally { gate.Release(); }
@@ -66,7 +89,7 @@ internal sealed class HealthAccounts(
         await gate.WaitAsync(ct);
         try
         {
-            var account = store.Read(owner);
+            var account = store.ReadMetadata(owner);
             if (account == null) return false;
             if (connection != null)
             {
@@ -74,7 +97,7 @@ internal sealed class HealthAccounts(
                 using var client = http.CreateClient("endurain");
                 await new EndurainClient(client).VerifyAsync(connection, ct);
             }
-            store.Save(owner, account with { Endurain = connection });
+            store.SaveMetadata(owner, account with { Endurain = connection });
             return true;
         }
         finally { gate.Release(); }
@@ -132,7 +155,10 @@ internal sealed class HealthAccounts(
         var account = user == null ? null : store.Read(user.Owner);
         var zone = account?.TimeZone ?? "UTC";
         var today = Today(zone);
-        var days = account?.Days.Where(day => day.Date > today.AddDays(-90) && day.Date <= today).ToArray() ?? [];
+        var historyDays = account?.HistoryDays ?? DefaultDays;
+        var oldest = today.AddDays(1 - historyDays);
+        var days = account?.Days.Where(day => day.Date >= oldest && day.Date <= today).ToArray() ?? [];
+        var exercise = account?.Coverage?.GetValueOrDefault("exercise")?.LastOrDefault();
         return new
         {
             signedIn = user != null,
@@ -149,9 +175,14 @@ internal sealed class HealthAccounts(
             partialSync = account?.SyncHistory?.FirstOrDefault()?.Outcome == "partial",
             syncRunning = account != null && syncRunning,
             syncHistory = account?.SyncHistory ?? [],
+            historyDays,
+            exerciseFrom = exercise?.Through >= oldest ? (exercise.From < oldest ? oldest : exercise.From) : (DateOnly?)null,
+            exerciseThrough = exercise?.Through >= oldest ? exercise.Through : (DateOnly?)null,
+            historyProgress = Progress(account, today),
+            withings = WithingsView(account?.Withings),
             layout = account?.Layout,
             endurainUrl = account?.Endurain?.BaseUrl,
-            androidDays = account?.AndroidDays?.Where(row => row.Date > today.AddDays(-90) && row.Date <= today) ?? [],
+            androidDays = account?.AndroidDays?.Where(row => row.Date >= oldest && row.Date <= today) ?? [],
             today,
             timeZone = zone,
             days,
@@ -165,7 +196,7 @@ internal sealed class HealthAccounts(
         await gate.WaitAsync(ct);
         try
         {
-            var previous = store.Read(user.Owner);
+            var previous = store.ReadMetadata(user.Owner);
             if (GoogleTokens.ReadScopes(message.Scope).Length == 0)
             {
                 store.Delete(user.Owner);
@@ -174,13 +205,17 @@ internal sealed class HealthAccounts(
             var grant = tokens.FromSignIn(message, previous is { ReconnectRequired: false } ? previous.Grant : null);
             if (grant == null)
                 return "expired";
-            var account = previous != null && previous.TimeZone == zone && RetainsCachedScopes(previous.Grant, grant)
-                ? previous with { Grant = grant, Email = user.Email, ReconnectRequired = false, SyncError = null, SyncAction = null }
-                : new HealthAccount(grant, user.Email, zone, [], SyncHistory: previous?.SyncHistory,
+            if (previous != null && previous.TimeZone == zone && RetainsCachedScopes(previous.Grant, grant))
+                store.SaveMetadata(user.Owner, previous with
+                {
+                    Grant = grant, Email = user.Email, ReconnectRequired = false, SyncError = null, SyncAction = null
+                });
+            else
+                store.Save(user.Owner, new HealthAccount(grant, user.Email, zone, [], SyncHistory: previous?.SyncHistory,
                     Layout: previous?.Layout, AndroidDays: previous?.AndroidDays,
                     WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.WorkoutLinks : null,
-                    Endurain: previous?.Endurain);
-            store.Save(user.Owner, account);
+                    Endurain: previous?.Endurain, HistoryDays: previous?.HistoryDays ?? DefaultDays,
+                    Withings: previous?.Withings?.ResetHistory()));
             return "connected";
         }
         finally { gate.Release(); }
@@ -192,17 +227,18 @@ internal sealed class HealthAccounts(
         await gate.WaitAsync(ct);
         try
         {
-            var account = store.Read(owner);
+            var account = store.ReadMetadata(owner);
             if (account == null) return false;
             if (readings != null)
             {
                 var today = Today(account.TimeZone);
-                if (readings.Date <= today.AddDays(-90) || readings.Date > today) return false;
-                var entries = (account.AndroidDays ?? []).Where(row => row.Date != readings.Date && row.Date > today.AddDays(-90)).ToList();
+                var oldest = today.AddDays(1 - account.HistoryDays);
+                if (readings.Date < oldest || readings.Date > today) return false;
+                var entries = (account.AndroidDays ?? []).Where(row => row.Date != readings.Date && row.Date >= oldest).ToList();
                 if (readings.Values.Count > 0) entries.Add(readings);
                 account = account with { AndroidDays = entries };
             }
-            store.Save(owner, account with { Layout = layout ?? account.Layout });
+            store.SaveMetadata(owner, account with { Layout = layout ?? account.Layout });
             return true;
         }
         finally { gate.Release(); }
@@ -214,10 +250,11 @@ internal sealed class HealthAccounts(
         await gate.WaitAsync(ct);
         try
         {
-            var account = store.Read(owner);
+            var account = store.ReadMetadata(owner);
             if (account == null)
                 return true;
             store.Delete(owner);
+            await RevokeWithingsAsync(account.Withings);
             var revoked = await tokens.RevokeAsync(account.Grant.RefreshToken);
             if (!revoked)
                 logger.LogWarning("Google authorization revocation failed after local data deletion.");
@@ -226,64 +263,63 @@ internal sealed class HealthAccounts(
         finally { gate.Release(); }
     }
 
-    internal async Task SyncAsync(string owner, bool scheduled, CancellationToken ct)
+    internal async Task SyncAsync(string owner, bool scheduled, CancellationToken ct, SyncRequest? request = null)
     {
         var gate = Gate(owner);
         await gate.WaitAsync(ct);
         try
         {
-            var account = store.Read(owner);
+            var account = store.ReadMetadata(owner);
             if (account == null || account.ReconnectRequired || !settings.Allows(account.Email))
                 return;
             var now = clock.GetUtcNow();
             if (scheduled && (settings.SyncMinutes == 0 || account.LastAttempt > now.AddMinutes(-settings.SyncMinutes)))
                 return;
             var started = clock.GetTimestamp();
+            if (request is { ChangesHistory: true })
+            {
+                var coverage = account.Coverage?.ToDictionary();
+                if (request.RecheckWorkouts) coverage?.Remove("exercise");
+                account = account with
+                {
+                    HistoryDays = Math.Max(account.HistoryDays, request.HistoryDays ?? DefaultDays),
+                    Coverage = coverage
+                };
+                store.SaveMetadata(owner, account);
+            }
+            var today = Today(account.TimeZone);
+            var history = new SyncRange(today.AddDays(1 - account.HistoryDays), today);
             var issues = new List<SyncIssue>();
+            var failures = new List<GoogleHealthAccessException>();
             var outcome = "failed";
             var refreshing = false;
             var superseded = false;
             var retries = 0;
-            int? windowDays = null, completed = null;
+            var completed = new HashSet<string>(StringComparer.Ordinal);
+            var historicalDates = new HashSet<DateOnly>();
+            int? windowDays = null;
             void Retrying() => Interlocked.Increment(ref retries);
             using var client = http.CreateClient("health");
-            var reader = new GoogleHealthClient(client, Retrying);
+            using var quota = new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
+            {
+                TokenLimit = 100, TokensPerPeriod = 3, ReplenishmentPeriod = TimeSpan.FromSeconds(1),
+                QueueLimit = 3, QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+            });
+            var reader = new GoogleHealthClient(client, Retrying, quota);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(settings.SyncTimeoutSeconds));
             try
             {
-                var renewed = account.Grant.ExpiresAt <= now.AddMinutes(2);
-                if (renewed)
-                    await RenewAsync();
-                HealthRead read;
-                try
-                {
-                    read = await FetchAsync();
-                }
-                catch (HttpRequestException e) when (!superseded && !renewed && e.StatusCode == HttpStatusCode.Unauthorized)
-                {
-                    await RenewAsync();
-                    read = await FetchAsync();
-                }
-                completed = read.Completed;
-                if (read.Denied.Count == 0)
+                await ImportAsync();
+                if (failures.Count == 0)
                 {
                     outcome = "success";
-                    account = account with { Days = read.Days, LastSyncedAt = clock.GetUtcNow(), SyncError = null, SyncAction = null };
-                }
-                else
-                {
-                    if (read.Completed > 0)
-                    {
-                        outcome = "partial";
-                        account = account with { Days = read.Days };
-                    }
-                    account = Denied(account, read.Denied, issues, outcome == "partial");
+                    account = account with { LastSyncedAt = clock.GetUtcNow(), SyncError = null, SyncAction = null };
                 }
             }
             catch (GoogleHealthAccessException e)
             {
-                account = Denied(account, [e], issues, false);
+                failures.Add(e);
             }
             catch (Exception e) when (e is HttpRequestException or InvalidDataException or JsonException or OperationCanceledException)
             {
@@ -313,19 +349,27 @@ internal sealed class HealthAccounts(
             }
             if (superseded) return;
             ct.ThrowIfCancellationRequested();
+            if (outcome == "failed" && completed.Count > 0) outcome = "partial";
+            if (failures.Count > 0)
+            {
+                var priorError = issues.Count > 0;
+                var denied = Denied(account, failures, issues, outcome == "partial");
+                if (!priorError) account = denied;
+            }
             var attempt = new SyncAttempt(now, scheduled ? "scheduled" : "manual", outcome,
-                (long)clock.GetElapsedTime(started).TotalMilliseconds, issues, windowDays, retries, completed);
+                (long)clock.GetElapsedTime(started).TotalMilliseconds, issues, windowDays, retries, completed.Count, historicalDates.Count);
             foreach (var issue in issues)
                 logger.LogWarning("Health sync {Trigger} {Outcome}: {Operation}, HTTP {Status}, {Reason} ({DurationMs} ms, {Days} days, {Retries} retries)",
                     attempt.Trigger, outcome, issue.Operation, issue.Status, issue.Reason, attempt.DurationMs, windowDays, retries);
-            var oldest = Today(account.TimeZone).AddDays(-89);
-            store.Save(owner, account with
+            var oldest = Today(account.TimeZone).AddDays(1 - account.HistoryDays);
+            store.SaveChanges(owner, account with
             {
-                LastAttempt = now,
+                LastAttempt = clock.GetUtcNow(),
                 SyncHistory = [attempt, .. (account.SyncHistory ?? []).Take(HistoryLimit - 1)],
-                WorkoutLinks = outcome == "failed" ? account.WorkoutLinks : LinksFor(account, account.Days),
+                WorkoutLinks = account.WorkoutLinks is { Count: > 0 } && completed.Contains("exercise")
+                    ? LinksFor(account, store.ReadDays(owner, oldest, today)) : account.WorkoutLinks,
                 AndroidDays = account.AndroidDays?.Where(row => row.Date >= oldest).ToArray()
-            });
+            }, [], oldest);
 
             async Task RenewAsync()
             {
@@ -334,29 +378,82 @@ internal sealed class HealthAccounts(
                 refreshing = false;
             }
 
-            async Task<HealthRead> FetchAsync()
+            async Task ImportAsync()
             {
-                var today = Today(account.TimeZone);
-                var start = today.AddDays(-89);
-                // A transient error does not invalidate an already populated history.
-                var last = account.Days.LastOrDefault()?.Date;
-                var from = scheduled && last >= start && last <= today
-                    ? DateOnly.FromDayNumber(Math.Min(last.Value.DayNumber, today.DayNumber - 6)) : start;
-                windowDays = today.DayNumber - from.DayNumber + 1;
+                var renewed = account.Grant.ExpiresAt <= now.AddMinutes(2);
+                if (renewed) await RenewAsync();
+                // Calendar rows in older databases were also placeholders for failed reads.
+                // Verify once, then revisit only the overlap and uncovered stream/date pairs.
+                windowDays = account.Coverage == null ? 7 : 3;
+                var range = new SyncRange(today.AddDays(1 - windowDays.Value), today);
+                HashSet<string>? eligible = null, selected = null;
+                while (true)
+                {
+                    var cached = store.ReadDays(owner, range.From.AddDays(-1), range.Through);
+                    HealthRead read;
+                    try { read = await FetchAsync(range, selected, cached); }
+                    catch (HttpRequestException e) when (!superseded && !renewed && e.StatusCode == HttpStatusCode.Unauthorized)
+                    {
+                        var previous = account.Grant;
+                        await RenewAsync();
+                        renewed = true;
+                        if (!previous.Scopes.SequenceEqual(account.Grant.Scopes))
+                        {
+                            eligible = selected = null;
+                            range = new(today.AddDays(1 - windowDays.Value), today);
+                        }
+                        continue;
+                    }
+                    if (superseded) return;
+                    ct.ThrowIfCancellationRequested();
+                    failures.AddRange(read.Denied);
+                    if (read.Completed > 0)
+                    {
+                        completed.UnionWith(read.Succeeded);
+                        if (selected != null) historicalDates.UnionWith(read.Days.Select(day => day.Date));
+                        var coverage = account.Coverage?.ToDictionary() ?? [];
+                        foreach (var type in read.Requested)
+                        {
+                            var previous = coverage.GetValueOrDefault(type) ?? [];
+                            coverage[type] = read.Succeeded.Contains(type) ? range.Include(previous, history.From) : previous;
+                        }
+                        account = account with { Coverage = coverage };
+                        // Withings can finish (or be disconnected) while Google is reading this window.
+                        if (account.Withings != null || cached.Any(day => day.Withings != null))
+                        {
+                            var measurements = account.Withings == null ? null : store.ReadDays(owner, range.From, range.Through)
+                                .ToDictionary(day => day.Date, day => day.Withings);
+                            for (var i = 0; i < read.Days.Count; i++)
+                                read.Days[i] = read.Days[i] with { Withings = measurements?.GetValueOrDefault(read.Days[i].Date) };
+                        }
+                        store.SaveChanges(owner, account, read.Days, history.From);
+                    }
+                    if (read.Denied.Any(e => e.Reason is "RATE_LIMIT_EXCEEDED" or "SYNC_DEADLINE")) return;
+                    // Leave enough time for an in-flight read and retry. The next sync picks up saved gaps.
+                    var reserve = Math.Min(settings.SyncTimeoutSeconds / 2, 2 * settings.GoogleTimeoutSeconds);
+                    if (clock.GetElapsedTime(started) >= TimeSpan.FromSeconds(settings.SyncTimeoutSeconds - reserve)) return;
+                    eligible ??= [.. read.Succeeded];
+                    eligible.ExceptWith(read.Requested.Except(read.Succeeded));
+                    if (failures.Any(e => e.Operation is "exercise" or "daily-resting-heart-rate" or "daily-heart-rate-zones"))
+                        eligible.Remove("cardio estimate");
+                    if (eligible.Count == 0 || history.NextBatch(account.Coverage!, eligible) is not { } batch) return;
+                    (range, selected) = batch;
+                }
+            }
 
+            async Task<HealthRead> FetchAsync(SyncRange range, HashSet<string>? selected, IReadOnlyList<HealthDay> cached)
+            {
                 // Keep settings, workout and disconnect operations available during long reads.
                 gate.Release();
                 try
                 {
-                    var fresh = await reader.ReadAsync(account.Grant.AccessToken, account.Grant.Scopes.ToHashSet(StringComparer.Ordinal),
-                        from, today, ct, account.Days, TimeZoneInfo.FindSystemTimeZoneById(account.TimeZone), timeout.Token);
-                    fresh.Days.InsertRange(0, account.Days.Where(d => d.Date >= start && d.Date < from));
-                    return fresh;
+                    return await reader.ReadAsync(account.Grant.AccessToken, account.Grant.Scopes.ToHashSet(StringComparer.Ordinal),
+                        range.From, range.Through, ct, cached, TimeZoneInfo.FindSystemTimeZoneById(account.TimeZone), timeout.Token, selected);
                 }
                 finally
                 {
                     await gate.WaitAsync(CancellationToken.None);
-                    var current = store.Read(owner);
+                    var current = store.ReadMetadata(owner);
                     if (current == null || current.Grant.AccessToken != account.Grant.AccessToken ||
                         current.TimeZone != account.TimeZone || !current.Grant.Scopes.SequenceEqual(account.Grant.Scopes))
                         superseded = true;
@@ -387,14 +484,16 @@ internal sealed class HealthAccounts(
     private async Task<HealthAccount> RefreshAsync(string owner, HealthAccount account, CancellationToken ct, Action? retrying = null)
     {
         var grant = await tokens.RefreshAsync(account.Grant, ct, retrying);
-        var updated = RetainsCachedScopes(account.Grant, grant)
+        var keepDays = RetainsCachedScopes(account.Grant, grant);
+        var updated = keepDays
             ? account with { Grant = grant }
             : new HealthAccount(grant, account.Email, account.TimeZone, [], SyncHistory: account.SyncHistory,
                 Layout: account.Layout, AndroidDays: account.AndroidDays,
                 WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? account.WorkoutLinks : null,
-                Endurain: account.Endurain);
+                Endurain: account.Endurain, HistoryDays: account.HistoryDays, Withings: account.Withings?.ResetHistory());
         // A rotated refresh token must survive even if the following data read fails.
-        store.Save(owner, updated);
+        if (keepDays) store.SaveMetadata(owner, updated);
+        else store.Save(owner, updated);
         return updated;
     }
 }
@@ -403,15 +502,31 @@ internal sealed class SyncWorker(HealthAccounts accounts, AccountStore store, Da
     IHostApplicationLifetime lifetime, ILogger<SyncWorker> logger) : BackgroundService
 {
     private readonly ConcurrentDictionary<string, Lazy<Task>> running = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<Task>> withings = new(StringComparer.Ordinal);
 
-    internal bool IsRunning(string owner) => running.ContainsKey(owner);
+    internal bool IsRunning(string owner) => running.ContainsKey(owner) || withings.ContainsKey(owner);
+
+    internal Task StartWithingsAsync(string owner, bool scheduled = false) =>
+        withings.GetOrAdd(owner, key => new Lazy<Task>(() => RunWithingsAsync(key, scheduled))).Value;
 
     internal Task StartSyncAsync(string owner, bool scheduled = false) =>
         running.GetOrAdd(owner, key => new Lazy<Task>(() => RunAsync(key, scheduled))).Value;
 
-    private async Task RunAsync(string owner, bool scheduled)
+    internal Task? TryStartHistory(string owner, SyncRequest request)
     {
-        try { await accounts.SyncAsync(owner, scheduled, lifetime.ApplicationStopping); }
+        var run = new Lazy<Task>(() => RunAsync(owner, false, request));
+        return running.TryAdd(owner, run) ? run.Value : null;
+    }
+
+    private async Task RunAsync(string owner, bool scheduled, SyncRequest? request = null)
+    {
+        try
+        {
+            var google = accounts.SyncAsync(owner, scheduled, lifetime.ApplicationStopping, request);
+            var measurements = settings.WithingsConfigured && request?.RecheckWorkouts != true
+                ? StartWithingsAsync(owner, scheduled) : Task.CompletedTask;
+            await Task.WhenAll(google, measurements);
+        }
         catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested) { }
         catch (Exception e)
         {
@@ -420,10 +535,18 @@ internal sealed class SyncWorker(HealthAccounts accounts, AccountStore store, Da
         finally { running.TryRemove(owner, out _); }
     }
 
+    private async Task RunWithingsAsync(string owner, bool scheduled)
+    {
+        try { await accounts.SyncWithingsAsync(owner, scheduled, lifetime.ApplicationStopping); }
+        catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested) { }
+        catch (Exception e) { logger.LogWarning("Withings sync failed: {ErrorType}", e.GetType().Name); }
+        finally { withings.TryRemove(owner, out _); }
+    }
+
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         await base.StopAsync(cancellationToken);
-        await Task.WhenAll(running.Values.Select(run => run.Value)).WaitAsync(cancellationToken);
+        await Task.WhenAll(running.Values.Concat(withings.Values).Select(run => run.Value)).WaitAsync(cancellationToken);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

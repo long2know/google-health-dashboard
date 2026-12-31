@@ -117,11 +117,52 @@ export interface ExerciseDetails {
 }
 
 export type WorkoutEntry = Workout & { date: string };
+type ExerciseDay = ExerciseDetails & { date: string };
 
-export function workoutsThrough(days: (ExerciseDetails & { date: string })[], date: string): WorkoutEntry[] {
+export function workoutsThrough(days: ExerciseDay[], date: string): WorkoutEntry[] {
   return days.filter(day => day.date <= date)
     .flatMap(day => (day.workouts ?? []).map(workout => ({ ...workout, date: day.date })))
     .sort((a, b) => b.date.localeCompare(a.date) || b.startMinute - a.startMinute);
+}
+
+export function workoutCoverage(days: ExerciseDay[], date: string, earliest?: string) {
+  const coveredFrom = earliest && earliest <= date ? earliest : null;
+  let start = coveredFrom;
+  let total = 0;
+  for (const day of days) {
+    if (day.date > date || !day.workouts?.length) continue;
+    // Saved sessions may predate the known sync window without proving coverage in between.
+    if (!start || day.date < start) start = day.date;
+    total += day.workouts.length;
+  }
+  return { start, coveredFrom, total };
+}
+
+export function workoutMonths(start: string | null, date: string) {
+  const months: string[] = [];
+  const cursor = new Date(`${start ?? date}T00:00:00Z`);
+  cursor.setUTCDate(1);
+  const end = Date.parse(`${date}T00:00:00Z`);
+  while (cursor.getTime() <= end) {
+    months.push(cursor.toISOString().slice(0, 7));
+    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+  }
+  return months;
+}
+
+export const workoutActivity = (workout: Workout) => workout.isRun ? 'RUNNING' : workout.type;
+
+export function workoutPage(history: WorkoutEntry[], { activity, period, page = 1 }: {
+  activity?: string; period?: string; page?: number;
+}) {
+  const size = 20;
+  // A civil-date prefix selects a year, month or individual day without changing the dashboard date.
+  const matches = activity || period ? history.filter(w =>
+    (!activity || workoutActivity(w) === activity) && (!period || w.date.startsWith(period))) : history;
+  const pages = Math.max(1, Math.ceil(matches.length / size));
+  const current = Math.max(1, Math.min(page, pages));
+  const offset = (current - 1) * size;
+  return { workouts: matches.slice(offset, offset + size), total: matches.length, page: current, pages, offset };
 }
 
 export function calendarMonth(month: string) {

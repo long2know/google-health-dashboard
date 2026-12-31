@@ -19,6 +19,8 @@ services:
       GoogleHealthDashboard__SyncTimeoutSeconds: "${GOOGLE_HEALTH_DASHBOARD_SYNC_TIMEOUT_SECONDS:-240}"
       GoogleHealthDashboard__Google__TimeoutSeconds: "${GOOGLE_HEALTH_DASHBOARD_GOOGLE_TIMEOUT_SECONDS:-30}"
       GoogleHealthDashboard__Endurain__TrustedBaseUrl: "${GOOGLE_HEALTH_DASHBOARD_ENDURAIN_TRUSTED_BASE_URL:-}"
+      GoogleHealthDashboard__Withings__ClientId: "${HEALTH_DASHBOARD_WITHINGS_CLIENT_ID:-}"
+      GoogleHealthDashboard__Withings__ClientSecret: "${HEALTH_DASHBOARD_WITHINGS_CLIENT_SECRET:-}"
       GoogleHealthDashboard__SqlitePath: /data/google-health-dashboard.sqlite
     ports:
       - "${GOOGLE_HEALTH_DASHBOARD_BIND_ADDRESS:-127.0.0.1}:${GOOGLE_HEALTH_DASHBOARD_HOST_PORT:-8940}:3000"

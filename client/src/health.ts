@@ -115,6 +115,8 @@ export type Metric = keyof typeof metrics;
 export const metricKeys = Object.keys(metrics) as Metric[];
 export type Day = SleepDetails & ExerciseDetails & Partial<Record<Metric, number | null>> & {
   date: string;
+  withings?: WithingsReading[] | null;
+  manual?: AndroidReadings['values'];
   loadMaxBpm?: number | null;
   loadObservedMinutes?: number | null;
   loadRatioDate?: string | null;
@@ -144,13 +146,53 @@ export interface Layout {
   foodTarget: number | null;
   heightCm: number | null;
 }
-export type Range = 7 | 30 | 90;
+export type Range = 7 | 30 | 90 | 365;
+
+export interface WithingsReading {
+  at: string;
+  systolic: number | null;
+  diastolic: number | null;
+  boneMassKg: number | null;
+  bodyWaterKg: number | null;
+}
+
+export function isWithingsMetric(metric: Metric) {
+  return metric === 'systolic' || metric === 'diastolic' || metric === 'bodyWaterKg' || metric === 'boneMassKg';
+}
+
+export function readingSource(metric: Metric, day?: Day) {
+  if (metrics[metric].grant !== 'android') return '';
+  return isWithingsMetric(metric) && day?.[metric] != null && day.manual?.[metric] == null
+    ? ' · Withings' : ' · Manual';
+}
+
+export interface WithingsStatus {
+  configured: boolean;
+  connected: boolean;
+  redirectUri: string;
+  reconnectRequired: boolean;
+  lastSyncedAt: string | null;
+  error: string | null;
+  from?: string | null;
+}
+
+export interface HistoryProgress {
+  checked: number;
+  total: number;
+  workoutDays: number;
+  completeStreams: number;
+  streams: number;
+}
 
 export interface HealthData {
   grants: Grant[];
   today: string;
   timeZone: string;
   days: Day[];
+  historyDays?: number;
+  exerciseFrom?: string | null;
+  exerciseThrough?: string | null;
+  withings?: WithingsStatus;
   layout?: Layout | null;
   endurainUrl?: string | null;
   workoutLinks?: Record<string, WorkoutLinks>;
@@ -163,6 +205,7 @@ export interface SyncAttempt {
   outcome: 'success' | 'partial' | 'failed';
   durationMs: number;
   windowDays?: number | null;
+  historyDaysRead?: number | null;
   retries?: number;
   completedStreams?: number | null;
   issues: { operation: string; status: number | null; reason: string }[];
@@ -181,6 +224,7 @@ export interface Dashboard extends HealthData {
   syncAction?: 'enable-api' | 'link-account' | 'reconnect' | null;
   partialSync?: boolean;
   syncRunning?: boolean;
+  historyProgress?: HistoryProgress | null;
   syncHistory?: SyncAttempt[];
 }
 
@@ -202,7 +246,7 @@ export function connectionState(dashboard: Dashboard) {
 }
 
 // These are calendar dates in the dashboard's zone, not instants in the browser's zone.
-export function datesEndingOn(today: string, range: Range) {
+export function datesEndingOn(today: string, range: number) {
   const end = Date.parse(`${today}T00:00:00Z`);
   return Array.from({ length: range }, (_, i) =>
     new Date(end - (range - i - 1) * 86_400_000).toISOString().slice(0, 10),
@@ -268,9 +312,12 @@ export function syncLabel(dashboard: Dashboard): string {
   if (!lastSyncedAt) return partialSync ? 'Partial sync · No full sync yet' : 'Not synced yet';
   const date = new Date(lastSyncedAt);
   const prefix = partialSync ? 'Partial sync · Last full sync ' : 'Last synced ';
+  const progress = dashboard.historyProgress;
+  const remaining = progress && progress.checked < progress.total && !partialSync
+    ? ` · History ${Math.floor(100 * progress.checked / progress.total)}%` : '';
   return prefix + date.toLocaleString('en-US', {
     timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
-  });
+  }) + remaining;
 }
 
 export function sampleData(today: string, timeZone: string): HealthData {

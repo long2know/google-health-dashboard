@@ -15,7 +15,7 @@ internal sealed partial class GoogleHealthClient
     private enum Movement : byte { Unknown, Stationary, Steps, Workout, Consumed }
 
     internal async Task ReadCardioEstimateAsync(string accessToken, DateOnly start, DateOnly end, TimeZoneInfo zone,
-        HealthDay[] days, CancellationToken ct)
+        HealthDay[] days, CancellationToken ct, WorkoutSummary[]? previousWorkouts = null)
     {
         ct.ThrowIfCancellationRequested();
         var maxima = days.Select(d => d.Date >= start && d.Date < end ? LoadMaximum(d) : null).ToArray();
@@ -40,7 +40,7 @@ internal sealed partial class GoogleHealthClient
             }, ct);
 
             // A session can cross a local midnight or a request boundary. Union all overlapping intervals.
-            foreach (var workout in days.SelectMany(d => d.Workouts ?? []))
+            foreach (var workout in (previousWorkouts ?? []).Concat(days.SelectMany(d => d.Workouts ?? [])))
             {
                 if (workout.StartTime is not { } stamp || workout.ElapsedSeconds is not { } seconds ||
                     !double.IsFinite(seconds) || seconds <= 0) continue;

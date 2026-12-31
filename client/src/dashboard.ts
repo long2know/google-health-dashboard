@@ -1,5 +1,5 @@
 import {
-  datesEndingOn, metricKeys, metrics, type Day, type Grant, type HealthData, type Layout, type Metric, type Section, type WorkoutView,
+  datesEndingOn, metricKeys, metrics, type AndroidReadings, type Day, type Grant, type HealthData, type Layout, type Metric, type Section, type WorkoutView,
 } from './health.ts';
 import { activeHours } from './activity.ts';
 import { exerciseWeek, workoutsThrough } from './exercise.ts';
@@ -78,24 +78,49 @@ export function offsetDate(date: string, days: number) {
   return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
 }
 
+function dailyWithings(readings: Day['withings']) {
+  if (!readings?.length) return;
+  const values: AndroidReadings['values'] = {};
+  // Readings are ordered by instant. Never assemble blood pressure from two cuff readings.
+  for (const reading of readings) {
+    if (reading.systolic != null && reading.diastolic != null) {
+      values.systolic = reading.systolic;
+      values.diastolic = reading.diastolic;
+    }
+    if (reading.boneMassKg != null) values.boneMassKg = reading.boneMassKg;
+    if (reading.bodyWaterKg != null) values.bodyWaterKg = reading.bodyWaterKg;
+  }
+  return values;
+}
+
 export function chartDays(data: HealthData, layout: Layout): Day[] {
   let height = layout.heightCm;
   const byDate = new Map(data.days.map(day => [day.date, day]));
   const manual = new Map(data.androidDays?.map(entry => [entry.date, entry.values]));
-  const days = datesEndingOn(data.today, 90).map(date => {
-    const day: Day = { date, ...byDate.get(date), ...manual.get(date) };
+  const days = datesEndingOn(data.today, data.historyDays ?? 90).map(date => {
+    const row = byDate.get(date);
+    const entered = manual.get(date);
+    const day: Day = { date, ...row, ...dailyWithings(row?.withings), ...entered, manual: entered };
     if (layout.heightCm == null && day.heightCm != null && day.heightCm > 0) height = day.heightCm;
     const kg = day.weightKg;
     const fat = day.bodyFatPercent;
     return {
       ...day,
-      activeHours: activeHours(day.hourlySteps, layout.firstHour, layout.lastHour).count,
+      activeHours: day.hourlySteps ? activeHours(day.hourlySteps, layout.firstHour, layout.lastHour).count : null,
       bmi: kg && height && height > 0 ? kg / (height / 100) ** 2 : null,
       leanMassKg: kg && fat != null && fat >= 0 && fat <= 100 ? kg * (1 - fat / 100) : null,
       sleepShortfall: day.mainSleepMinutes != null ? Math.max(0, layout.sleepTarget - day.mainSleepMinutes) : null,
     };
   });
   return withEstimates(days, data.grants, layout.sleepTarget, layout.weeklyCardioTarget);
+}
+
+// Slice after deriving estimates so baselines are intact even at the start of a trend.
+export function dashboardWindow(calendar: Day[], anchor: string | null) {
+  const index = anchor ? calendar.findIndex(day => day.date === anchor) : -1;
+  const end = index < 0 ? calendar.length : index + 1;
+  const trendDays = calendar.slice(Math.max(0, end - 365), end);
+  return { days: trendDays.slice(-90), trendDays };
 }
 
 export function matchingMetrics(query: string) {

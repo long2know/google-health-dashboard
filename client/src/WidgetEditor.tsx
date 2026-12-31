@@ -4,7 +4,7 @@ import { ArrowDown20Regular, ArrowUp20Regular, Dismiss20Regular } from '@fluentu
 import { errorText } from './api.ts';
 import { endurainBaseUrl } from './exercise.ts';
 import { goals, hasMetric, hasWorkoutWidget, initialLayout, matchingMetrics, missingGrant, panelKeys, sections, setWorkoutWidget } from './dashboard.ts';
-import { metrics, permissions, type HealthData, type Layout, type Metric, type Section } from './health.ts';
+import { isWithingsMetric, metrics, permissions, type HealthData, type Layout, type Metric, type Section } from './health.ts';
 
 interface EditorProps {
   data: HealthData;
@@ -175,7 +175,8 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
                   <label key={key}>
                     <input type="checkbox" checked={selected.includes(key)} onChange={() => toggle(key)} />
                     <span>{metrics[key].label}
-                      {metrics[key].grant === 'android' ? <small>Manual · From Android</small>
+                      {isWithingsMetric(key) ? <small>Withings or manual</small>
+                        : metrics[key].grant === 'android' ? <small>Manual · From Android</small>
                         : !shared(key) && <small>Needs {permissions[missingGrant(key, data.grants)!].name} access</small>}
                     </span>
                   </label>

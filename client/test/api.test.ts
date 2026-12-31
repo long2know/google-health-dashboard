@@ -56,7 +56,7 @@ test('background sync requests use a short status read without submitting more s
     return Response.json({ syncRunning: false });
   });
   assert.equal((await api.sync()).syncRunning, true);
-  assert.equal(await api.syncStatus(new AbortController().signal), false);
+  assert.equal((await api.syncStatus(new AbortController().signal)).syncRunning, false);
   assert.deepEqual(methods, ['POST /mounted/api/sync', 'GET /mounted/api/sync/status']);
 });
 
@@ -67,6 +67,35 @@ test('a failed first sync keeps the server’s error and loads cached data', asy
   const result = await initialDashboard(api, 'connected');
   assert.equal(result.error, 'Connect again.');
   assert.equal(result.dashboard.reconnectRequired, true);
+});
+
+test('history requests and Withings authorization use mounted, dashboard-only POSTs', async () => {
+  const requests: [string, unknown][] = [];
+  const api = createApi('/mounted', async (url, init) => {
+    const headers = new Headers(init?.headers);
+    assert.equal(init?.method, 'POST');
+    assert.equal(init.cache, 'no-store');
+    assert.equal(headers.get('X-Dashboard-Request'), '1');
+    requests.push([String(url), JSON.parse(String(init.body))]);
+    return Response.json({ url: 'https://account.withings.com/example', withings: { connected: false } });
+  });
+  await api.sync({ historyDays: 730 });
+  await api.sync({ recheckWorkouts: true });
+  assert.equal(await api.connectWithings(), 'https://account.withings.com/example');
+  assert.equal((await api.disconnectWithings()).withings?.connected, false);
+  assert.deepEqual(requests, [
+    ['/mounted/api/sync', { historyDays: 730 }], ['/mounted/api/sync', { recheckWorkouts: true }],
+    ['/mounted/api/withings/connect', {}], ['/mounted/api/withings/disconnect', {}],
+  ]);
+});
+
+test('the Withings callback returns to cached data without launching a Google Health sync', async () => {
+  const api = createApi('', async url => {
+    assert.equal(url, '/api/dashboard');
+    return Response.json({ connected: true });
+  });
+  assert.equal((await initialDashboard(api, 'withings-connected')).error, null);
+  assert.match((await initialDashboard(api, 'withings-failed')).error!, /Withings/);
 });
 
 test('a selected route uses a cancellable no-store POST without putting workout IDs in URLs', async () => {

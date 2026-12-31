@@ -39,6 +39,8 @@ public sealed class SignInTests : IAsyncLifetime
         config["Google:ClientId"] = "test-client";
         config["Google:ClientSecret"] = "test-only";
         config["Google:AllowedEmails"] = "Alice@example.test, bob@example.test";
+        config["Withings:ClientId"] = "withings-test-client";
+        config["Withings:ClientSecret"] = "withings-test-secret";
         config["EncryptionKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         config["SyncMinutes"] = "0";
         config["SqlitePath"] = Database;
@@ -220,7 +222,8 @@ public sealed class SignInTests : IAsyncLifetime
         var first = await Dashboard(sync: true);
         Assert.Equal(2, google.RefreshCount);
         Assert.Equal(1, first.GetProperty("syncHistory")[0].GetProperty("retries").GetInt32());
-        Assert.Equal(90, first.GetProperty("syncHistory")[0].GetProperty("windowDays").GetInt32());
+        Assert.Equal(7, first.GetProperty("syncHistory")[0].GetProperty("windowDays").GetInt32());
+        Assert.Equal(83, first.GetProperty("syncHistory")[0].GetProperty("historyDaysRead").GetInt32());
         var store = app.Services.GetRequiredService<AccountStore>();
         var owner = Assert.Single(store.Owners());
         var current = store.Read(owner)!;
@@ -236,9 +239,10 @@ public sealed class SignInTests : IAsyncLifetime
             new DashboardSettings(config), TimeProvider.System, app.Services.GetRequiredService<ILogger<HealthAccounts>>());
         await accounts.SyncAsync(owner, scheduled: true, CancellationToken.None);
         var recovered = store.Read(owner)!;
-        Assert.Equal(7, recovered.SyncHistory![0].WindowDays);
+        Assert.Equal(3, recovered.SyncHistory![0].WindowDays);
+        Assert.Equal(0, recovered.SyncHistory![0].HistoryDaysRead);
         Assert.Equal("success", recovered.SyncHistory[0].Outcome);
-        Assert.Contains(DateTime.UtcNow.AddDays(-6).ToString("yyyy-MM-dd"), google.SleepFilter);
+        Assert.Contains(DateTime.UtcNow.AddDays(-2).ToString("yyyy-MM-dd"), google.SleepFilter);
         Assert.Equal(433, recovered.Days[0].SleepMinutes);
         Assert.Equal(90, recovered.Days.Count);
         Assert.Null(recovered.SyncError);
@@ -302,7 +306,8 @@ public sealed class SignInTests : IAsyncLifetime
         finally { google.SleepRelease.SetResult(); }
         await pending.WaitAsync(TimeSpan.FromSeconds(3));
         Assert.False(worker.IsRunning(owner));
-        Assert.Equal(1, google.SleepRequests);
+        Assert.Equal(1, google.SleepFilters.Count(filter => filter.Contains(DateTime.UtcNow.AddDays(1).ToString("yyyy-MM-dd"))));
+        Assert.Equal(google.SleepFilters.Count, google.SleepFilters.Distinct().Count());
         if (disconnect) Assert.Null(store.Read(owner));
         else
         {
@@ -567,6 +572,188 @@ public sealed class SignInTests : IAsyncLifetime
         Assert.Empty((await Dashboard()).GetProperty("androidDays").EnumerateArray());
     }
 
+    [Fact]
+    public async Task ExtendedHistoryResumesFailedWorkoutsWithoutRereadingOtherMetrics()
+    {
+        async Task<JsonElement> Sync(object options)
+        {
+            using var response = await Send("api/sync", HttpMethod.Post, content: JsonContent.Create(options));
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        google.IncludeLocation = google.IncludeActivity = true;
+        google.WorkoutDaysAgo = 111;
+        await SignIn("alice");
+        var initial = await Dashboard(sync: true);
+        Assert.DoesNotContain(FakeGoogle.RunId, initial.GetRawText());
+        var today = initial.GetProperty("today").Deserialize<DateOnly>();
+        google.ExerciseFilters.Clear();
+        google.SleepFilters.Clear();
+        google.FailWorkoutSecondPage = true;
+        var partial = await Sync(new { historyDays = 120 });
+        Assert.Equal(120, partial.GetProperty("historyDays").GetInt32());
+        Assert.True(partial.GetProperty("partialSync").GetBoolean());
+        Assert.DoesNotContain(FakeGoogle.RunId, partial.GetRawText());
+        Assert.Equal(today.AddDays(-103), partial.GetProperty("exerciseFrom").Deserialize<DateOnly>());
+        Assert.DoesNotContain(google.SleepFilters, f => f.Contains(today.AddDays(-7).ToString("yyyy-MM-dd")));
+        var failed = google.ExerciseFilters[^1];
+        google.FailWorkoutSecondPage = false;
+        google.ExerciseFilters.Clear();
+        google.SleepFilters.Clear();
+        var recovered = await Dashboard(sync: true);
+        Assert.Equal(120, recovered.GetProperty("historyProgress").GetProperty("workoutDays").GetInt32());
+        Assert.Equal(today.AddDays(-119), recovered.GetProperty("exerciseFrom").Deserialize<DateOnly>());
+        Assert.Contains(FakeGoogle.RunId, recovered.GetRawText());
+        Assert.Equal(failed, google.ExerciseFilters[1]);
+        Assert.Contains(today.AddDays(-2).ToString("yyyy-MM-dd"), Assert.Single(google.SleepFilters));
+        using var route = await Send("api/workouts/route", HttpMethod.Post, content: JsonContent.Create(new { id = FakeGoogle.RunId }));
+        Assert.Equal(HttpStatusCode.OK, route.StatusCode);
+        google.ExerciseFilters.Clear();
+        google.SleepFilters.Clear();
+        var current = await Dashboard(sync: true);
+        Assert.Single(google.ExerciseFilters);
+        Assert.Single(google.SleepFilters);
+        Assert.Contains(FakeGoogle.RunId, current.GetRawText());
+        google.FailWorkoutSecondPage = true;
+        var failedRecheck = await Sync(new { recheckWorkouts = true });
+        Assert.Contains(FakeGoogle.RunId, failedRecheck.GetRawText());
+        Assert.Equal(2, google.SleepFilters.Count);
+        google.HideWorkouts = true;
+        var removed = await Dashboard(sync: true);
+        Assert.DoesNotContain(FakeGoogle.RunId, removed.GetRawText());
+    }
+
+    [Fact]
+    public async Task AnnualImportPersistsDateCoverageThroughRestartAndRejectsInvalidRanges()
+    {
+        await SignIn("alice");
+        foreach (var days in new[] { -1, 89, HealthAccounts.MaxDays + 1 })
+        {
+            using var invalid = await Send("api/sync", HttpMethod.Post, content: JsonContent.Create(new { historyDays = days }));
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        }
+        Assert.Empty(google.SleepFilters);
+        using var response = await Send("api/sync", HttpMethod.Post, content: JsonContent.Create(new { historyDays = 365 }));
+        response.EnsureSuccessStatusCode();
+        var store = new AccountStore(app.Services.GetRequiredService<DashboardSettings>());
+        var owner = Assert.Single(store.Owners());
+        var saved = store.Read(owner)!;
+        Assert.Equal(365, saved.HistoryDays);
+        Assert.Equal(365, saved.Days.Count);
+        var range = Assert.Single(saved.Coverage!["sleep"]);
+        Assert.Equal(saved.Days[0].Date, range.From);
+        Assert.Equal(saved.Days[^1].Date, range.Through);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send("api/android-readings", HttpMethod.Post,
+            content: JsonContent.Create(new AndroidReadings(range.From, new() { ["sleepScore"] = 80 })))).StatusCode);
+        google.SleepFilters.Clear();
+        var next = await Dashboard(sync: true);
+        Assert.Single(google.SleepFilters);
+        Assert.Equal(range.From, Assert.Single(next.GetProperty("androidDays").EnumerateArray()).GetProperty("date").Deserialize<DateOnly>());
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("bob");
+        var other = await Dashboard();
+        Assert.Equal(90, other.GetProperty("historyDays").GetInt32());
+        Assert.Equal(JsonValueKind.Null, other.GetProperty("historyProgress").ValueKind);
+    }
+
+    private async Task<string> WithingsChallenge()
+    {
+        using var start = await Send("api/withings/connect", HttpMethod.Post);
+        start.EnsureSuccessStatusCode();
+        var challenge = await start.Content.ReadFromJsonAsync<JsonElement>();
+        var url = new Uri(challenge.GetProperty("url").GetString()!);
+        Assert.Equal("account.withings.com", url.Host);
+        var query = QueryHelpers.ParseQuery(url.Query);
+        Assert.Equal(Base + "oauth/withings/callback", query["redirect_uri"].ToString());
+        Assert.Equal("user.metrics", query["scope"].ToString());
+        return QueryHelpers.AddQueryString("oauth/withings/callback?code=test-code", "state", query["state"].ToString());
+    }
+
+    [Fact]
+    public async Task WithingsChallengeBindsBrowserAndOwnerAndCannotBeReplayed()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send("api/withings/connect", HttpMethod.Post)).StatusCode);
+        await SignIn("alice");
+        var callback = await WithingsChallenge();
+        Assert.EndsWith("withings-failed", (await Send(callback + "wrong")).Headers.Location!.OriginalString);
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("bob");
+        Assert.EndsWith("withings-failed", (await Send(callback)).Headers.Location!.OriginalString);
+        Assert.Equal(0, google.WithingsExchanges);
+        var second = await WithingsChallenge();
+        Assert.EndsWith("withings-connected", (await Send(second)).Headers.Location!.OriginalString);
+        Assert.EndsWith("withings-failed", (await Send(second)).Headers.Location!.OriginalString);
+        Assert.Equal(1, google.WithingsExchanges);
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("alice");
+        Assert.False((await Dashboard()).GetProperty("withings").GetProperty("connected").GetBoolean());
+    }
+
+    [Fact]
+    public async Task WithingsMeasurementsSurviveIndependentFailuresAndRotatedCredentialsStayOnServer()
+    {
+        await SignIn("alice");
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        await Dashboard(sync: true);
+        Assert.EndsWith("withings-connected", (await Send(await WithingsChallenge())).Headers.Location!.OriginalString);
+        await app.Services.GetRequiredService<SyncWorker>().StartWithingsAsync(owner);
+        var account = store.ReadMetadata(owner)!;
+        var source = account.Withings!;
+        Assert.NotNull(source.LastSyncedAt);
+        store.SaveMetadata(owner, account with
+        {
+            Withings = source with { Grant = source.Grant with { ExpiresAt = DateTimeOffset.UnixEpoch } }
+        });
+        google.WithingsUnavailable = true;
+        google.Change = 1;
+        var stale = await Dashboard(sync: true);
+        Assert.Equal("withings-rotated", store.ReadMetadata(owner)!.Withings!.Grant.RefreshToken);
+        Assert.Contains("RATE_LIMIT", stale.GetProperty("withings").GetProperty("error").GetString());
+        var day = Assert.Single(stale.GetProperty("days").EnumerateArray(), d => d.GetProperty("withings").ValueKind == JsonValueKind.Array);
+        var reading = Assert.Single(day.GetProperty("withings").EnumerateArray());
+        Assert.Equal(118, reading.GetProperty("systolic").GetDouble());
+        Assert.Equal(71, reading.GetProperty("diastolic").GetDouble());
+        Assert.Equal(42.25, reading.GetProperty("bodyWaterKg").GetDouble());
+        Assert.Equal(3.01, reading.GetProperty("boneMassKg").GetDouble(), 2);
+        Assert.Equal(413, day.GetProperty("sleepMinutes").GetInt32());
+        var disk = Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Database));
+        Assert.DoesNotContain("withings-rotated", disk);
+        Assert.DoesNotContain("BoneMassKg", disk);
+        google.WithingsUnavailable = false;
+        google.Unavailable = true;
+        var recovered = await Dashboard(sync: true);
+        Assert.Null(recovered.GetProperty("withings").GetProperty("error").GetString());
+        Assert.NotNull(recovered.GetProperty("syncError").GetString());
+        Assert.Equal(day.ToString(), recovered.GetProperty("days").EnumerateArray().Single(d => d.GetProperty("sleepMinutes").ValueKind == JsonValueKind.Number).ToString());
+    }
+
+    [Fact]
+    public async Task DisconnectDuringWithingsReadCannotRestoreTheConnectionOrLoseGoogleReadings()
+    {
+        await SignIn("alice");
+        await Dashboard(sync: true);
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var worker = app.Services.GetRequiredService<SyncWorker>();
+        google.WithingsRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.EndsWith("withings-connected", (await Send(await WithingsChallenge())).Headers.Location!.OriginalString);
+        await google.WithingsStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var pending = worker.StartWithingsAsync(owner);
+        try
+        {
+            using var response = await Send("api/withings/disconnect", HttpMethod.Post).WaitAsync(TimeSpan.FromSeconds(3));
+            response.EnsureSuccessStatusCode();
+        }
+        finally { google.WithingsRelease.SetResult(); }
+        await pending.WaitAsync(TimeSpan.FromSeconds(3));
+        var saved = store.Read(owner)!;
+        Assert.Null(saved.Withings);
+        Assert.True(google.WithingsRevoked);
+        Assert.Contains(saved.Days, d => d.SleepMinutes == 412);
+        Assert.All(saved.Days, d => Assert.Null(d.Withings));
+    }
+
     private async Task<JsonElement> Dashboard(bool sync = false)
     {
         using var response = sync ? await Send("api/sync", HttpMethod.Post) : await Send("api/dashboard");
@@ -574,7 +761,8 @@ public sealed class SignInTests : IAsyncLifetime
         var view = await response.Content.ReadFromJsonAsync<JsonElement>();
         var json = view.GetRawText();
         foreach (var value in new[] { "raw Google message", "private-metadata", "987654321000", "healthUserId",
-                     "\"1234\"", "example-access", "private-refresh" })
+                     "\"1234\"", "example-access", "private-refresh", "withings-private", "withings-rotated",
+                     "raw Withings message", "withings-test-secret", "7891234", "715539" })
             Assert.DoesNotContain(value, json);
         return view;
     }
@@ -666,6 +854,9 @@ public sealed class SignInTests : IAsyncLifetime
         internal bool Unavailable { get; set; }
         internal bool IncludeMetrics { get; set; }
         internal bool IncludeActivity { get; set; }
+        internal int WorkoutDaysAgo { get; set; } = 1;
+        internal bool FailWorkoutSecondPage { get; set; }
+        internal List<string> ExerciseFilters { get; } = [];
         internal bool HideWorkouts { get; set; }
         internal bool IncludeLocation { get; set; }
         internal bool DropLocationOnRefresh { get; set; }
@@ -688,13 +879,23 @@ public sealed class SignInTests : IAsyncLifetime
         internal int RefreshCount { get; private set; }
         internal int RefreshTimeouts { get; set; }
         internal int SleepTimeouts { get; set; }
-        internal int SleepRequests { get; private set; }
+        internal List<string> SleepFilters { get; } = [];
         internal string? SleepFilter { get; private set; }
         internal TaskCompletionSource? SleepRelease { get; set; }
+        internal int WithingsExchanges { get; private set; }
+        internal bool WithingsRevoked { get; private set; }
+        internal bool WithingsUnavailable { get; set; }
+        internal TaskCompletionSource? WithingsRelease { get; set; }
+        internal TaskCompletionSource WithingsStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false)
         {
-            BaseAddress = new Uri(name == "health" ? "https://health.googleapis.com/v4/" : "https://oauth2.googleapis.com/")
+            BaseAddress = new Uri(name switch
+            {
+                "health" => "https://health.googleapis.com/v4/",
+                "withings" => "https://wbsapi.withings.net/",
+                _ => "https://oauth2.googleapis.com/"
+            })
         };
 
         internal void Configure(OpenIdConnectOptions options)
@@ -711,6 +912,43 @@ public sealed class SignInTests : IAsyncLifetime
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.RequestUri!.Host == "wbsapi.withings.net")
+            {
+                var form = QueryHelpers.ParseQuery(await request.Content!.ReadAsStringAsync(ct));
+                switch (form["action"].ToString())
+                {
+                    case "requesttoken":
+                        WithingsExchanges++;
+                        if (WithingsExchanges == 1)
+                        {
+                            Assert.Equal(Base + "oauth/withings/callback", form["redirect_uri"].ToString());
+                            Assert.Equal("test-code", form["code"].ToString());
+                        }
+                        else Assert.Equal("withings-private-refresh", form["refresh_token"].ToString());
+                        return Json(new { status = 0, body = new { userid = 7891234, expires_in = 3600,
+                            access_token = "withings-private-access",
+                            refresh_token = WithingsExchanges == 1 ? "withings-private-refresh" : "withings-rotated" } });
+                    case "getnonce":
+                        return Json(new { status = 0, body = new { nonce = "one-time" } });
+                    case "revoke":
+                        WithingsRevoked = true;
+                        return Json(new { status = 0, body = new { } });
+                    case "getmeas":
+                        WithingsStarted.TrySetResult();
+                        if (WithingsRelease != null) await WithingsRelease.Task.WaitAsync(ct);
+                        if (WithingsUnavailable) return Json(new { status = 601, error = "raw Withings message" });
+                        var stamp = new DateTimeOffset(yesterday.Date.AddHours(9), TimeSpan.Zero).ToUnixTimeSeconds();
+                        return Json(new
+                        {
+                            status = 0,
+                            body = new { measuregrps = new[] { new { date = stamp, grpid = 715539, measures = new[] {
+                                new { type = 9, value = 71, unit = 0 }, new { type = 10, value = 118, unit = 0 },
+                                new { type = 77, value = 4225, unit = -2 }, new { type = 88, value = 301, unit = -2 }
+                            } } } }
+                        });
+                    default: throw new InvalidOperationException();
+                }
+            }
             if (request.RequestUri!.Host == "fitness.example.org")
             {
                 EndurainCalls++;
@@ -780,8 +1018,8 @@ public sealed class SignInTests : IAsyncLifetime
             var path = request.RequestUri.AbsolutePath;
             if (path == Reconcile("sleep"))
             {
-                SleepRequests++;
                 SleepFilter = QueryHelpers.ParseQuery(request.RequestUri.Query)["filter"].ToString();
+                SleepFilters.Add(SleepFilter);
                 if (SleepRelease != null) await SleepRelease.Task.WaitAsync(ct);
                 if (SleepTimeouts > 0)
                 {
@@ -799,18 +1037,29 @@ public sealed class SignInTests : IAsyncLifetime
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Tcx, Encoding.UTF8, "application/tcx+xml") };
             }
             var date = new { yesterday.Year, yesterday.Month, yesterday.Day };
-            if (IncludeActivity && !HideWorkouts && path == Reconcile("exercise"))
+            if (IncludeActivity && path == Reconcile("exercise"))
             {
+                var query = QueryHelpers.ParseQuery(request.RequestUri.Query);
+                var filter = query["filter"].ToString();
+                ExerciseFilters.Add(filter);
+                var bounds = filter.Split('"');
+                var started = yesterday.Date.AddDays(1 - WorkoutDaysAgo);
+                var session = DateOnly.FromDateTime(started);
+                if (HideWorkouts || session < DateOnly.Parse(bounds[1]) || session >= DateOnly.Parse(bounds[3]))
+                    return Json(new { });
+                if (query.ContainsKey("pageToken")) return Denial("DATA_ACCESS_DENIED");
                 object Workout(string id, string type, int hours, bool hasGps) => new
                 {
                     dataPointName = $"users/987654321000/dataTypes/exercise/dataPoints/{id}",
                     exercise = new
                     {
                         exerciseType = type, exerciseMetadata = new { hasGps },
-                        interval = new { civilStartTime = new { date, time = new { hours } },
-                            startTime = yesterday.Date.AddHours(hours), endTime = yesterday.Date.AddHours(hours).AddMinutes(15) }
+                        interval = new { civilStartTime = new { date = new { started.Year, started.Month, started.Day }, time = new { hours } },
+                            startTime = started.AddHours(hours), endTime = started.AddHours(hours).AddMinutes(15) }
                     }
                 };
+                if (FailWorkoutSecondPage)
+                    return Json(new { dataPoints = new[] { Workout(RunId, "RUNNING", 8, true) }, nextPageToken = "old" });
                 return Json(new { dataPoints = new[] { Workout(RunId, "RUNNING", 8, true), Workout("378", "YOGA", 14, false) } });
             }
             if (IncludeActivity && path != Reconcile("sleep")) return Json(new { });

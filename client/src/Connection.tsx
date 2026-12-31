@@ -9,7 +9,7 @@ import {
 import type { Api } from './api.ts';
 import { connectionState, grants, permissions, optionalGrants, standardGrants, type Dashboard } from './health.ts';
 import { Landscape } from './Landscape.tsx';
-import { SyncHistory } from './SyncHistory.tsx';
+import { HistoryImport, SyncHistory, type HistoryControls } from './SyncHistory.tsx';
 
 export type Panel = 'privacy' | 'reconnect' | 'setup' | 'disconnect' | 'history';
 
@@ -96,13 +96,13 @@ export function Setup({ api, dashboard, preview, openSetup }: SetupProps) {
         <div className="hero-copy">
           <h1>Your health,<br /><span>in one view.</span></h1>
           <p className="lede">
-            Explore your day, fitness, sleep and health with personal goals and 7, 30 and 90-day trends.
+            Explore your day, fitness, sleep and health with personal goals and trends up to a year.
           </p>
           <div className="disclosure">
             <ShieldCheckmark20Regular />
             <p>
               {dashboard.configured ? (
-                <><strong>Read-only access.</strong> Choose what to share with this dashboard. It syncs and stores up to 90 days of encrypted readings on this server to show your trends.</>
+                <><strong>Read-only access.</strong> Choose what to share with this dashboard. It stores 90 days of encrypted readings on this server by default. You can import older history after sign-in.</>
               ) : (
                 <><strong>Google sign-in isn’t set up yet.</strong> Explore with fictional readings, or configure read-only Google Health access to see your own data.</>
               )}{' '}
@@ -170,7 +170,7 @@ function SetupGuide({ redirectUri }: { redirectUri: string }) {
   );
 }
 
-interface PanelProps {
+interface PanelProps extends HistoryControls {
   api: Api;
   dashboard: Dashboard;
   open: boolean;
@@ -181,7 +181,7 @@ interface PanelProps {
   deleteError: string | null;
 }
 
-export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect, deleting, deleteError }: PanelProps) {
+export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect, deleting, deleteError, ...history }: PanelProps) {
   const { linked } = connectionState(dashboard);
   const confirmDelete = panel === 'disconnect';
   return (
@@ -194,19 +194,23 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
             {titles[panel]}
           </DialogTitle>
           <DialogContent className="panel-content">
-            {panel === 'history' ? <SyncHistory dashboard={dashboard} /> : panel === 'setup' ? (
+            {panel === 'history' ? <>
+              <HistoryImport dashboard={dashboard} {...history} />
+              <SyncHistory dashboard={dashboard} />
+            </> : panel === 'setup' ? (
               <SetupGuide redirectUri={dashboard.redirectUri ?? window.location.origin + api.callbackPath} />
             ) : confirmDelete ? (
               <>
-                <p>Syncing will stop and you’ll be signed out. This deletes your Google tokens, Endurain key, sync history, dashboard layout, goals, workout links, manual Android values and synced chart data from this server.</p>
-                <p>Your original Google Health data won’t change. If you only sign out, the server keeps syncing.</p>
+                <p>Syncing will stop and you’ll be signed out. This deletes your Google and Withings tokens, Endurain key, sync history, dashboard layout, goals, workout links, manual Android values and synced chart data from this server.</p>
+                <p>Your original records won’t change. If you only sign out, the server keeps syncing.</p>
                 {deleteError && <p className="error-text" role="alert">{deleteError}</p>}
               </>
             ) : (
               <>
                 <p>Google identifies your account for sign-in. This dashboard requests <strong>read-only access</strong> to show your personal trends. Choose at least one data category on Google’s consent screen.</p>
                 <Permissions dashboard={linked ? dashboard : undefined} />
-                <p>This server encrypts your Google tokens, personal layout and goals, up to 90 days of readings (including any Android values you enter), workout summaries and sleep stages, and the last 20 sync attempts. Signing out leaves scheduled syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
+                <p>This server encrypts your Google tokens, personal layout and goals, {dashboard.historyDays ?? 90} days of readings (including any Android values you enter), workout summaries and sleep stages, and the last 20 Google sync attempts. You can extend retention to 7,300 days in Sync history. Signing out leaves scheduled syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
+                <p>Connecting Withings in Profile also stores encrypted Withings tokens, blood pressure, bone mass and body water for the selected history. Disconnect Withings in Profile to remove those imports without affecting Google readings or manual entries.</p>
                 <p>Minute heart rate and steps are used during sync for estimated load. Only day totals and coverage are saved. Local estimates aren’t Google scores.</p>
                 <p>Opening workout details or enabling map previews loads available GPS and sensor samples in memory. Locations aren’t saved. If you enable streets, your browser requests tiles from OpenStreetMap, revealing the displayed area, your IP and this site’s origin. Tiles may be cached.</p>
                 <p>Manual links and an optional Endurain key are encrypted on this server. Matching requests your own activities near the selected date from your Endurain site. It does not upload a workout or contact Strava. Disconnect in Profile to remove the stored key.</p>

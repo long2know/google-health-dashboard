@@ -1,4 +1,4 @@
-import type { AndroidReadings, Dashboard, Layout } from './health.ts';
+import type { AndroidReadings, Dashboard, HistoryProgress, Layout } from './health.ts';
 import type { EndurainActivity, WorkoutLinks, WorkoutRoute, WorkoutTelemetry } from './exercise.ts';
 
 export function createApi(basePath: string, send: typeof fetch = fetch) {
@@ -21,8 +21,8 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     return response;
   }
 
-  async function load(path: string, method: 'GET' | 'POST'): Promise<Dashboard> {
-    const response = await request(path, method);
+  async function load(path: string, method: 'GET' | 'POST', payload?: object): Promise<Dashboard> {
+    const response = await request(path, method, payload);
     return response.json();
   }
 
@@ -35,6 +35,11 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     saveWorkoutLinks: (id: string, links: WorkoutLinks) => request('workouts/links', 'POST', { id, links }),
     connectEndurain: (baseUrl: string, apiKey: string) => request('endurain/connect', 'POST', { baseUrl, apiKey }),
     disconnectEndurain: () => request('endurain/disconnect', 'POST'),
+    async connectWithings(): Promise<string> {
+      const response = await request('withings/connect', 'POST');
+      return (await response.json()).url;
+    },
+    disconnectWithings: () => load('withings/disconnect', 'POST'),
     async endurainActivity(id: string, signal: AbortSignal): Promise<EndurainActivity | null> {
       const response = await request('workouts/endurain', 'POST', { id }, signal);
       return (await response.json()).activity;
@@ -45,10 +50,10 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     async workoutRoute(id: string, signal?: AbortSignal): Promise<WorkoutRoute> {
       return (await request('workouts/route', 'POST', { id }, signal)).json();
     },
-    sync: () => load('sync', 'POST'),
-    async syncStatus(signal: AbortSignal): Promise<boolean> {
+    sync: (options?: { historyDays?: number; recheckWorkouts?: boolean }) => load('sync', 'POST', options),
+    async syncStatus(signal: AbortSignal): Promise<{ syncRunning: boolean; historyProgress?: HistoryProgress | null }> {
       const response = await request('sync/status', 'GET', undefined, signal);
-      return (await response.json()).syncRunning;
+      return response.json();
     },
     disconnect: () => load('google/disconnect', 'POST'),
     logout: () => request('logout', 'POST'),
@@ -72,6 +77,8 @@ const connectionErrors: Record<string, string> = {
   expired: 'The Google sign-in request expired. Please start again.',
   'no-scopes': 'No health permissions were granted. Choose at least one category when you connect.',
   forbidden: 'This Google account isn’t allowed to sign in. Try another account or contact the dashboard owner.',
+  'withings-denied': 'Withings access wasn’t granted. Your previous connection is unchanged.',
+  'withings-failed': 'Couldn’t link Withings. Check the registered callback URL and try again in Profile.',
 };
 
 export function errorText(error: unknown) {

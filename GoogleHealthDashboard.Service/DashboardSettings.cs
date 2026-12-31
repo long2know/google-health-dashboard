@@ -19,6 +19,10 @@ internal sealed class DashboardSettings
     internal int SyncMinutes { get; }
     internal int SyncTimeoutSeconds { get; }
     internal int GoogleTimeoutSeconds { get; }
+    internal string WithingsRedirectUri => Origin + Mount + "/oauth/withings/callback";
+    internal string? WithingsClientId { get; }
+    internal string? WithingsClientSecret { get; }
+    internal bool WithingsConfigured => WithingsClientId != null && WithingsClientSecret != null;
     internal string? TrustedEndurainBaseUrl { get; }
     internal bool Configured => ClientId != null && ClientSecret != null && EncryptionKey != null && AllowedEmails.Count > 0;
 
@@ -44,6 +48,8 @@ internal sealed class DashboardSettings
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
         ClientId = Value("Google:ClientId");
         ClientSecret = Value("Google:ClientSecret");
+        WithingsClientId = Value("Withings:ClientId");
+        WithingsClientSecret = Value("Withings:ClientSecret");
         if (Value("EncryptionKey") is { } encoded)
             EncryptionKey = ParseEncryptionKey(encoded);
         SyncMinutes = section.GetValue("SyncMinutes", 60);

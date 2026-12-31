@@ -108,7 +108,7 @@ internal sealed partial class GoogleHealthClient
         return day => day with { HeightCm = Value(readings.GetValueOrDefault(day.Date)?.HeightMillimeters) / 10 };
     }
 
-    private static DateTimeOffset MidnightUtc(DateOnly day, TimeZoneInfo zone)
+    internal static DateTimeOffset MidnightUtc(DateOnly day, TimeZoneInfo zone)
     {
         var midnight = day.ToDateTime(TimeOnly.MinValue);
         while (zone.IsInvalidTime(midnight)) midnight = midnight.AddMinutes(1);

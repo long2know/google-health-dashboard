@@ -2,16 +2,19 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Button } from '@fluentui/react-components';
 import {
   CalendarLtr20Regular, ChevronLeft20Regular, ChevronRight20Regular, Edit20Regular, HeartPulse20Regular,
-  Home20Regular, PersonRunning20Regular, WeatherMoon20Regular,
+  History20Regular, Home20Regular, PersonRunning20Regular, WeatherMoon20Regular,
 } from '@fluentui/react-icons';
-import { dateLabel, metrics, permissions, reading } from './health.ts';
+import { dateLabel, metrics, permissions, reading, readingSource } from './health.ts';
 import type { AndroidReadings, HealthData, Layout, Metric, Section } from './health.ts';
-import { chartDays, hasMetric, hasWorkoutWidget, initialLayout, matchingMetrics, missingGrant, offsetDate, panelKeys, sections } from './dashboard.ts';
+import {
+  chartDays, dashboardWindow, hasMetric, hasWorkoutWidget, initialLayout, matchingMetrics, missingGrant, offsetDate, panelKeys, sections,
+} from './dashboard.ts';
 import { WidgetEditor } from './WidgetEditor.tsx';
 import { Trend } from './Trend.tsx';
 import { SleepDetails, SleepTracked } from './SleepPanel.tsx';
 import { ExercisePanel, RecentWorkouts, type RenderWorkout } from './ExercisePanel.tsx';
 import { HealthPanel, RecoveryPanel } from './HealthPanel.tsx';
+import { WithingsPanel } from './Withings.tsx';
 import { ActivityPanel, HeartPanel } from './ActivityPanel.tsx';
 import { PhoneReadings } from './AndroidReadings.tsx';
 import { LocalEstimates } from './LocalEstimates.tsx';
@@ -25,7 +28,7 @@ function Availability({ section }: { section: Section }) {
     today: 'Readiness here is a local comparison of HRV, resting heart rate and sleep. Google’s Readiness and Resilience results are not in the public API.',
     fitness: 'Estimated load uses minute heart rate and movement, not weighted zone minutes or VO₂ max. The weekly baseline and load comparison are local, not Google’s target or training status.',
     sleep: 'The sleep index uses your goal and recorded efficiency. The public API does not include Google’s Sleep Score, adaptive sleep need or sleep debt.',
-    health: 'Google Health’s public data API doesn’t currently expose medical records, blood pressure, body responses, mood or cycle history for these read-only dashboards.',
+    health: 'Blood pressure, bone mass and body water come from Withings or manual entries, not Google Health. Connect Withings in Profile.',
   };
   return (
     <details className="coverage">
@@ -43,11 +46,12 @@ interface OverviewProps {
   controls?: ReactNode;
   renderWorkout: RenderWorkout;
   connect?: () => void;
+  openHistory?: () => void;
   saveLayout: (value: Layout) => Promise<void>;
   saveAndroid: (value: AndroidReadings) => Promise<void>;
 }
 
-export function Overview({ data, controls, renderWorkout, connect, saveLayout, saveAndroid }: OverviewProps) {
+export function Overview({ data, controls, renderWorkout, connect, openHistory, saveLayout, saveAndroid }: OverviewProps) {
   const [section, setSection] = useState<Section>('today');
   const [jumpToLog, setJumpToLog] = useState(false);
   const [anchor, setAnchor] = useState<string | null>(null);
@@ -57,18 +61,25 @@ export function Overview({ data, controls, renderWorkout, connect, saveLayout, s
   const [exploring, setExploring] = useState(false);
   const [search, setSearch] = useState('');
   const layout = useMemo(() => data.layout ?? initialLayout(data.grants), [data]);
-  const days = useMemo(() => chartDays(data, layout), [data, layout]);
-  const earliest = offsetDate(data.today, -89);
-  const date = anchor && anchor >= earliest && anchor <= data.today ? anchor : data.today;
-  const current = days.find(d => d.date === date);
-  const through = { ...data, days: days.filter(d => d.date <= date), today: date };
+  const calendar = useMemo(() => chartDays(data, layout), [data, layout]);
+  const { days, trendDays } = useMemo(() => dashboardWindow(calendar, anchor), [calendar, anchor]);
+  // Blank calendar days and other metrics do not establish workout coverage.
+  const workoutDays = useMemo(() => data.days.filter(day => day.workouts?.length), [data.days]);
+  const earliest = calendar[0]!.date;
+  const current = days.at(-1)!;
+  const date = current.date;
+  const through = { ...data, days, today: date };
   const cards = panelKeys(section, data);
   const has = (key: Metric) => hasMetric(key, data.grants);
   const allowed = cards.filter(has);
   const metric = selection && has(selection) ? selection :
-    allowed.find(key => through.days.some(day => day[key] != null)) ?? allowed[0];
+    allowed.find(key => days.some(day => day[key] != null)) ?? allowed[0];
   const activityProps = { days, date, firstHour: layout.firstHour, lastHour: layout.lastHour };
-  const workoutProps = { days, date, miles: !!layout.workoutMiles, renderWorkout };
+  const workoutProps = {
+    days: workoutDays, date, miles: !!layout.workoutMiles, renderWorkout,
+    earliest: !connect && data.exerciseFrom === undefined ? earliest :
+      data.exerciseThrough && date > data.exerciseThrough ? undefined : data.exerciseFrom ?? undefined,
+  };
   const edit = () => setEditing(true);
   const matches = exploring ? matchingMetrics(search) : [];
   const tiles = section === 'today' ? cards.slice(3) : cards;
@@ -146,7 +157,7 @@ export function Overview({ data, controls, renderWorkout, connect, saveLayout, s
           <div>
             {matches.map(key => (
               <button key={key} type="button" disabled={!has(key) && !connect} onClick={() => has(key) ? explore(key) : connect?.()}>
-                <span>{metrics[key].label}{metrics[key].grant === 'android' && ' · Manual'}</span>
+                <span>{metrics[key].label}{readingSource(key, current)}</span>
                 <strong>{has(key) ? reading(key, current?.[key]) : `Connect ${permissions[missingGrant(key, data.grants)!].name}`}</strong>
               </button>
             ))}
@@ -181,14 +192,25 @@ export function Overview({ data, controls, renderWorkout, connect, saveLayout, s
         {section === 'today' && <PhoneReadings key={date} date={date} days={days} save={saveAndroid}
           open={logging} setOpen={setLogging} preview={!connect} explore={explore} />}
         {section === 'fitness' && has('workoutCount') && (
-          <ExercisePanel {...workoutProps} jumpToLog={jumpToLog} />
+          <>
+            {openHistory && (
+              <div className="workout-history">
+                <p>{data.exerciseFrom && data.exerciseFrom <= date
+                  ? `Workouts checked ${dateLabel(data.exerciseFrom, { dateStyle: 'medium' })} – ${dateLabel(data.exerciseThrough ?? data.today, { dateStyle: 'medium' })}.`
+                  : 'Missing workouts? Check syncs or import older history.'}</p>
+                <Button appearance="subtle" icon={<History20Regular />} onClick={openHistory}>Manage history</Button>
+              </div>
+            )}
+            <ExercisePanel {...workoutProps} jumpToLog={jumpToLog} />
+          </>
         )}
         {section === 'sleep' && has('sleepMinutes') && <SleepDetails days={days} date={date} />}
+        {section === 'health' && data.withings?.connected && <WithingsPanel days={days} date={date} />}
         {section === 'health' && <HealthPanel days={days} date={date} grants={data.grants} foodTarget={layout.foodTarget} connect={connect ?? edit} />}
         {section === 'fitness' && has('steps') && <ActivityPanel {...activityProps} />}
         {section === 'health' && has('averageBpm') && <HeartPanel {...activityProps} />}
       </div>
-      {metric && <Trend data={through} metric={metric} />}
+      {metric && <Trend data={{ ...through, days: trendDays }} metric={metric} />}
       <Availability section={section} />
       <WidgetEditor open={editing} close={() => setEditing(false)} data={data} section={section}
         saveLayout={saveLayout} connect={connect} />

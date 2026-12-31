@@ -4,15 +4,17 @@ import { Dismiss20Regular } from '@fluentui/react-icons';
 import { errorText, type Api } from './api.ts';
 import { endurainBaseUrl } from './exercise.ts';
 import type { Dashboard } from './health.ts';
+import { WithingsProfile } from './Withings.tsx';
 
 interface Props {
   api: Api;
   dashboard: Dashboard;
   changed: (address: string | null) => void;
+  updateDashboard: (dashboard: Dashboard) => void;
   close: () => void;
 }
 
-export function Profile({ api, dashboard, changed, close }: Props) {
+export function Profile({ api, dashboard, changed, updateDashboard, close }: Props) {
   const connected = dashboard.endurainUrl;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,13 +49,15 @@ export function Profile({ api, dashboard, changed, close }: Props) {
   return (
     <Dialog open onOpenChange={(_, state) => { if (!state.open && !pending) close(); }}>
       <DialogSurface className="connection-panel endurain-profile">
-        <form onSubmit={update} autoComplete="off">
-          <DialogBody>
-            <DialogTitle action={<Button appearance="subtle" aria-label="Close" icon={<Dismiss20Regular />} disabled={pending} onClick={close} />}>
-              Profile
-            </DialogTitle>
-            <DialogContent className="panel-content">
-              <div><strong>{dashboard.userName}</strong><h2>Endurain</h2>
+        <DialogBody>
+          <DialogTitle action={<Button appearance="subtle" aria-label="Close" icon={<Dismiss20Regular />} disabled={pending} onClick={close} />}>
+            Profile
+          </DialogTitle>
+          <DialogContent className="panel-content">
+            <strong>{dashboard.userName}</strong>
+            <WithingsProfile dashboard={dashboard} api={api} changed={updateDashboard} />
+            <form className="endurain-form" onSubmit={update} autoComplete="off">
+              <div><h2>Endurain</h2>
                 <p>{connected ? `Connected to ${connected}` : 'Not connected'}</p>
               </div>
               <p>In Endurain open <strong>Settings → Security → Sessions &amp; access → API keys</strong>.
@@ -74,14 +78,16 @@ export function Profile({ api, dashboard, changed, close }: Props) {
               {connected && <p>Disconnecting removes this dashboard’s key, not the original activities or your manual links.</p>}
               {error && <p role="alert" className="error-text">{error}</p>}
               {notice && <output>{notice}</output>}
-            </DialogContent>
-            <DialogActions>
-              {connected && <Button type="button" disabled={pending} onClick={() => update()}>Disconnect Endurain</Button>}
-              <Button type="button" disabled={pending} onClick={close}>Done</Button>
-              <Button type="submit" appearance="primary" disabled={pending}>{pending ? 'Working…' : 'Test and save'}</Button>
-            </DialogActions>
-          </DialogBody>
-        </form>
+              <div className="endurain-buttons">
+                {connected && <Button type="button" disabled={pending} onClick={() => update()}>Disconnect Endurain</Button>}
+                <Button type="submit" appearance="primary" disabled={pending}>{pending ? 'Working…' : 'Test and save'}</Button>
+              </div>
+            </form>
+          </DialogContent>
+          <DialogActions>
+            <Button type="button" disabled={pending} onClick={close}>Done</Button>
+          </DialogActions>
+        </DialogBody>
       </DialogSurface>
     </Dialog>
   );

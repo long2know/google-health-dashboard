@@ -3,7 +3,7 @@ import {
   Add20Regular, DataTrending24Regular, HeartPulse24Regular, LockClosed16Regular, PersonRunning20Regular,
   Search20Regular, Steps24Regular, WeatherMoon24Regular,
 } from '@fluentui/react-icons';
-import { dateLabel, metrics, reading, type Day, type HealthData, type Layout, type Metric } from './health.ts';
+import { dateLabel, metrics, reading, readingSource, type Day, type HealthData, type Layout, type Metric } from './health.ts';
 import { goalProgress, hasMetric, offsetDate, scoreBand } from './dashboard.ts';
 import { activityWeek, weeklyZoneGoal } from './activity.ts';
 import './today.css';
@@ -62,7 +62,7 @@ function FocusPill({ metric, day, layout, selected, shared, explore, connect }: 
   const Icon = sleep ? WeatherMoon24Regular : metric === 'steps' ? Steps24Regular
     : config.grant === 'metrics' ? HeartPulse24Regular : DataTrending24Regular;
   const label = metric === 'estimatedReadiness' ? 'Readiness · est.' :
-    config.grant === 'android' ? `${config.label} · manual` : config.label;
+    config.label + readingSource(metric, day);
   const score = shared && metric === 'mainSleepMinutes' && day?.sleepScore != null ? `${day.sleepScore} · ${scoreBand('sleepScore', day.sleepScore)} · manual`
     : shared && metric === 'mainSleepMinutes' && day?.sleepIndex != null ? `Index ${day.sleepIndex} · local` : null;
   return (

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  activityLinks, calendarMonth, clockLabel, endurainBaseUrl, exerciseWeek, sampleExercise, workoutPace, workoutsThrough, type Workout,
+  activityLinks, calendarMonth, clockLabel, endurainBaseUrl, exerciseWeek, sampleExercise,
+  workoutCoverage, workoutMonths, workoutPace, workoutPage, workoutsThrough, type Workout,
 } from '../src/exercise.ts';
 
 const run: Workout = { type: 'RUNNING', isRun: true, startMinute: 400 };
@@ -42,6 +43,64 @@ test('the calendar includes leap days and history stops at the selected civil da
   assert.deepEqual(history.map(w => [w.date, w.startMinute]), [
     ['2024-02-29', 800], ['2024-02-29', 400], ['2024-02-28', 400],
   ]);
+});
+
+test('history covers partial months and years before the recent window, including gaps without sessions', () => {
+  const days = [
+    { date: '2020-02-29', workouts: [run, { ...run, startMinute: 900 }] },
+    { date: '2025-01-14' },
+    { date: '2025-01-15', workouts: [run] },
+  ];
+  const date = '2025-01-14';
+  const coverage = workoutCoverage(days, date, '2019-12-30');
+  assert.deepEqual(coverage, { start: '2019-12-30', coveredFrom: '2019-12-30', total: 2 });
+  const months = workoutMonths(coverage.start, date);
+  assert.deepEqual(months.slice(0, 3), ['2019-12', '2020-01', '2020-02']);
+  assert.ok(months.includes('2022-06'));
+  assert.deepEqual(months.slice(-2), ['2024-12', '2025-01']);
+  assert.deepEqual(workoutCoverage(days, date, '2024-12-16'),
+    { start: '2020-02-29', coveredFrom: '2024-12-16', total: 2 });
+  assert.deepEqual(workoutCoverage(days, '2020-02-29', '2024-12-16'),
+    { start: '2020-02-29', coveredFrom: null, total: 2 });
+});
+
+test('activity and date filters apply before paging, with direct access to an older workout day', () => {
+  const walk = { type: 'WALKING', isRun: false, startMinute: 750 };
+  const trail = { ...run, type: 'TRAIL_RUN' };
+  const history = workoutsThrough([
+    { date: '2020-02-28', workouts: [trail, walk] },
+    { date: '2020-02-29', workouts: [trail, walk] },
+    ...calendarMonth('2020-03').dates.map(date => ({ date, workouts: [run, walk] })),
+    { date: '2026-04-16', workouts: [run] },
+  ], '2026-04-16');
+  const filters = { activity: 'RUNNING', period: '2020' };
+  const first = workoutPage(history, filters);
+  const next = workoutPage(history, { ...filters, page: 2 });
+  assert.equal(first.total, 33);
+  assert.ok(first.workouts.length < first.total);
+  assert.equal(next.offset, first.workouts.length);
+  assert.deepEqual([...first.workouts, ...next.workouts], history.filter(w => w.isRun && w.date.startsWith('2020')));
+  const february = workoutPage(history, { activity: 'WALKING', period: '2020-02', page: 2 });
+  assert.equal(february.page, 1);
+  assert.deepEqual(february.workouts.map(w => w.date), ['2020-02-29', '2020-02-28']);
+  const day = workoutPage(history, { period: '2020-02-29' });
+  assert.deepEqual(day.workouts.map(w => w.type), ['WALKING', 'TRAIL_RUN']);
+});
+
+test('empty or incomplete history does not count future sessions or invent a coverage start', () => {
+  const date = '2025-05-02';
+  const future = { date: '2025-05-03', workouts: [run] };
+  const empty = workoutCoverage([future], date);
+  assert.deepEqual(empty, { start: null, coveredFrom: null, total: 0 });
+  assert.deepEqual(workoutMonths(empty.start, date), ['2025-05']);
+  const partial = [{ date: '2025-04-26', workouts: null }, { date }, future];
+  assert.deepEqual(workoutCoverage(partial, date), empty);
+  assert.deepEqual(workoutCoverage(partial, date, '2025-05-01'),
+    { start: '2025-05-01', coveredFrom: '2025-05-01', total: 0 });
+  const noMatches = workoutPage([{ ...run, date }], { activity: 'WALKING', page: 8 });
+  assert.deepEqual(noMatches.workouts, []);
+  assert.equal(noMatches.total, 0);
+  assert.equal(noMatches.offset, 0);
 });
 
 test('weekly progress distinguishes days from sessions, active time from elapsed, and run pace from other distances', () => {

@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { DataArea20Regular } from '@fluentui/react-icons';
-import { dateLabel, metrics, reading, segments, seriesFor } from './health.ts';
+import { dateLabel, isWithingsMetric, metrics, reading, segments, seriesFor } from './health.ts';
 import { metricNotes } from './dashboard.ts';
 import type { HealthData, Metric, Range } from './health.ts';
+
+const fullDate = { month: 'short', day: 'numeric', year: 'numeric' } as const;
 
 function axis(metric: Metric, values: number[]) {
   const scale = metrics[metric].unit;
@@ -46,9 +48,13 @@ function Plot({ metric, dates, values }: Series & { metric: Metric }) {
   const barWidth = Math.min(80, interval * .64);
   const x = (i: number) => (i + .5) * interval;
   const y = (v: number) => (max - v) / (max - min) * height;
-  const labels = dates.length === 7 ? 7 : width < 420 ? 4 : width > 1100 ? 10 : 7;
+  const annual = dates.length === 365;
+  const labels = dates.length === 7 ? 7 : annual ? Math.max(2, Math.min(12, Math.round(width / 80)))
+    : width < 420 ? 4 : width > 1100 ? 10 : 7;
+  const tickFormat: Intl.DateTimeFormatOptions | undefined = annual ? { month: 'short', year: 'numeric' }
+    : dates.length === 7 ? { weekday: 'short' } : undefined;
   const focus = active ?? dates.length - 1;
-  const date = dateLabel(dates[focus]!, { weekday: 'short', month: 'short', day: 'numeric' });
+  const date = dateLabel(dates[focus]!, { weekday: 'short', ...fullDate });
   const value = reading(metric, values[focus]!);
 
   return (
@@ -95,7 +101,7 @@ function Plot({ metric, dates, values }: Series & { metric: Metric }) {
             const index = Math.round(i * (dates.length - 1) / (labels - 1));
             return (
               <span key={index} style={{ left: `${100 * (index + .5) / dates.length}%` }}>
-                {dateLabel(dates[index]!, dates.length === 7 ? { weekday: 'short' } : undefined)}
+                {dateLabel(dates[index]!, tickFormat)}
               </span>
             );
           })}
@@ -120,17 +126,21 @@ function Plot({ metric, dates, values }: Series & { metric: Metric }) {
 }
 
 export function Trend({ data, metric }: { data: HealthData; metric: Metric }) {
-  const [range, setRange] = useState<Range>(7);
+  const [selected, setRange] = useState<Range>(7);
+  const ranges = ([7, 30, 90, 365] as const).filter(days => days <= (data.historyDays ?? 90));
+  const range = ranges.includes(selected) ? selected : 90;
   const series = seriesFor(data, range, metric);
+  const start = series.dates[0]!;
+  const crossesYear = start.slice(0, 4) !== data.today.slice(0, 4);
   return (
     <section id="trend" className="trend" data-metric={metric} data-category={metrics[metric].grant} aria-labelledby="trend-title">
       <div className="trend-head">
         <div>
           <h2 id="trend-title">{metrics[metric].label} trend</h2>
-          <p>{dateLabel(series.dates[0]!)} – {dateLabel(data.today, { month: 'short', day: 'numeric', year: 'numeric' })}</p>
+          <p>{dateLabel(start, crossesYear ? fullDate : undefined)} – {dateLabel(data.today, fullDate)}</p>
         </div>
         <fieldset className="range-switch" aria-label="Chart range">
-          {([7, 30, 90] as const).map(days => (
+          {ranges.map(days => (
             <button type="button" key={days} aria-pressed={range === days} onClick={() => setRange(days)}>
               {days} days
             </button>
@@ -138,12 +148,15 @@ export function Trend({ data, metric }: { data: HealthData; metric: Metric }) {
         </fieldset>
       </div>
       {metricNotes[metric] && <p className="metric-note">{metricNotes[metric]}</p>}
-      {metrics[metric].grant === 'android' && <p className="metric-note">Manual values from Today → From Android. Not calculated or synced by this app.</p>}
+      {metrics[metric].grant === 'android' && <p className="metric-note">{isWithingsMetric(metric)
+        ? 'The latest Withings reading each day, unless you enter a value in Today → From Android. Blood pressure uses paired readings.'
+        : 'Manual values from Today → From Android. Not calculated or synced by this app.'}</p>}
       {series.average === null ? (
         <div className="no-data">
           <DataArea20Regular />
           <strong>No readings in these {range} days</strong>
-          <p>{metrics[metric].grant === 'android' ? 'Enter a value under Today → From Android.'
+          <p>{isWithingsMetric(metric) ? 'Connect Withings in Profile or enter a value under Today → From Android.'
+            : metrics[metric].grant === 'android' ? 'Enter a value under Today → From Android.'
             : 'Try another period or sync after your device records data.'}</p>
         </div>
       ) : (

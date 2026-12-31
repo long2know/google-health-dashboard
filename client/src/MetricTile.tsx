@@ -1,5 +1,5 @@
 import { LockClosed16Regular } from '@fluentui/react-icons';
-import { metrics, segments, type HealthData, type Metric, type Section } from './health.ts';
+import { metrics, readingSource, segments, type HealthData, type Metric, type Section } from './health.ts';
 import { metricTileData } from './metricTile.ts';
 import './metricTile.css';
 
@@ -99,7 +99,7 @@ export function MetricTile({ metric, data, section, shared, selected, onClick, d
       aria-label={tile ? undefined : `Grant access to ${config.label}`} title={tile?.detail}
       disabled={disabled} onClick={onClick}>
       <span className="metric-tile-content">
-        <span className="metric-tile-label">{tile?.label ?? config.label}{config.grant === 'android' && ' · Manual'}</span>
+        <span className="metric-tile-label">{tile?.label ?? config.label}{readingSource(metric, data.days.at(-1))}</span>
         {tile ? <TileContent tile={tile} /> : <span className="metric-tile-locked"><LockClosed16Regular /> Not shared</span>}
       </span>
     </button>

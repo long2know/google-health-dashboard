@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
 
 namespace GoogleHealthDashboard;
 
@@ -10,10 +11,12 @@ internal sealed class HealthRead
 {
     internal List<HealthDay> Days { get; } = [];
     internal List<GoogleHealthAccessException> Denied { get; } = [];
-    internal int Completed { get; set; }
+    internal HashSet<string> Requested { get; } = new(StringComparer.Ordinal);
+    internal HashSet<string> Succeeded { get; } = new(StringComparer.Ordinal);
+    internal int Completed => Succeeded.Count;
 }
 
-internal sealed partial class GoogleHealthClient(HttpClient http, Action? retrying = null)
+internal sealed partial class GoogleHealthClient(HttpClient http, Action? retrying = null, RateLimiter? quota = null)
 {
     private const int WindowDays = 90;
     private const int MaxPages = 100;
@@ -29,7 +32,7 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
 
     internal async Task<HealthRead> ReadAsync(string accessToken, IReadOnlySet<string> scopes,
         DateOnly from, DateOnly through, CancellationToken ct, IReadOnlyList<HealthDay>? cached = null, TimeZoneInfo? zone = null,
-        CancellationToken deadline = default)
+        CancellationToken deadline = default, IReadOnlySet<string>? selected = null)
     {
         ct.ThrowIfCancellationRequested();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline);
@@ -39,8 +42,9 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
         var previous = cached?.ToDictionary(d => d.Date);
         while (from < end)
         {
-            var until = DateOnly.FromDayNumber(Math.Min(from.DayNumber + WindowDays, end.DayNumber));
-            await ReadWindowAsync(accessToken, scopes, from, until, result, previous, zone ?? TimeZoneInfo.Utc, budget.Token);
+            var until = selected is { Count: 1 } && selected.Contains("electrocardiogram")
+                ? end : DateOnly.FromDayNumber(Math.Min(from.DayNumber + WindowDays, end.DayNumber));
+            await ReadWindowAsync(accessToken, scopes, from, until, result, previous, zone ?? TimeZoneInfo.Utc, budget.Token, selected);
             ct.ThrowIfCancellationRequested();
             if (deadline.IsCancellationRequested) break;
             from = until;
@@ -52,18 +56,22 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
         Func<GoogleHealthClient, CancellationToken, Task<Func<HealthDay, HealthDay>>> Fetch);
 
     private async Task ReadWindowAsync(string accessToken, IReadOnlySet<string> scopes, DateOnly start, DateOnly end,
-        HealthRead result, IReadOnlyDictionary<DateOnly, HealthDay>? previous, TimeZoneInfo zone, CancellationToken ct)
+        HealthRead result, IReadOnlyDictionary<DateOnly, HealthDay>? previous, TimeZoneInfo zone, CancellationToken ct,
+        IReadOnlySet<string>? selected)
     {
         var days = Enumerable.Range(0, end.DayNumber - start.DayNumber)
             .Select(i => start.AddDays(i)).Select(date => previous?.GetValueOrDefault(date) ?? new HealthDay(date)).ToArray();
 
         var streams = new List<StreamRead>();
         void Stream(string type, Func<GoogleHealthClient, CancellationToken, Task<Func<HealthDay, HealthDay>>> fetch,
-            bool supplemental = false) => streams.Add(new(type, supplemental, fetch));
+            bool supplemental = false)
+        {
+            if (selected == null || selected.Contains(type)) streams.Add(new(type, supplemental, fetch));
+        }
 
         async ValueTask ReadStream(StreamRead stream, CancellationToken token)
         {
-            var reader = new GoogleHealthClient(http, retrying) { Operation = stream.Type };
+            var reader = new GoogleHealthClient(http, retrying, quota) { Operation = stream.Type };
             try
             {
                 var apply = await stream.Fetch(reader, token);
@@ -71,7 +79,7 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
                 lock (result)
                 {
                     days = days.Select(apply).ToArray();
-                    result.Completed++;
+                    result.Succeeded.Add(stream.Type);
                 }
             }
             catch (GoogleHealthAccessException e) when (!e.Global || stream.Supplemental && e.Reason == "API_PRIVATE_PREVIEW_ACCESS_DENIED")
@@ -112,10 +120,10 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
             Stream("sleep", (reader, token) => reader.ReadSleepAsync(accessToken, start, end, token));
         if (scopes.Contains(GoogleScopes.Activity))
         {
+            Stream("exercise", (reader, token) => reader.ReadExerciseAsync(accessToken, start, end, token), true);
             RollUp("steps", (day, p) => day with { Steps = Value(p?.Steps?.CountSum) });
             RollUp("distance", (day, p) => day with { DistanceMeters = Value(p?.Distance?.MillimetersSum) / 1000 });
             RollUp("active-zone-minutes", (day, p) => day with { ActiveZoneMinutes = p?.ActiveZoneMinutes?.Total() });
-            Stream("exercise", (reader, token) => reader.ReadExerciseAsync(accessToken, start, end, token), true);
             RollUp("total-calories", (d, p) => d with { TotalCalories = Value(p?.TotalCalories?.KcalSum) }, 14);
             RollUp("active-minutes", SetActiveMinutes, 14);
             RollUp("floors", (d, p) => d with { Floors = Value(p?.Floors?.CountSum) });
@@ -173,20 +181,24 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
         if (scopes.Contains(GoogleScopes.Rhythm))
             Stream("irregular-rhythm-notification", (reader, token) => reader.ReadEventsAsync(accessToken, false, start, end, zone, token), true);
 
+        var cardio = (selected == null || selected.Contains("cardio estimate")) &&
+            scopes.Contains(GoogleScopes.Activity) && scopes.Contains(GoogleScopes.Metrics);
+        result.Requested.UnionWith(streams.Select(s => s.Type));
+        if (cardio) result.Requested.Add("cardio estimate");
         try
         {
             await Parallel.ForEachAsync(streams, new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = ct }, ReadStream);
-            if (scopes.Contains(GoogleScopes.Activity) && scopes.Contains(GoogleScopes.Metrics) &&
-                !result.Denied.Any(error => error.Operation is "exercise" or "daily-resting-heart-rate" or "daily-heart-rate-zones"))
+            if (cardio && !result.Denied.Any(error => error.Operation is "exercise" or "daily-resting-heart-rate" or "daily-heart-rate-zones"))
             {
                 // Cardio depends on complete exercise, resting rate and personal zones.
                 Operation = "cardio estimate";
                 var staged = days.ToArray();
                 try
                 {
-                    await ReadCardioEstimateAsync(accessToken, start, end, zone, staged, ct);
+                    await ReadCardioEstimateAsync(accessToken, start, end, zone, staged, ct,
+                        previous?.GetValueOrDefault(start.AddDays(-1))?.Workouts);
                     days = staged;
-                    result.Completed++;
+                    result.Succeeded.Add(Operation);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
@@ -254,7 +266,7 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
                 rollup = request.Method == HttpMethod.Post;
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
                 return request;
-            }, ct, retrying);
+            }, ct, retrying, quota);
             await GoogleHealthAccessException.EnsureSuccessAsync(response, Operation, ct);
 
             var page = await response.Content.ReadFromJsonAsync<Page<T>>(Json, ct) ?? throw InvalidResponse();

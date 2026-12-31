@@ -57,6 +57,18 @@ test('calendar windows include leap days and cross DST without skipping dates', 
   assert.equal(datesEndingOn('2024-11-04', 90)[0], '2024-08-07');
 });
 
+test('365-day trends include leap day, ignore older history and keep zero distinct from gaps', () => {
+  const result = seriesFor({
+    ...data, historyDays: 730,
+    days: [day('2023-03-03', 900), day('2023-03-04', 0), day('2024-02-29', 250), day('2024-03-02', 50)],
+  }, 365, 'steps');
+  assert.equal(result.dates[0], '2023-03-04');
+  assert.equal(result.dates.at(-3), '2024-02-29');
+  assert.deepEqual(result.values.slice(-3), [250, null, 50]);
+  assert.equal(result.count, 3);
+  assert.equal(result.average, 100);
+});
+
 test('absent days and null readings are gaps, but zero counts towards the average', () => {
   const result = seriesFor(data, 7, 'steps');
   assert.deepEqual(result.values, [null, null, 4321, null, null, 0, null]);
