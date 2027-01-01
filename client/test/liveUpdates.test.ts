@@ -12,6 +12,7 @@ const dashboard: Dashboard = {
   connected: true, signedIn: true, userName: 'Sample', timeZone: 'UTC', today: '2027-01-01',
   version: 'test', configured: true, reconnectRequired: false, grants: [], days: [],
   syncError: null, lastSyncedAt: latest.startedAt, syncRuns: [latest], defaultSyncLookbackDays: 7, syncLookbackDays: null,
+  primaryProvider: 'google', primaryProviders: [], workoutProvider: 'none', hasSavedEndurain: false, providerRevision: null,
 };
 
 test('the idle check notices even a completed run between polls and a change of local date', () => {
@@ -21,6 +22,7 @@ test('the idle check notices even a completed run between polls and a change of 
   assert.equal(dashboardChanged(dashboard, { ...unchanged, signedIn: false }), true);
   assert.equal(dashboardChanged(dashboard, { ...unchanged, today: '2027-01-02' }), true);
   assert.equal(dashboardChanged(dashboard, { ...unchanged, syncLookbackDays: 0 }), true);
+  assert.equal(dashboardChanged(dashboard, { ...unchanged, providerRevision: 'incoming-import' }), true);
   assert.equal(dashboardChanged(dashboard, { ...unchanged, syncRunning: true }), true);
 });
 

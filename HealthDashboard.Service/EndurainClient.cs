@@ -89,7 +89,7 @@ internal sealed class EndurainClient(HttpClient http)
     }
 
     internal static bool Matches(EndurainSession session, WorkoutSummary google) =>
-        Summary.Matches(google, session.Sport, session.Workout.StartTime, session.Workout.ElapsedSeconds,
+        WorkoutMatching.Matches(google, session.Sport, session.Workout.StartTime, session.Workout.ElapsedSeconds,
             session.Workout.ActiveSeconds, session.Workout.DistanceMeters);
 
     internal async Task<EndurainActivity> ReadActivityAsync(EndurainConnection connection, EndurainSession session,
@@ -236,12 +236,10 @@ internal sealed class EndurainClient(HttpClient http)
                     JsonValueKind.String => StravaActivityId.GetString(),
                     _ => null
                 };
-                if (ValidId(direct)) return root + direct;
+                if (StravaActivity.ValidId(direct)) return root + direct;
                 var ids = Sources?.Where(source => source?.Kind == "strava").Select(source => source!.ExternalId)
-                    .Where(ValidId).Distinct().Take(2).ToArray();
+                    .Where(StravaActivity.ValidId).Distinct().Take(2).ToArray();
                 return ids is [var id] ? root + id : null;
-
-                static bool ValidId(string? value) => WorkoutSummary.IsId(value) && value![0] != '0';
             }
         }
 
@@ -260,7 +258,7 @@ internal sealed class EndurainClient(HttpClient http)
             // An offsetless timestamp can place a session on a calendar but cannot identify a Google recording.
             var local = instant is { } at ? TimeZoneInfo.ConvertTime(at, zone).DateTime : start;
             var elapsed = TotalElapsedTime ?? (Instant(EndTime) - instant)?.TotalSeconds;
-            var workout = new WorkoutSummary(WorkoutType(sport), local.Hour * 60 + local.Minute,
+            var workout = new WorkoutSummary(WorkoutMatching.WorkoutType(sport), local.Hour * 60 + local.Minute,
                 Valid(TotalTimerTime, 0, 1_209_600), Valid(elapsed, 0, 1_209_600), Valid(Distance, 0, 50_000_000),
                 Valid(Calories, 0, 1_000_000), Valid(AverageHr, 1, 254), null, Valid(ElevationGain, 0, 1_000_000),
                 Valid(Pace, 0, 60) * 1000, Valid(AverageSpeed, 0, 150) * 3.6, Valid(AverageCad, 0, 500),
@@ -271,74 +269,8 @@ internal sealed class EndurainClient(HttpClient http)
             return new(Id, DateOnly.FromDateTime(local), sport, workout, Text(Name, connection), StravaUrl);
         }
 
-        private static string WorkoutType(string sport) => sport switch
-        {
-            "run" or "virtual_run" => "RUNNING",
-            "treadmill_run" => "TREADMILL",
-            "ride" or "commuting_ride" or "mixed_surface_ride" or "virtual_ride" => "BIKING",
-            "indoor_ride" => "STATIONARY_BIKE",
-            "gravel_ride" => "GRAVEL_BIKING",
-            "mtb_ride" => "MOUNTAIN_BIKE",
-            "ebike_ride" or "ebike_mountain_ride" => "ELECTRIC_BIKE",
-            "walk" or "indoor_walk" => "WALKING",
-            "hike" => "HIKING",
-            "lap_swimming" => "SWIMMING_POOL",
-            "open_water_swimming" => "SWIMMING_OPEN_WATER",
-            "alpine_ski" => "DOWNHILL_SKI",
-            "nordic_ski" => "CROSS_COUNTRY_SKI",
-            "snowboard" => "SNOWBOARDING",
-            "snow_shoeing" => "SNOWSHOEING",
-            "jump_rope" => "JUMPING_ROPE",
-            _ => sport.ToUpperInvariant()
-        };
-
         internal bool Matches(WorkoutSummary workout) =>
-            Matches(workout, ActivityType, Instant(StartTime), TotalElapsedTime, TotalTimerTime, Distance);
-
-        internal static bool Matches(WorkoutSummary workout, string? sport, DateTimeOffset? start,
-            double? elapsed, double? timer, double? meters)
-        {
-            if (workout.StartTime is not { } expected || start == null ||
-                Math.Abs((start.Value - expected).TotalSeconds) > 90 || !Compatible(sport, workout))
-                return false;
-
-            var duration = workout.ElapsedSeconds is > 0 && elapsed is > 0
-                ? Close(workout.ElapsedSeconds, elapsed, 20)
-                : Close(workout.DurationSeconds, timer ?? elapsed, 20);
-            var distance = Close(workout.DistanceMeters, meters, 50);
-            return (duration == true || distance == true) && duration != false && distance != false;
-
-            static bool? Close(double? expected, double? actual, double tolerance) =>
-                expected is > 0 && actual is > 0
-                    ? Math.Abs(expected.Value - actual.Value) <= Math.Max(tolerance, expected.Value * .05) : null;
-        }
-
-        private static bool Compatible(string? sport, WorkoutSummary workout) => sport switch
-        {
-            "run" or "trail_run" or "virtual_run" or "track_run" or "treadmill_run" => workout.IsRun,
-            "ride" or "gravel_ride" or "mtb_ride" or "virtual_ride" or "commuting_ride" or "indoor_ride" or
-                "mixed_surface_ride" or "ebike_ride" or "ebike_mountain_ride" => workout.Type is "BIKING" or
-                "OUTDOOR_BIKE" or "MOUNTAIN_BIKE" or "GRAVEL_BIKING" or "ELECTRIC_BIKE" or "STATIONARY_BIKE"
-                or "TRACK_CYCLING" or "CYCLOCROSS" or "BIKEPACKING" or "SPINNING" or "SOULCYCLE",
-            "walk" or "indoor_walk" => workout.Type is "WALKING" or "TREADMILL_WALK" or "STROLLER_WALK"
-                or "INCLINE_WALK" or "DOG_WALKING" or "POWER_WALKING" or "RACE_WALKING" or "NORDIC_WALKING" or "WALK_WITH_WEIGHTS",
-            "hike" => workout.Type == "HIKING",
-            "lap_swimming" => workout.Type is "SWIMMING" or "SWIMMING_POOL",
-            "open_water_swimming" => workout.Type is "SWIMMING" or "SWIMMING_OPEN_WATER",
-            "strength_training" => workout.Type is "STRENGTH_TRAINING" or "FUNCTIONAL_STRENGTH_TRAINING" or "WEIGHTS"
-                or "WEIGHTLIFTING" or "WEIGHT_MACHINES" or "FREE_WEIGHTS" or "POWERLIFTING" or "OLYMPIC_WEIGHTLIFTING",
-            "rowing" => workout.Type is "ROWING" or "ROWING_MACHINE",
-            "alpine_ski" => workout.Type is "SKIING" or "DOWNHILL_SKI",
-            "nordic_ski" => workout.Type == "CROSS_COUNTRY_SKI",
-            "snowboard" => workout.Type == "SNOWBOARDING",
-            "snow_shoeing" => workout.Type == "SNOWSHOEING",
-            "jump_rope" => workout.Type == "JUMPING_ROPE",
-            "pickleball" => workout.Type == "PICKELBALL",
-            "yoga" or "tennis" or "table_tennis" or "hiit" or "crossfit" or "soccer" or "kayaking" or "sailing"
-                or "padel" or "squash" or "racquetball" or "badminton" or "multisport"
-                => sport.Equals(workout.Type, StringComparison.OrdinalIgnoreCase),
-            _ => false
-        };
+            WorkoutMatching.Matches(workout, ActivityType, Instant(StartTime), TotalElapsedTime, TotalTimerTime, Distance);
     }
 
     private sealed record Zone(string? Hr = null, int? TimeSeconds = null);

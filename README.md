@@ -1,6 +1,6 @@
 # Health Dashboard
 
-A self-hosted dashboard for [Google Health](https://developers.google.com/health/), with optional [Withings measurements](#connect-withings), [Endurain workouts](#connect-endurain) and a [private step leaderboard](#step-leaderboard). Explore **Today**, **Fitness**, **Sleep** and **Health** with customizable cards, [workouts and route maps](#workouts-and-route-maps), and 7-, 30-, 90- and 365-day trends. The dashboard reads your data without modifying it. Save goals, layouts and optional manual readings on your server. **Preview sample data** uses fictional data in the browser and saves nothing to the server.
+A self-hosted dashboard for [Google Health](https://developers.google.com/health/), with optional [Withings measurements](#connect-withings), [Endurain workouts](#connect-endurain) or [Strava imports](#strava-imports), and a [private step leaderboard](#step-leaderboard). Explore **Today**, **Fitness**, **Sleep** and **Health** with customizable cards, [workouts and route maps](#workouts-and-route-maps), and 7-, 30-, 90- and 365-day trends. The dashboard reads your data without modifying it. Save goals, layouts and optional manual readings on your server. **Preview sample data** uses fictional data in the browser and saves nothing to the server.
 
 One Linux/amd64 container runs ASP.NET Core 11 and serves a TypeScript/React client built with Fluent UI. SQLite lives under `/data`. There is no separate database server, JavaScript runtime, Authentik dependency or AI provider. This is an independent project, not a Google product.
 
@@ -147,7 +147,7 @@ Google checks recent dates first. It works backwards through missing history, pr
 
 **Sync now** and scheduled runs recheck today plus the previous **7 calendar days** by default, then fill missing history. A Friday refresh includes last Friday (eight dates total). The recent check never starts before a source's import start. The server uses the account's time zone and Google's civil dates for daily summaries.
 
-Use **Sync history → Regular sync lookback** to set 0–30 prior days for your account across all sources. `0` checks today only, `2` restores the previous Google and Withings overlap. **Use server default** removes your override. Saving changes the next regular sync without changing import dates, clearing history or starting a new job.
+Use **Sync history → Regular sync lookback** to set 0–30 prior days for Google, Withings and active Endurain connections. `0` checks today only, `2` restores the previous Google and Withings overlap. **Use server default** removes your override. Saving changes the next regular sync without changing import dates, clearing history or starting a new job. Strava receives files or deliveries instead of polling.
 
 With the included Compose file, `HEALTH_DASHBOARD_SYNC_LOOKBACK_DAYS` sets the server default (`7`); custom stacks use `HealthDashboard__SyncLookbackDays`. This is independent of `HEALTH_DASHBOARD_SYNC_MINUTES` (15–1440, default `60`, or `0` for manual sync only). Recreate the container after environment changes.
 
@@ -158,6 +158,48 @@ With the included Compose file, `HEALTH_DASHBOARD_SYNC_LOOKBACK_DAYS` sets the s
 - **Re-sync** checks the saved range again for one source. Existing readings remain available until successful replacements arrive. Repeating an import updates existing days and activities rather than appending duplicates. **Recheck workouts** refreshes older workouts without resetting the other Google metrics.
 
 In **Fitness → All workouts**, use year, month and activity filters or page through the log. The coverage dates describe successful reads, not how many days included sessions. If a workout was corrected or added to Google outside the configured lookback, use **Recheck workouts**. This requests older exercise summaries again, not a reset of other history. Routes and chart samples are still loaded on demand.
+
+### Choose data sources
+
+Open **Account → Profile**. **Google Health** is currently the only available primary health provider and Google sign-in is still required. Withings is independent. Under **Additional workouts**, choose **None**, **Endurain** or **Strava imports**, then **Save sources**. This is an account setting, not a browser preference.
+
+Existing Endurain connections stay selected on upgrade. Only one extra workout source contributes to your calendar and totals at a time. Switching pauses the previous source and hides its workouts without deleting them. Switching away from Strava revokes its delivery key. Choose the source again to see or remove its saved imports.
+
+### Strava imports
+
+Select **Strava imports** in Profile. No Strava developer application, password, browser session or Endurain server is required. This is an import of your own exported summaries, not a connection to Strava’s website or API. **Sync now** does not fetch Strava data.
+
+1. Unzip your [Strava account export](https://support.strava.com/en-us/articles/15401919-how-do-i-export-my-strava-data) locally. Select the English **activities.csv** file, not the ZIP. Alternatively select an [Agent Automation activity list](https://github.com/long2know/agent-automation/blob/main/shared/fitness.ts) as JSON.
+2. Choose **Import workouts**. Uploads are limited to 8 MiB and 20,000 rows. Split larger exports into smaller files, repeating the CSV header. Dates in the English CSV are read as UTC. The second `Distance` column contains meters; a lone display column has ambiguous units and is ignored.
+3. See **Fitness → All workouts** for Strava-only and matched Google + Strava activities. Matching uses a saved Strava link or a unique match by time, sport and consistent measurements. The Google workout keeps its ID and charts. Strava-only entries show a summary and a **View on Strava** link. Use **Edit links** or **Keep separate** on the Google workout to override a match.
+
+The JSON format is an array. Keep IDs as strings, include the UTC offset on `start`, and use meters for `distance` and `elevation` and seconds for `duration`:
+
+```json
+[
+  {"stravaId":"1234567890","title":"Morning run","type":"Run","start":"2026-12-27T08:15:00Z","distance":5100,"duration":1700,"elevation":42}
+]
+```
+
+**Automatic delivery:** In **Profile → Strava imports → Automatic delivery**, choose **Create delivery key**. Copy the key when shown. It allows adding or updating Strava summaries for this account, not reading data, deleting records or signing in. Replacing or revoking the key invalidates the old one immediately.
+
+In [Agent Automation](https://github.com/long2know/agent-automation), add an HTTPS webhook connection with the displayed URL and **Bearer** authentication. Put the key only in the connection’s token field. For your staged exports, use a `strava.listActivities` tool step with ID `activities`, then a **Notify** step with that webhook connection as its channel and `{{activities}}` as its message. Use small pages: Notify accepts at most 16,000 characters. Schedule delivery in the sending application. This does not require an AI step.
+
+The receiver at `<mount>/api/strava/inbox` accepts authenticated `HEAD` for a connection check and `POST` with `Content-Type: application/json` and `Authorization: Bearer <delivery key>`. Send a JSON array or Agent Automation’s `{"message":"<JSON array>"}` envelope, up to 128 KiB per request. A `204` acknowledges success. Empty lists are harmless. A partial delivery never removes missing workouts. For larger file uploads, use the updated [nginx example](deploy/nginx/health-dashboard.conf) or set `client_max_body_size 8m` for the dashboard location.
+
+The dashboard stores only encrypted summaries, not uploaded files, notes or GPS tracks. Repeating an ID updates the saved workout. A malformed batch or conflicting copies of an ID in the same file are rejected together. **Remove Strava imports** clears these summaries and revokes delivery without removing Google workouts, saved manual links or originals. **Live updates** picks up new deliveries without a browser refresh.
+
+### Other health providers (research only)
+
+These are **not active integrations**. A Google-independent primary provider will require separating sign-in from Google Health consent, keeping per-source history and mapping provider-specific measurements without duplicating daily totals or treating different readiness scores as interchangeable.
+
+| Provider | Practical path |
+| --- | --- |
+| [Oura](https://cloud.ouraring.com/v2/docs) | OAuth and the cloud API fit the existing server. Start with daily sleep, readiness, heart rate, activity and workouts; use paged history and refresh-token rotation. Gen3 and later require [active membership](https://support.ouraring.com/hc/en-us/articles/4415266939155-The-Oura-API). |
+| [Apple Health / Fitness](https://developer.apple.com/documentation/healthkit/reading-data-from-healthkit) | An iPhone HealthKit companion could send changes and deletions, including supported Apple Watch workouts and activity summaries. [Health XML export](https://support.apple.com/guide/iphone/share-your-health-data-iph5ede58c3d/ios) is a manual alternative. Sign in with Apple does not grant HealthKit access. |
+| [Samsung Health](https://developer.samsung.com/health/blog/en/accessing-samsung-health-data-through-health-connect) | Use an Android companion with Health Connect permissions, including separate permissions for [older history](https://developer.android.com/health-and-fitness/health-connect/read-data) and background reads. The richer [Samsung Health Data SDK](https://developer.samsung.com/health/data/guide/app-verification.html) needs partner approval for public distribution. |
+
+If keeping Google as the primary is acceptable, its [mobile app can already upload permitted Apple Health and Health Connect records](https://developers.google.com/health/data-management/sync/local-datastores) to the Google Health API. The available metrics and historical depth depend on what the phone shares. Other server-side candidates include [Garmin Connect Personal](https://developer.garmin.com/gc-developer-program/overview/) for the owner's own health data and FIT files, and [Polar AccessLink](https://www.polar.com/accesslink-api/) for OAuth-based training and daily activity.
 
 ### Connect Withings
 
@@ -211,7 +253,7 @@ Select a workout or **View details** for its map, charts, links, zone minutes, m
 Endurain imports your own workout summaries independently, even without Google Activity access. You can keep an existing **Google Health → Strava → Endurain** pipeline. The dashboard does not need a Strava token. **Fitness → All workouts** filters Google-only, Endurain-only and matched workouts. A matched pair counts once. Daily Google steps, energy and distance are never increased by an imported workout.
 
 1. In Endurain v0.22.x go to **Settings → Security → Sessions & access → API keys**. Create a [key](https://docs.endurain.com/integrate/api-keys/) with **`activities:read` only**. Copy it when shown.
-2. On the dashboard, open your account menu → **Profile**. Enter the HTTPS website root (e.g. `https://fitness.example.org`, including a path prefix if applicable, not `/api/v1` or an activity URL) and paste the key. Choose **Test and save**. The server verifies a read before replacing a saved key. The key is encrypted per account, never returned to the browser or kept in browser storage.
+2. On the dashboard, open **Profile → Additional workouts → Endurain → Save sources**. Enter the HTTPS website root (e.g. `https://fitness.example.org`, including a path prefix if applicable, not `/api/v1` or an activity URL) and paste the key. Choose **Test and save**. The server verifies a read before replacing a saved key. The key is encrypted per account, never returned to the browser or kept in browser storage.
 3. The import starts automatically. Use **Sync history → Endurain history** for a separate window, or **Profile → Sync Endurain** to refresh it. Check the imported and matched counts in Fitness. **View details** loads available samples. **View on Strava** opens the original recording if its ID is available.
 4. To resolve a duplicate, open the Google workout and choose **Link Strava or Endurain**, **Override links** or **Edit links**. Select a nearby unmatched recording or paste its URL. **Keep separate** prevents matching without removing shortcuts. Uncheck it to allow matching again. **Use Google Health only** switches charts without changing the match.
 

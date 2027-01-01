@@ -10,7 +10,8 @@ import { Measurements } from './ExercisePanel.tsx';
 import { dateLabel, type HealthData } from './health.ts';
 import { useNavigation } from './navigation.tsx';
 import {
-  workoutById, workoutKey, workoutShortcuts, workoutSource, type EndurainActivity, type WorkoutEntry, type WorkoutLinks, type WorkoutSample,
+  isStandaloneImport, workoutById, workoutKey, workoutShortcuts, workoutSource, workoutSourceLabels,
+  type EndurainActivity, type WorkoutEntry, type WorkoutLinks, type WorkoutSample,
 } from './exercise.ts';
 import { altitudeLabel, elapsedLabel, speedLabel, workoutDistance, workoutHighlights, workoutTitle } from './workoutFormat.ts';
 import { hasEndurainDetail, loadWorkoutDetail, sampleWorkoutDetail, type WorkoutDetail } from './workoutDetail.ts';
@@ -162,21 +163,22 @@ function WorkoutContent({ workout: w, data, api, mode, saveLinks, reconnect }: W
   const compact = mode === 'row';
   const id = w.id;
   const source = workoutSource(w);
-  const standalone = source === 'endurain';
+  const standalone = isStandaloneImport(source);
+  const summaryOnly = source === 'strava';
   const links = id && !standalone ? data.workoutLinks?.[id] : undefined;
   const endurain = hasEndurainDetail(w, !!data.endurainUrl, links);
   const miles = !!data.layout?.workoutMiles;
   const streets = !!data.layout?.workoutStreets;
-  const canMap = !!id && (endurain || data.grants.includes('location'));
+  const canMap = !!id && !summaryOnly && (endurain || data.grants.includes('location'));
   const preview = mode === 'card' && canMap && (showMap ?? (!!data.layout?.previewRoutes && w.hasGps === true));
   const preferEndurain = endurain && !googleOnly;
-  const key = id && (preview || mode === 'dialog')
+  const key = id && !summaryOnly && (preview || mode === 'dialog')
     ? JSON.stringify([id, source, preferEndurain, data.endurainUrl, links, w.sourceLinks, w.startTime, data.grants]) : undefined;
   const sample = useMemo(() => !api && key ? sampleWorkoutDetail(w) : undefined, [api, key, w]);
   const detail = sample ?? (loaded && loaded.key === key && loaded.days === days ? loaded.detail : undefined);
   const activity = detail?.endurain;
   const shortcuts = workoutShortcuts(w, links, activity?.links);
-  const title = activity?.name ?? (googleOnly ? null : w.endurainName) ?? workoutTitle(w);
+  const title = activity?.name ?? (googleOnly ? null : w.endurainName) ?? w.stravaName ?? workoutTitle(w);
   const time = `${String(Math.floor(w.startMinute / 60)).padStart(2, '0')}:${String(w.startMinute % 60).padStart(2, '0')}`;
   const when = `${dateLabel(w.date, { day: 'numeric', month: 'short', year: 'numeric' })} · ${time}`;
 
@@ -185,10 +187,10 @@ function WorkoutContent({ workout: w, data, api, mode, saveLinks, reconnect }: W
     return readDetail(days, api, id, key, preferEndurain, detail => setLoaded({ key, days, detail }));
   }, [api, days, id, key, preferEndurain]);
 
-  const paired = source === 'both' || (!standalone && !!activity);
+  const badgeSource = source === 'google' && activity ? 'both' : source;
   const badge = (
-    <span className="exercise-source" data-source={paired ? 'both' : source}>
-      {paired ? 'Google Health + Endurain' : standalone ? 'Endurain' : 'Google Health'}
+    <span className="exercise-source" data-source={badgeSource}>
+      {workoutSourceLabels[badgeSource]}
     </span>
   );
   const highlights = <Highlights compact={compact} rows={workoutHighlights(w, miles, googleOnly ? w.averageBpm ?? null : activity?.averageBpm ?? undefined,
@@ -198,9 +200,9 @@ function WorkoutContent({ workout: w, data, api, mode, saveLinks, reconnect }: W
 
   if (mode === 'dialog') {
     const dismiss = () => close({ workout: undefined });
-    const heart = standalone ? { ...workoutHeart(w, undefined, activity), source: 'Endurain' }
+    const heart = standalone ? { ...workoutHeart(w, undefined, activity), source: workoutSourceLabels[source] }
       : workoutHeart(w, days.find(day => day.date === w.date)?.heartZones, activity);
-    const match = links?.separate ? 'Kept separate' : w.match === 'automatic' ? 'Matched automatically'
+    const match = standalone ? null : links?.separate ? 'Kept separate' : w.match === 'automatic' ? 'Matched automatically'
       : w.match === 'strava' ? 'Matched via Strava' : w.match === 'link' ? 'Matched by saved link' : null;
     return (
       <Dialog open onOpenChange={(_, event) => { if (!event.open) dismiss(); }}>
@@ -217,14 +219,14 @@ function WorkoutContent({ workout: w, data, api, mode, saveLinks, reconnect }: W
               {highlights}
               <div className="workout-tools">
                 <ActivityLinks workout={w} days={days} miles={miles} links={links} shortcuts={shortcuts} preview={!api} save={saveLinks}
-                  endurainBase={data.endurainUrl ?? data.layout?.endurainBaseUrl} />
+                  endurainBase={data.strava ? null : data.endurainUrl ?? data.layout?.endurainBaseUrl} />
                 {endurain && !standalone && id && (
                   <button type="button" className="workout-source" onClick={() => setGoogleOnly(!googleOnly)}>
                     {googleOnly ? 'Look up in Endurain' : 'Use Google Health only'}
                   </button>
                 )}
               </div>
-              {!id ? <p>Choose Sync now to refresh the workout ID and load charts.</p> : !detail ? loading : (
+              {!summaryOnly && (!id ? <p>Choose Sync now to refresh the workout ID and load charts.</p> : !detail ? loading : (
                 <>
                   {detail.notice && <p className="workout-notice" role="alert">{detail.notice}</p>}
                   <h3>{detail.googleFallback ? 'Endurain summary · Google Health charts'
@@ -235,9 +237,9 @@ function WorkoutContent({ workout: w, data, api, mode, saveLinks, reconnect }: W
                       <p>To see Google GPS tracks, reconnect with Workout routes and Activity.</p></div> : noMap)}
                   <Trace key={key} detail={detail} heart={heart} miles={miles} streets={streets} />
                 </>
-              )}
+              ))}
               <WorkoutZones heart={heart} />
-              <h3>{standalone ? 'Endurain' : 'Google Health'} summary</h3>
+              <h3>{workoutSourceLabels[source]} summary</h3>
               <Measurements workout={w} miles={miles} />
             </DialogContent>
           </DialogBody>
@@ -253,7 +255,8 @@ function WorkoutContent({ workout: w, data, api, mode, saveLinks, reconnect }: W
     : /STRENGTH|WEIGHT/.test(w.type) ? Dumbbell24Regular : Sport24Regular;
   const quickLinks = (shortcuts.endurain || shortcuts.strava) && (
     <div className="workout-links workout-shortcuts">
-      <ActivityShortcuts links={shortcuts} compactLabel={`${title} · ${when}`} />
+      <ActivityShortcuts links={shortcuts} compactLabel={`${title} · ${when}`}
+        showStravaLabel={summaryOnly || source === 'google-strava'} />
     </div>
   );
   const heading = (
@@ -263,7 +266,7 @@ function WorkoutContent({ workout: w, data, api, mode, saveLinks, reconnect }: W
         {compact && <time dateTime={`${w.date}T${time}`}>{dateLabel(w.date, { weekday: 'short', month: 'short', day: 'numeric' })}
           <span className="workout-start"> · {start}</span>
         </time>}
-        <strong>{title}{w.hasGps && <span className="exercise-gps"><Map16Regular /> GPS</span>}</strong>
+        <strong>{title}{!summaryOnly && w.hasGps && <span className="exercise-gps"><Map16Regular /> GPS</span>}</strong>
         {!compact && <time dateTime={`${w.date}T${time}`}>{when}{activity?.location && ` · ${activity.location}`}</time>}
         {badge}
       </span>
@@ -285,7 +288,7 @@ function WorkoutContent({ workout: w, data, api, mode, saveLinks, reconnect }: W
       {preview && (!detail ? loading : detail.segments.length
         ? <WorkoutMap key={String(streets)} segments={detail.segments} miles={miles} defaultStreets={streets} /> : noMap)}
       <div className="workout-actions">
-        <a aria-haspopup="dialog" {...details}>View details</a>
+        <a aria-haspopup="dialog" {...details}>{summaryOnly ? 'View summary' : 'View details'}</a>
         {canMap && w.hasGps !== false && (
           <button type="button" aria-expanded={preview}
             onClick={() => { if (preview) setLoaded(undefined); setShowMap(!preview); }}>

@@ -1,4 +1,5 @@
 import { hasMetric, offsetDate, sections } from './dashboard.ts';
+import { workoutSources } from './exercise.ts';
 import { comparisonSource, metrics, type HealthData, type Metric, type Range, type Section, type TrendSource } from './health.ts';
 
 const panels = ['history', 'profile', 'privacy', 'setup', 'reconnect', 'disconnect', 'customize', 'log',
@@ -117,7 +118,8 @@ export function parseRoute(url: URL, base: string): DashboardRoute {
     if (get('imports') === '1') route.imports = true;
   }
   const id = get('workout');
-  if (!route.panel && id && /^[\w:-]{1,96}$/.test(id)) route.workout = id;
+  if (!route.panel && id && /^[\w:-]{1,96}$/.test(id) && (!id.startsWith('strava:') || /^strava:[1-9]\d{0,23}$/.test(id)))
+    route.workout = id;
   if (section === 'fitness') {
     const view: WorkoutSelection = {};
     const month = get('month');
@@ -130,7 +132,7 @@ export function parseRoute(url: URL, base: string): DashboardRoute {
       if (period && /^\d{4}(-(0[1-9]|1[0-2]))?$/.test(period)) view.period = period;
       const activity = get('activity');
       if (activity && /^[\w -]{1,64}$/.test(activity)) view.activity = activity;
-      view.source = oneOf(get('workoutSource'), ['google', 'endurain', 'both']);
+      view.source = oneOf(get('workoutSource'), workoutSources);
       view.page = page(get('page'));
     }
     if (all || view.day || view.month) route.workouts = view;

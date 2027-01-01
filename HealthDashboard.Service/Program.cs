@@ -73,7 +73,8 @@ internal static class Program
             headers.ContentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; font-src 'self' data:; " +
                 "base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://accounts.google.com; object-src 'none'";
             var request = context.Request;
-            if (HttpMethods.IsPost(request.Method) && (request.Headers.Origin.ToString() != settings.Origin ||
+            if (HttpMethods.IsPost(request.Method) && request.Path != StravaEndpoints.Inbox &&
+                (request.Headers.Origin.ToString() != settings.Origin ||
                 (request.Path != "/api/google/connect" && request.Headers["X-Dashboard-Request"].ToString() != "1")))
             {
                 context.Response.StatusCode = 403;
@@ -181,7 +182,12 @@ internal static class Program
             return Results.NoContent();
         });
         app.MapPost("/api/google/connect", GoogleSignIn.Start);
+        app.MapPost("/api/providers", (HttpContext context, HealthAccounts accounts, SyncWorker worker, HealthAccounts.ProviderRequest request) =>
+            DashboardUser.From(context.User, settings) is { } user
+                ? accounts.SelectProvidersAsync(user.Owner, request, worker, context.RequestAborted)
+                : Task.FromResult(SignInRequired()));
         WithingsEndpoints.Map(app, settings);
+        StravaEndpoints.Map(app, settings);
         StepLeaderboard.Map(app, settings);
         app.MapPost("/api/workouts/route", (HttpContext context, HealthAccounts accounts, WorkoutRequest request) =>
             GoogleWorkoutAsync(context, accounts, settings, request, false));

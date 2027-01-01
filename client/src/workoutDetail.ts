@@ -13,12 +13,15 @@ export interface WorkoutDetail extends WorkoutTelemetry {
 export function hasEndurainDetail(workout: Workout, connected: boolean, saved?: WorkoutLinks) {
   const source = workoutSource(workout);
   // Only older dashboards need a live match attempt for a workout with no source metadata.
-  return source === 'endurain' || (!saved?.separate && (source === 'both' || (workout.source == null && connected)));
+  return source === 'endurain' || (!saved?.separate && (source === 'both' ||
+    (source === 'google' && workout.source == null && connected)));
 }
 
 export async function loadWorkoutDetail(api: Api, id: string, endurain: boolean, signal: AbortSignal): Promise<WorkoutDetail> {
   signal.throwIfAborted();
-  const standalone = workoutSource({ id }) === 'endurain';
+  const source = workoutSource({ id });
+  if (source === 'strava') return { segments: [], samples: [] };
+  const standalone = source === 'endurain';
   let notice: string | undefined;
   let summary: EndurainActivity | undefined;
   if (standalone || endurain) {

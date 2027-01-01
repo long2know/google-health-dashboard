@@ -1,41 +1,53 @@
 namespace HealthDashboard;
 
+internal sealed record ImportedWorkout(DateOnly Date, string Sport, WorkoutSummary Workout,
+    string? Name, WorkoutLinks Links, EndurainSession? Endurain = null)
+{
+    internal string Id => Workout.Id!;
+}
+
 internal sealed record WorkoutLog(HealthDay[] Days, Dictionary<string, EndurainSession> Details, int Matched)
 {
     internal static WorkoutLog Build(HealthAccount account, DateOnly today)
     {
         var days = account.Days.Where(day => day.Date <= today).ToArray();
-        if (account.Endurain is not { } connection || account.EndurainSync == null) return new(days, [], 0);
-        var source = account.ImportedActivities.Where(s => s.Date <= today).ToDictionary(s => s.Id);
+        var strava = account.WorkoutProvider == "strava";
+        if (!strava && (!account.UsesEndurain || account.EndurainSync == null)) return new(days, [], 0);
+        var prefix = account.Endurain?.BaseUrl + "/activity/";
+        var imports = strava ? account.StravaWorkouts : account.ImportedActivities.Select(session =>
+            new ImportedWorkout(session.Date, session.Sport, session.Workout, session.Name,
+                new(session.Strava, prefix + session.Id.ToString("D")), session));
+        var source = imports.Where(s => s.Date <= today).ToDictionary(s => s.Id);
         var details = new Dictionary<string, EndurainSession>(StringComparer.Ordinal);
-        var claims = new Dictionary<string, (EndurainSession Session, string Method)>(StringComparer.Ordinal);
-        var claimed = new HashSet<Guid>();
-        var prefix = connection.BaseUrl + "/activity/";
-        var byStrava = source.Values.Where(s => s.Strava != null).ToLookup(s => s.Strava!, StringComparer.Ordinal);
+        var claims = new Dictionary<string, (ImportedWorkout Session, string Method)>(StringComparer.Ordinal);
+        var claimed = new HashSet<string>(StringComparer.Ordinal);
+        var byStrava = source.Values.Where(s => s.Links.Strava != null).ToLookup(s => s.Links.Strava!, StringComparer.Ordinal);
         var byTime = source.Values.Where(s => s.Workout.StartTime != null)
             .ToLookup(s => s.Workout.StartTime!.Value.ToUnixTimeSeconds() / 90);
         var google = days.SelectMany(day => day.Workouts ?? []).Where(w => w.Id != null).ToArray();
 
         WorkoutLinks? Links(WorkoutSummary workout) => account.WorkoutLinks?.GetValueOrDefault(workout.Id!);
 
-        IEnumerable<EndurainSession> Direct(WorkoutSummary workout)
+        IEnumerable<ImportedWorkout> Direct(WorkoutSummary workout)
         {
             if (Links(workout) is not { Separate: false, Endurain: { } url } links ||
                 !url.StartsWith(prefix, StringComparison.Ordinal) || !Guid.TryParseExact(url[prefix.Length..], "D", out var id) ||
-                !source.TryGetValue(id, out var session)) yield break;
-            if (links.Strava == null || session.Strava == null || links.Strava == session.Strava) yield return session;
+                !source.TryGetValue($"endurain:{id:D}", out var session)) yield break;
+            if (links.Strava == null || session.Links.Strava == null || links.Strava == session.Links.Strava) yield return session;
         }
 
-        IEnumerable<EndurainSession> Automatic(WorkoutSummary workout)
+        IEnumerable<ImportedWorkout> Automatic(WorkoutSummary workout)
         {
-            if (Links(workout) != null || workout.StartTime is not { } start) yield break;
+            if (Links(workout) is { } links && (!strava || links.Separate || links.Strava != null) ||
+                workout.StartTime is not { } start) yield break;
             var bucket = start.ToUnixTimeSeconds() / 90;
             for (var i = bucket - 1; i <= bucket + 1; i++)
                 foreach (var session in byTime[i])
-                    if (EndurainClient.Matches(session, workout)) yield return session;
+                    if (WorkoutMatching.Matches(workout, session.Sport, session.Workout.StartTime, session.Workout.ElapsedSeconds,
+                        session.Workout.ActiveSeconds, session.Workout.DistanceMeters)) yield return session;
         }
 
-        void Match(string method, Func<WorkoutSummary, IEnumerable<EndurainSession>> candidates)
+        void Match(string method, Func<WorkoutSummary, IEnumerable<ImportedWorkout>> candidates)
         {
             // Consider every edge before deciding: two Google records can both have the same sole candidate.
             var proposals = google.Where(w => !claims.ContainsKey(w.Id!))
@@ -48,8 +60,9 @@ internal sealed record WorkoutLog(HealthDay[] Days, Dictionary<string, EndurainS
             claimed.UnionWith(counts.Keys);
         }
 
-        Match("link", Direct);
-        Match("strava", w => Links(w) is { Separate: false, Endurain: null, Strava: { } url } ? byStrava[url] : []);
+        if (!strava) Match("link", Direct);
+        Match("strava", w => Links(w) is { Separate: false, Strava: { } url } links &&
+            (strava || links.Endurain == null) ? byStrava[url] : []);
         Match("automatic", Automatic);
         var joined = claims.Values.Select(m => m.Session.Id).ToHashSet();
         var standalone = source.Values.Where(s => !joined.Contains(s.Id)).ToLookup(s => s.Date);
@@ -71,20 +84,20 @@ internal sealed record WorkoutLog(HealthDay[] Days, Dictionary<string, EndurainS
         }
         return new(calendar.Values.OrderBy(day => day.Date).ToArray(), details, claims.Count);
 
-        WorkoutSummary Combine(WorkoutSummary primary, EndurainSession session, string? method)
+        WorkoutSummary Combine(WorkoutSummary primary, ImportedWorkout session, string? method)
         {
-            details[primary.Id!] = session;
+            if (session.Endurain != null) details[primary.Id!] = session.Endurain;
             var imported = session.Workout;
             return primary with
             {
-                Source = method == null ? "endurain" : "both",
-                SourceLinks = new WorkoutLinks(session.Strava, prefix + session.Id.ToString("D")),
-                EndurainName = session.Name, Match = method,
+                Source = strava ? (method == null ? "strava" : "google-strava") : (method == null ? "endurain" : "both"),
+                SourceLinks = session.Links,
+                EndurainName = session.Endurain?.Name, StravaName = strava ? session.Name : null, Match = method,
                 DistanceMeters = primary.DistanceMeters ?? imported.DistanceMeters,
                 Calories = primary.Calories ?? imported.Calories,
                 ElevationGainMeters = primary.ElevationGainMeters ?? imported.ElevationGainMeters,
                 AverageBpm = primary.AverageBpm ?? imported.AverageBpm,
-                EndurainAverageBpm = method == null ? null : imported.AverageBpm,
+                EndurainAverageBpm = strava || method == null ? null : imported.AverageBpm,
                 MaxBpm = primary.MaxBpm ?? imported.MaxBpm,
                 ActiveSeconds = primary.ActiveSeconds ?? imported.ActiveSeconds,
                 ElapsedSeconds = primary.ElapsedSeconds ?? imported.ElapsedSeconds,

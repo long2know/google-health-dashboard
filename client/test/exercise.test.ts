@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  activityLinks, calendarMonth, clockLabel, endurainBaseUrl, exerciseWeek, nearbyEndurain, sampleExercise,
+  activityLinks, calendarMonth, clockLabel, endurainBaseUrl, exerciseWeek, nearbyEndurain, nearbyStrava, sampleExercise,
   workoutById, workoutCoverage, workoutKey, workoutLog, workoutMonths, workoutPace, workoutPage, workoutShortcuts,
   workoutsThrough, workoutView, type Workout,
 } from '../src/exercise.ts';
@@ -60,6 +60,23 @@ test('the link editor offers only nearby standalone activities, nearest first ac
   ], target);
   assert.deepEqual(choices.map(row => row.endurain), ['https://fitness.example.org/activity/3', 'https://fitness.example.org/activity/1']);
   assert.equal(choices[0]?.strava, 'https://www.strava.com/activities/3');
+});
+
+test('manual Strava matches offer only unpaired Strava imports and override a Google shortcut, not the original recording', () => {
+  const target = { ...run, id: '42', date: '2026-01-01', startMinute: 1 };
+  const original = activityLinks('387', '');
+  const imported: Workout = { ...run, source: 'strava', id: 'strava:387', startMinute: 1439, sourceLinks: original };
+  const matched: Workout = { ...run, source: 'google-strava', id: '43', sourceLinks: activityLinks('388', ''), match: 'automatic' };
+  const days = [
+    { date: '2025-12-31', workouts: [imported] },
+    { date: target.date, workouts: [target, matched, { ...run, id: 'endurain:1', sourceLinks: activityLinks('389', '') }] },
+  ];
+  const choices = nearbyStrava(days, target);
+  assert.deepEqual(choices.map(row => row.url), [original.strava]);
+  const saved = activityLinks(choices[0]!.url, '');
+  assert.deepEqual(workoutShortcuts(matched, saved), original);
+  assert.deepEqual(workoutShortcuts(matched, activityLinks('', '', true)), { strava: null, endurain: null, separate: true });
+  assert.deepEqual(workoutShortcuts(imported, activityLinks('399', '', true)), original);
 });
 
 test('Endurain day lookup keeps the installation prefix, but not credentials, query state or activity paths', () => {
@@ -148,6 +165,32 @@ test('source filters combine with activity and date before pagination and count 
   assert.equal(workoutPage(history, { source: 'google' }).total, 32);
   assert.equal(workoutPage(history, { source: 'endurain' }).total, 31);
   assert.equal(workoutPage(history, { source: 'endurain', activity: 'WALKING' }).total, 0);
+});
+
+test('Strava and Google + Strava filters preserve distinct workout IDs, names and saved links', () => {
+  const date = '2026-01-10';
+  const standalone: Workout = {
+    ...run, id: 'strava:2026443605080188808', source: 'strava', stravaName: 'Trail loop', sourceLinks: activityLinks('2026443605080188808', ''),
+  };
+  const merged: Workout = {
+    ...run, id: '42', source: 'google-strava', stravaName: 'Canal run', sourceLinks: activityLinks('723', ''), match: 'strava',
+  };
+  const days = [{ date, workouts: [run, standalone, merged, { ...run, id: 'endurain:2' }] }];
+  const log = workoutLog(days, date);
+  for (const workout of [standalone, merged]) {
+    const { results, view } = workoutView(log, { all: true, source: workout.source, activity: 'RUNNING', period: '2026' });
+    assert.equal(view.source, workout.source);
+    assert.equal(results.total, 1);
+    const key = workoutKey(results.workouts[0]!);
+    assert.equal(key, workout.id);
+    const selected = workoutById(days, date, key)!;
+    assert.equal(selected.stravaName, workout.stravaName);
+    assert.deepEqual(workoutShortcuts(selected), workout.sourceLinks);
+  }
+  assert.equal(workoutPage(log.history, { source: 'google' }).total, 1);
+  assert.equal(workoutPage(log.history, { source: 'both' }).total, 0);
+  assert.equal(activityLinks('123456789012345678901234', '').strava, 'https://www.strava.com/activities/123456789012345678901234');
+  assert.throws(() => activityLinks('1234567890123456789012345', ''));
 });
 
 test('an exercise day has its own page and calendar month without losing the filtered log underneath', () => {

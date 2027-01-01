@@ -7,7 +7,7 @@ internal sealed partial class HealthAccounts
 {
     private static object? EndurainView(HealthAccount? account, WorkoutLog? log, DateOnly today)
     {
-        if (account?.Endurain == null) return null;
+        if (account?.UsesEndurain != true) return null;
         var sync = account.EndurainSync;
         var historyDays = account.EndurainHistoryRange(today).Days;
         var range = SyncRange.Progress(sync?.Coverage, today, historyDays);
@@ -26,7 +26,7 @@ internal sealed partial class HealthAccounts
         };
     }
 
-    internal bool CanSyncEndurain(string owner) => store.ReadMetadata(owner)?.Endurain != null;
+    internal bool CanSyncEndurain(string owner) => store.ReadMetadata(owner)?.UsesEndurain == true;
 
     internal async Task SyncEndurainAsync(string owner, bool scheduled, bool recheck, CancellationToken ct,
         SourceSyncRequest? request = null, Guid? runId = null)
@@ -36,7 +36,7 @@ internal sealed partial class HealthAccounts
         try
         {
             var account = store.ReadMetadata(owner);
-            if (account?.Endurain is not { } connection || !settings.Allows(account.Email)) return;
+            if (account?.Endurain is not { } connection || !account.UsesEndurain || !settings.Allows(account.Email)) return;
             var now = clock.GetUtcNow();
             var source = account.EndurainSync ?? new EndurainHistory(Guid.NewGuid(), []);
             if (scheduled && (settings.SyncMinutes == 0 || Stopped(account, "endurain") ||
@@ -130,7 +130,7 @@ internal sealed partial class HealthAccounts
             catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException or JsonException or OperationCanceledException)
             {
                 ct.ThrowIfCancellationRequested();
-                if (account?.EndurainSync?.ConnectionId != source.ConnectionId || account.TimeZone != zone.Id) return;
+                if (!Current()) return;
                 var status = (e as HttpRequestException)?.StatusCode;
                 logger.LogWarning("Endurain sync failed: {ErrorType} {Status}", e.GetType().Name, status);
                 source = source with
@@ -149,7 +149,7 @@ internal sealed partial class HealthAccounts
             store.SaveMetadata(owner, account with { EndurainSync = source with { LastAttempt = clock.GetUtcNow() } });
 
             bool NearDeadline() => clock.GetElapsedTime(start) >= TimeSpan.FromSeconds(settings.SyncTimeoutSeconds - 12);
-            bool Current() => account?.EndurainSync?.ConnectionId == source.ConnectionId && account.TimeZone == zone.Id;
+            bool Current() => account?.EndurainSync?.ConnectionId == source.ConnectionId && account.UsesEndurain && account.TimeZone == zone.Id;
 
             async Task<T> FetchAsync<T>(Func<CancellationToken, Task<T>> fetch)
             {

@@ -134,6 +134,15 @@ test('Endurain provides workout metrics without unlocking Google activity totals
   assert.equal(seriesFor(endurain, 7, 'distanceMeters').count, 0);
 });
 
+test('Strava imports provide standalone workout trends, not Google daily activity metrics', () => {
+  const source: HealthData = { ...data, grants: ['sleep'], strava: {
+    imported: 1, matched: 0, lastImportedAt: null, lastImportCount: 1, inboxUrl: '/inbox', receiving: false,
+  }, days: [{ date: data.today, workoutDistanceMeters: 5000, steps: 7200, distanceMeters: 12000 }] };
+  assert.equal(metricTileData('workoutDistanceMeters', source)?.amount, '5 km');
+  assert.equal(seriesFor(source, 7, 'workoutDistanceMeters').count, 1);
+  assert.equal(metricTileData('steps', source), null);
+  assert.equal(seriesFor(source, 7, 'distanceMeters').count, 0);
+});
 test('dashboard date navigation bounds daily and annual windows without leaking later readings', () => {
   const today = '2025-03-01';
   const calendar = chartDays({ ...data, historyDays: 733, days: [

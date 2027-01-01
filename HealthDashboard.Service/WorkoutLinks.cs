@@ -13,7 +13,8 @@ internal sealed record WorkoutLinks(string? Strava, string? Endurain, bool Separ
 
     internal bool IsValid()
     {
-        if (Strava != null && !Regex.IsMatch(Strava, @"\Ahttps://www\.strava\.com/activities/[1-9][0-9]{0,18}\z"))
+        const string prefix = "https://www.strava.com/activities/";
+        if (Strava != null && (!Strava.StartsWith(prefix, StringComparison.Ordinal) || !StravaActivity.ValidId(Strava[prefix.Length..])))
             return false;
         if (Endurain == null) return true;
         if (!IsEndurainAddress(Endurain)) return false;

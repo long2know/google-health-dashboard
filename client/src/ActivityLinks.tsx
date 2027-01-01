@@ -2,7 +2,10 @@ import { useId, useMemo, useState, type FormEvent } from 'react';
 import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle } from '@fluentui/react-components';
 import { Link20Regular, Open16Regular } from '@fluentui/react-icons';
 import { errorText } from './api.ts';
-import { activityLinks, nearbyEndurain, workoutSource, type WorkoutEntry, type WorkoutLinks } from './exercise.ts';
+import {
+  activityLinks, isStandaloneImport, nearbyEndurain, nearbyStrava, workoutSource, workoutSourceLabels,
+  type WorkoutEntry, type WorkoutLinks,
+} from './exercise.ts';
 import { dateLabel, type Day } from './health.ts';
 import { workoutClock } from './workoutCharts.ts';
 import { elapsedLabel, workoutDistance, workoutTitle } from './workoutFormat.ts';
@@ -18,12 +21,14 @@ interface LinkProps {
   save: (id: string, links: WorkoutLinks) => Promise<void>;
 }
 
-export function ActivityShortcuts({ links: { strava, endurain }, compactLabel }: { links: WorkoutLinks; compactLabel?: string }) {
+export function ActivityShortcuts({ links: { strava, endurain }, compactLabel, showStravaLabel }: {
+  links: WorkoutLinks; compactLabel?: string; showStravaLabel?: boolean;
+}) {
   return (
     <>
       {strava && <a href={strava} target="_blank" rel="noopener noreferrer"
         aria-label={compactLabel && `View on Strava: ${compactLabel}`}>
-        {!compactLabel && 'View on '}Strava <Open16Regular />
+        {(!compactLabel || showStravaLabel) && 'View on '}Strava <Open16Regular />
       </a>}
       {endurain && <a href={endurain} target="_blank" rel="noopener noreferrer"
         aria-label={compactLabel && `View on Endurain: ${compactLabel}`}>
@@ -40,7 +45,10 @@ function LinkEditor({ workout, days, miles, links, shortcuts, preview, save }: L
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState({ strava: '', endurain: '', separate: false });
-  const nearby = useMemo(() => open ? nearbyEndurain(days, workout) : [], [days, open, workout]);
+  const nearby = useMemo(() => open ? ([
+    { source: 'endurain', choices: nearbyEndurain(days, workout) },
+    { source: 'strava', choices: nearbyStrava(days, workout) },
+  ] as const).filter(group => group.choices.length) : [], [days, open, workout]);
 
   function edit() {
     setDraft({ strava: links?.strava ?? '', endurain: links?.endurain ?? '', separate: !!links?.separate });
@@ -48,8 +56,7 @@ function LinkEditor({ workout, days, miles, links, shortcuts, preview, save }: L
     setOpen(true);
   }
 
-  function selectActivity(url: string) {
-    const choice = nearby.find(row => row.endurain === url);
+  function selectActivity(choice?: WorkoutLinks) {
     setDraft({ strava: choice?.strava ?? '', endurain: choice?.endurain ?? '', separate: false });
   }
 
@@ -71,7 +78,7 @@ function LinkEditor({ workout, days, miles, links, shortcuts, preview, save }: L
   return (
     <>
       <button type="button" aria-haspopup="dialog" onClick={edit}>
-        <Link20Regular />{links ? 'Edit links' : shortcuts.endurain ? 'Override links' : 'Link Strava or Endurain'}
+        <Link20Regular />{links ? 'Edit links' : shortcuts.endurain || shortcuts.strava ? 'Override links' : 'Link Strava or Endurain'}
       </button>
       <Dialog open={open} onOpenChange={(_, state) => { if (!saving) setOpen(state.open); }}>
         <DialogSurface className="connection-panel activity-link-editor">
@@ -79,23 +86,23 @@ function LinkEditor({ workout, days, miles, links, shortcuts, preview, save }: L
             <DialogBody>
               <DialogTitle>Link this workout</DialogTitle>
               <DialogContent className="panel-content">
-                <p><strong>{workoutTitle(workout)} · {dateLabel(workout.date)} · {workoutClock(workout.startMinute)}</strong><br />
+                <p><strong>{workout.stravaName ?? workoutTitle(workout)} · {dateLabel(workout.date)} · {workoutClock(workout.startMinute)}</strong><br />
                   {nearby.length > 0 ? 'Choose a nearby activity or paste a link.' : 'Paste a link to the matching activity.'}
                   {' '}Saved links override automatic matches. This never uploads your workout.</p>
-                {nearby.length > 0 && (
-                  <label>Nearby Endurain activity
-                    <select disabled={saving} value={nearby.find(row => row.endurain === draft.endurain)?.endurain ?? ''}
-                      onChange={event => selectActivity(event.currentTarget.value)}>
+                {nearby.map(({ source, choices }) => (
+                  <label key={source}>Nearby {workoutSourceLabels[source]} activity
+                    <select disabled={saving} value={choices.find(row => row.url === draft[source])?.url ?? ''}
+                      onChange={event => selectActivity(choices.find(row => row.url === event.currentTarget.value))}>
                       <option value="">Choose an unmatched activity</option>
-                      {nearby.map(({ workout: w, date, endurain }) => (
-                        <option key={endurain} value={endurain}>{[
-                          dateLabel(date), workoutClock(w.startMinute), w.endurainName ?? workoutTitle(w),
+                      {choices.map(({ workout: w, date, url }) => (
+                        <option key={url} value={url}>{[
+                          dateLabel(date), workoutClock(w.startMinute), w.endurainName ?? w.stravaName ?? workoutTitle(w),
                           workoutDistance(w.distanceMeters, miles), elapsedLabel(w.activeSeconds ?? w.elapsedSeconds),
                         ].filter(Boolean).join(' · ')}</option>
                       ))}
                     </select>
                   </label>
-                )}
+                ))}
                 <label>Strava activity URL or ID
                   <input name="strava" value={draft.strava} maxLength={1024} spellCheck={false} disabled={saving}
                     onChange={event => setDraft({ ...draft, strava: event.currentTarget.value })}
@@ -112,10 +119,10 @@ function LinkEditor({ workout, days, miles, links, shortcuts, preview, save }: L
                       onChange={event => setDraft({ ...draft, separate: event.currentTarget.checked })} />
                     Keep separate
                   </label>
-                  <p id={separateHint}>Don’t match this Google workout to Endurain. Saved links remain shortcuts.
+                  <p id={separateHint}>Don’t match this Google workout to Endurain or Strava. Saved links remain shortcuts.
                     Uncheck and save to allow matching again.</p>
                 </div>
-                <p>Clear a field to remove that link. {preview ? 'Preview edits are temporary.' : 'Links are encrypted with your account data.'}</p>
+                <p>Clear a field to remove its saved link. {preview ? 'Preview edits are temporary.' : 'Links are encrypted with your account data.'}</p>
                 {error && <p className="error-text" role="alert">{error}</p>}
               </DialogContent>
               <DialogActions>
@@ -133,13 +140,15 @@ function LinkEditor({ workout, days, miles, links, shortcuts, preview, save }: L
 export function ActivityLinks(props: LinkProps) {
   const { workout, endurainBase, shortcuts } = props;
   const { date, id } = workout;
-  const editable = id && workoutSource(workout) !== 'endurain';
-  if (!editable && !shortcuts.strava && !shortcuts.endurain && !endurainBase) return null;
+  const source = workoutSource(workout);
+  const editable = id && !isStandaloneImport(source);
+  const lookup = source !== 'strava' && !shortcuts.endurain && endurainBase;
+  if (!editable && !shortcuts.strava && !shortcuts.endurain && !lookup) return null;
   return (
     <div className="workout-links">
       <ActivityShortcuts links={shortcuts} />
-      {!shortcuts.endurain && endurainBase && (
-        <a href={`${endurainBase}/activities?startDate=${date}&endDate=${date}`} target="_blank" rel="noopener noreferrer">
+      {lookup && (
+        <a href={`${lookup}/activities?startDate=${date}&endDate=${date}`} target="_blank" rel="noopener noreferrer">
           Find {dateLabel(date)} on Endurain <Open16Regular />
         </a>
       )}

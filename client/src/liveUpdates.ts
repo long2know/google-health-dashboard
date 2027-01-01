@@ -7,6 +7,7 @@ export function dashboardChanged(dashboard: Dashboard, status: Status) {
   const latest = status.latestRunId ?? status.syncRuns?.[0]?.id;
   return status.signedIn === false || (status.today !== undefined && status.today !== dashboard.today) ||
     (status.syncLookbackDays !== undefined && status.syncLookbackDays !== dashboard.syncLookbackDays) ||
+    (status.providerRevision !== undefined && status.providerRevision !== dashboard.providerRevision) ||
     latest !== dashboard.syncRuns?.[0]?.id || status.syncRunning !== !!dashboard.syncRunning ||
     !!status.googleRunning !== !!dashboard.googleRunning || !!status.withingsRunning !== !!dashboard.withingsRunning ||
     !!status.endurainRunning !== !!dashboard.endurainRunning;

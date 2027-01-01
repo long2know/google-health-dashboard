@@ -88,7 +88,7 @@ export function missingGrant(metric: Metric, grants: Grant[]): Grant | null {
   return null;
 }
 
-export function hasMetric(metric: Metric, grants: Grant[], sources?: Pick<HealthData, 'endurainUrl' | 'withings'>) {
+export function hasMetric(metric: Metric, grants: Grant[], sources?: Pick<HealthData, 'endurainUrl' | 'strava' | 'withings'>) {
   return supplementalMetric(metric, sources) || missingGrant(metric, grants) === null;
 }
 

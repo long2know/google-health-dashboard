@@ -97,7 +97,7 @@ function EditorForm({ data, section, close, saveLayout, connect, saving, setSavi
               <p>Loading streets shares the visible map area, your IP address and this site's origin with OpenStreetMap.</p>
             </>}
           </div>
-          {shared('workoutCount') && !data.endurainUrl && (
+          {shared('workoutCount') && !data.endurainUrl && !data.strava && (
             <details className="widget-settings">
               <summary>Find workouts on Endurain</summary>
               <label className="endurain-address">Endurain web address (optional)

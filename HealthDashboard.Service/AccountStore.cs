@@ -36,9 +36,14 @@ internal sealed record HealthAccount(
     int? ManualHistoryDays = null,
     DateOnly? HistoryFrom = null,
     IReadOnlyList<SyncRun>? SyncRuns = null,
-    int? SyncLookbackDays = null)
+    int? SyncLookbackDays = null,
+    ProviderSelection? Providers = null,
+    StravaHistory? Strava = null)
 {
     internal IReadOnlyList<EndurainSession> ImportedActivities { get; init; } = [];
+    internal IReadOnlyList<ImportedWorkout> StravaWorkouts { get; init; } = [];
+    internal string WorkoutProvider => Providers?.Workouts ?? (Endurain != null ? "endurain" : "none");
+    internal bool UsesEndurain => WorkoutProvider == "endurain" && Endurain != null;
 
     internal SyncRange GoogleHistory(DateOnly today)
     {
@@ -58,9 +63,10 @@ internal sealed record HealthAccount(
 
     internal int CalendarDays(DateOnly today)
     {
-        var span = Math.Max(GoogleHistory(today).Days, ManualHistoryDays ?? 0);
-        span = Math.Max(span, Math.Max(WithingsHistory(today).Days, EndurainHistoryRange(today).Days));
+        var span = Math.Max(WithingsHistory(today).Days, Math.Max(GoogleHistory(today).Days, ManualHistoryDays ?? 0));
+        if (UsesEndurain) span = Math.Max(span, EndurainHistoryRange(today).Days);
         var earliest = Days.Select(day => day.Date).Concat(ImportedActivities.Select(session => session.Date))
+            .Concat(StravaWorkouts.Select(session => session.Date))
             .Concat((AndroidDays ?? []).Select(entry => entry.Date)).DefaultIfEmpty(today).Min();
         return Math.Max(span, today.DayNumber - earliest.DayNumber + 1);
     }
@@ -105,6 +111,12 @@ internal sealed partial class AccountStore
             CREATE TABLE IF NOT EXISTS endurain_tombstones (
                 owner TEXT NOT NULL REFERENCES accounts(owner) ON DELETE CASCADE,
                 activity BLOB NOT NULL,
+                PRIMARY KEY (owner, activity)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS strava_activities (
+                owner TEXT NOT NULL REFERENCES accounts(owner) ON DELETE CASCADE,
+                activity BLOB NOT NULL,
+                payload BLOB NOT NULL,
                 PRIMARY KEY (owner, activity)
             ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS withings_days (
@@ -236,8 +248,10 @@ internal sealed partial class AccountStore
         }
         if (includeWithings && account.Withings != null)
             account = account with { Days = WithMeasurements(transaction, owner, aes, account.Days) };
-        if (includeActivities && account.Endurain != null && account.EndurainSync is { } source)
+        if (includeActivities && account.UsesEndurain && account.EndurainSync is { } source)
             account = account with { ImportedActivities = ReadActivities(transaction, owner, aes, source.ConnectionId) };
+        if (includeActivities && account.WorkoutProvider == "strava" && account.Strava != null)
+            account = account with { StravaWorkouts = ReadStrava(transaction, owner, aes, account) };
         transaction.Commit();
         return account;
     }

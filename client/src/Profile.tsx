@@ -3,7 +3,8 @@ import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface
 import { Dismiss20Regular } from '@fluentui/react-icons';
 import { errorText, type Api } from './api.ts';
 import { endurainBaseUrl } from './exercise.ts';
-import { dateLabel, type Dashboard } from './health.ts';
+import { dateLabel, type Dashboard, type WorkoutProvider } from './health.ts';
+import { StravaProfile } from './Strava.tsx';
 import { WithingsProfile } from './Withings.tsx';
 
 interface Props {
@@ -20,6 +21,26 @@ export function Profile({ api, dashboard, changed, updateDashboard, close }: Pro
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  const [primaryChoice, setPrimaryChoice] = useState<string>();
+  const [selection, setSelection] = useState<WorkoutProvider>();
+  const primary = primaryChoice ?? dashboard.primaryProvider;
+  const workouts = selection ?? dashboard.workoutProvider;
+  const switching = workouts !== dashboard.workoutProvider || primary !== dashboard.primaryProvider;
+
+  async function selectProviders() {
+    if (pending || !switching) return;
+    setPending(true);
+    setNotice('');
+    setError(null);
+    try {
+      await api.selectProviders(primary, workouts);
+      changed(await api.dashboard());
+      setPrimaryChoice(undefined);
+      setSelection(undefined);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally { setPending(false); }
+  }
 
   async function update(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
@@ -66,8 +87,43 @@ export function Profile({ api, dashboard, changed, updateDashboard, close }: Pro
           </DialogTitle>
           <DialogContent className="panel-content">
             <strong>{dashboard.userName}</strong>
-            <WithingsProfile dashboard={dashboard} api={api} changed={updateDashboard} />
-            <form className="endurain-form" onSubmit={update} autoComplete="off">
+            <section className="provider-settings" aria-label="Data sources">
+              <label>Primary health provider
+                <select value={primary} disabled={pending} onChange={e => setPrimaryChoice(e.currentTarget.value)}>
+                  {dashboard.primaryProviders.map(provider => (
+                    <option key={provider.id} value={provider.id} disabled={!provider.available}>
+                      {provider.name}{!provider.available && ' (not available)'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p>Google Health supplies daily readings and any workouts you share. It’s the only primary provider available today.</p>
+              <label>Additional workouts
+                <select disabled={pending || dashboard.endurainRunning} value={workouts}
+                  onChange={e => { setSelection(e.currentTarget.value as WorkoutProvider); setNotice(''); setError(null); }}>
+                  <option value="none">None</option>
+                  <option value="endurain">Endurain{dashboard.hasSavedEndurain && ' (saved)'}</option>
+                  <option value="strava">Strava imports</option>
+                </select>
+              </label>
+              <p>Switching sources hides the previous workouts and pauses imports without deleting saved data.</p>
+              {dashboard.endurainRunning && <p>Finish or stop the Endurain sync to switch sources.</p>}
+              {switching && <>
+                {dashboard.strava?.receiving && <p>Switching away from Strava also revokes your delivery key.</p>}
+                <div className="endurain-buttons">
+                  <Button appearance="primary" disabled={pending || dashboard.endurainRunning} onClick={selectProviders}>
+                    {pending ? 'Saving…' : 'Save sources'}
+                  </Button>
+                  <Button disabled={pending} onClick={() => { setPrimaryChoice(undefined); setSelection(undefined); setError(null); }}>Cancel</Button>
+                </div>
+              </>}
+              {error && switching && <p role="alert" className="error-text">{error}</p>}
+            </section>
+            {!switching && dashboard.strava && (
+              <StravaProfile api={api} status={dashboard.strava} timeZone={dashboard.timeZone}
+                changed={changed} pending={pending} setPending={setPending} />
+            )}
+            {!switching && dashboard.workoutProvider === 'endurain' && <form className="endurain-form" onSubmit={update} autoComplete="off">
               <div><h2>Endurain</h2>
                 <p>{connected ? `Connected to ${connected}` : 'Not connected'}</p>
                 {history && <p>{history.imported.toLocaleString()} imported · {history.matched.toLocaleString()} matched to Google
@@ -102,7 +158,8 @@ export function Profile({ api, dashboard, changed, updateDashboard, close }: Pro
                 {connected && <Button type="button" disabled={pending} onClick={() => update()}>Disconnect Endurain</Button>}
                 <Button type="submit" appearance="primary" disabled={pending}>{pending ? 'Working…' : 'Test and save'}</Button>
               </div>
-            </form>
+            </form>}
+            <WithingsProfile dashboard={dashboard} api={api} changed={updateDashboard} />
           </DialogContent>
           <DialogActions>
             <Button type="button" disabled={pending} onClick={close}>Done</Button>

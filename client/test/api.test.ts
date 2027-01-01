@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { consumeConnection, createApi, initialDashboard } from '../src/api.ts';
 
-test('all endpoints respect the mount; only JSON posts use the dashboard header', async () => {
+test('all endpoints respect the mount; only dashboard posts use the dashboard header', async () => {
   const calls: [string, RequestInit | undefined][] = [];
   const api = createApi('/health-dashboard/', async (url, options) => {
     calls.push([String(url), options]);
@@ -29,6 +29,27 @@ test('all endpoints respect the mount; only JSON posts use the dashboard header'
     assert.equal(headers.get('X-Dashboard-Request'), '1');
     assert.equal(headers.get('Content-Type'), 'application/json');
   }
+});
+
+test('a Strava file goes to the signed-in import route, never the write-only automation receiver', async () => {
+  const file = new File(['1,2'], 'activities.csv');
+  const calls: string[] = [];
+  const api = createApi('/private/health/', async (url, init) => {
+    calls.push(String(url));
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get('X-Dashboard-Request'), '1');
+    if (calls.length === 1) {
+      assert.deepEqual(JSON.parse(String(init?.body)), { primary: 'google', workouts: 'strava' });
+    } else {
+      assert.equal(init?.body, file);
+      assert.equal(headers.get('Content-Type'), 'application/octet-stream');
+      assert.equal(headers.has('Authorization'), false);
+    }
+    return new Response(null, { status: 204 });
+  });
+  await api.selectProviders('google', 'strava');
+  await api.importStrava(file);
+  assert.deepEqual(calls, ['/private/health/api/providers', '/private/health/api/strava/import']);
 });
 
 test('OAuth success syncs once; reloading the cleaned URL only reads the dashboard', async () => {

@@ -35,6 +35,18 @@ test('workout detail deep links preserve the filtered results and day page behin
   assert.deepEqual(nextRoute(results, { date: '2026-10-01' }).workouts, { all: true });
 });
 
+test('Strava detail URLs round trip the provider filter and original ID at a nested mount', () => {
+  for (const [source, workout] of [['strava', 'strava:2026443605080188808'], ['google-strava', '42']] as const) {
+    const results: DashboardRoute = { section: 'fitness', workouts: { all: true, source, page: 2 } };
+    const href = routePath(nextRoute(results, { workout }), mount);
+    const restored = parseRoute(url(href), mount);
+    assert.equal(restored.workout, workout);
+    assert.equal(restored.workouts?.source, source);
+    assert.equal(routePath(nextRoute(restored, { workout: undefined }), mount), routePath(results, mount));
+  }
+  assert.equal(parseRoute(url('/fitness?workout=strava%3Aunknown'), '').workout, undefined);
+});
+
 test('metric, source, range, search and panels round trip without leaking unrelated parameters', () => {
   const metric: DashboardRoute = { section: 'health', metric: 'weightKg', range: 90, source: 'withings',
     date: '2026-07-01', scan: '2026-06-28T13:01:45+02:00' };

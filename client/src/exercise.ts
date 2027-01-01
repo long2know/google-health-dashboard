@@ -77,7 +77,7 @@ export function endurainBaseUrl(input?: string | null) {
 export function activityLinks(stravaInput: string, endurainInput: string, separate = false): WorkoutLinks {
   const strava = stravaInput.trim();
   const endurain = endurainInput.trim();
-  const match = strava.match(/^(?:https:\/\/(?:www\.)?strava\.com\/activities\/)?([1-9]\d{0,18})\/?(?:[?#].*)?$/);
+  const match = strava.match(/^(?:https:\/\/(?:www\.)?strava\.com\/activities\/)?([1-9]\d{0,23})\/?(?:[?#].*)?$/);
   if (strava && !match) throw new Error('Enter a Strava activity ID or the full strava.com/activities/ link.');
   let link: string | null = null;
   if (endurain) {
@@ -90,12 +90,21 @@ export function activityLinks(stravaInput: string, endurainInput: string, separa
   return { strava: match ? `https://www.strava.com/activities/${match[1]}` : null, endurain: link, ...(separate && { separate }) };
 }
 
-export type WorkoutSource = 'google' | 'endurain' | 'both';
+export const workoutSourceLabels = {
+  google: 'Google Health',
+  endurain: 'Endurain',
+  strava: 'Strava',
+  both: 'Google Health + Endurain',
+  'google-strava': 'Google Health + Strava',
+};
+export type WorkoutSource = keyof typeof workoutSourceLabels;
+export const workoutSources = Object.keys(workoutSourceLabels) as WorkoutSource[];
 
 export interface Workout extends WorkoutSplit {
   id?: string | null;
   source?: WorkoutSource;
   sourceLinks?: WorkoutLinks | null;
+  stravaName?: string | null;
   endurainName?: string | null;
   endurainAverageBpm?: number | null;
   maxBpm?: number | null;
@@ -131,19 +140,26 @@ export type WorkoutEntry = Workout & { date: string; dayIndex?: number };
 type ExerciseDay = ExerciseDetails & { date: string };
 
 export function workoutSource({ id, source }: Pick<Workout, 'id' | 'source'>): WorkoutSource {
-  return id?.startsWith('endurain:') ? 'endurain' : source ?? 'google';
+  if (id?.startsWith('endurain:')) return 'endurain';
+  if (id?.startsWith('strava:')) return 'strava';
+  return source ?? 'google';
+}
+
+export function isStandaloneImport(source: WorkoutSource) {
+  return source === 'endurain' || source === 'strava';
 }
 
 export function workoutShortcuts(workout: Workout, saved?: WorkoutLinks, live?: WorkoutLinks): WorkoutLinks {
-  if (saved?.separate) return saved;
   const cached = workout.sourceLinks;
+  if (workoutSource(workout) === 'strava') return { strava: cached?.strava ?? null, endurain: null };
+  if (saved?.separate) return saved;
   return {
     strava: saved?.strava ?? live?.strava ?? cached?.strava ?? null,
     endurain: saved?.endurain ?? live?.endurain ?? cached?.endurain ?? null,
   };
 }
 
-export function nearbyEndurain(days: ExerciseDay[], target: WorkoutEntry) {
+function nearbyActivities(days: ExerciseDay[], target: WorkoutEntry, source: 'endurain' | 'strava') {
   const day = Date.parse(target.date);
   const choices = [];
   for (const { date, workouts } of days) {
@@ -152,13 +168,18 @@ export function nearbyEndurain(days: ExerciseDay[], target: WorkoutEntry) {
     const minutes = (Date.parse(date) - day) / 60000;
     if (Math.abs(minutes) > 1440) continue;
     for (const workout of workouts) {
-      if (workoutSource(workout) !== 'endurain' || !workout.sourceLinks?.endurain) continue;
-      const { strava, endurain } = workout.sourceLinks;
-      choices.push({ date, workout, strava, endurain, difference: Math.abs(minutes + workout.startMinute - target.startMinute) });
+      if (workoutSource(workout) !== source) continue;
+      const links = workoutShortcuts(workout);
+      const url = links[source];
+      if (!url) continue;
+      choices.push({ date, workout, ...links, url, difference: Math.abs(minutes + workout.startMinute - target.startMinute) });
     }
   }
   return choices.sort((a, b) => a.difference - b.difference);
 }
+
+export const nearbyEndurain = (days: ExerciseDay[], target: WorkoutEntry) => nearbyActivities(days, target, 'endurain');
+export const nearbyStrava = (days: ExerciseDay[], target: WorkoutEntry) => nearbyActivities(days, target, 'strava');
 
 export function workoutsThrough(days: ExerciseDay[], date: string): WorkoutEntry[] {
   return days.filter(day => day.date <= date)
@@ -226,7 +247,7 @@ export function workoutView({ history, months, types, periods }: ReturnType<type
   const periodMonth = all && selection.period
     ? periods.find(p => p === selection.period || p.slice(0, 4) === selection.period) : undefined;
   const period = periodMonth ? selection.period : undefined;
-  const source = all && ['google', 'endurain', 'both'].includes(selection.source ?? '') ? selection.source : undefined;
+  const source = all ? workoutSources.find(s => s === selection.source) : undefined;
   // A calendar day temporarily replaces the filtered list, not its filters or page.
   const list = workoutPage(history, { activity, period, source, page: all ? selection.page : undefined });
   const results = day ? workoutPage(history, { period: day, page: selection.dayPage }) : list;

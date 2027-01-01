@@ -5,6 +5,26 @@ import type { Workout, WorkoutLinks } from '../src/exercise.ts';
 import { hasEndurainDetail, loadWorkoutDetail } from '../src/workoutDetail.ts';
 import { fitRoute, samplePosition } from '../src/routeMap.ts';
 
+test('standalone Strava is summary-only; a Google + Strava match loads only the original Google telemetry', async () => {
+  const calls: unknown[] = [];
+  const api = createApi('', async (url, options) => {
+    calls.push([url, options?.body]);
+    return Response.json({ samples: [{ seconds: 0, bpm: 120 }], segments: [] });
+  });
+  const signal = new AbortController().signal;
+  const imported = { type: 'RUNNING', startMinute: 320, isRun: true, id: 'strava:123' };
+  assert.equal(hasEndurainDetail(imported, true), false);
+  assert.equal(hasEndurainDetail({ ...imported, source: 'strava' }, true), false);
+  for (const endurain of [true, false]) {
+    assert.deepEqual(await loadWorkoutDetail(api, imported.id, endurain, signal), { samples: [], segments: [] });
+  }
+  assert.deepEqual(calls, []);
+  const merged = { ...imported, id: '42', source: 'google-strava' } as const;
+  const detail = await loadWorkoutDetail(api, merged.id, hasEndurainDetail(merged, true), signal);
+  assert.deepEqual(calls, [['/api/workouts/telemetry', '{"id":"42"}']]);
+  assert.equal(detail.samples[0]?.bpm, 120);
+});
+
 test('standalone IDs never fall back to Google for empty, missing or unavailable Endurain streams', async () => {
   const id = 'endurain:753a3454-2ffe-4df8-a0cd-c7b492ad7a83';
   for (const outcome of ['recorded', 'empty', 'missing', 'offline']) {

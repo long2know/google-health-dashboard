@@ -93,7 +93,7 @@ function SyncSettings({ dashboard, busy, saveSyncSettings }: HistoryProps) {
         </Button>
       </div>
       <p id="lookback-help" aria-live="polite">{range
-        ? `All sources recheck ${range}. Import start dates stay the same.`
+        ? `Connected services recheck ${range}. Import start dates stay the same.`
         : <span className="error-text">Enter a whole number from 0 to 30.</span>}</p>
       {error && <p role="alert" className="error-text">{error}</p>}
     </form>
@@ -258,10 +258,21 @@ function GoogleImport(props: HistoryProps) {
 
 export function HistoryImport(props: HistoryProps) {
   const { runs, dashboard } = props;
-  const { route, navigate } = useNavigation();
+  const { route, navigate, link } = useNavigation();
+  const { strava } = dashboard;
   return (
     <>
       <SyncSettings key={dashboard.userName} {...props} />
+      {strava && <section className="history-import" aria-label="Strava imports">
+        <div className="history-heading">
+          <h2>Strava imports</h2>
+          <output>{strava.receiving ? 'Delivery enabled' : 'Files only'}</output>
+        </div>
+        <p>{strava.imported.toLocaleString()} imported · {strava.matched.toLocaleString()} matched to Google
+          {strava.lastImportedAt && ` · Last received ${timestamp(strava.lastImportedAt, dashboard.timeZone)}`}</p>
+        <p>Sync now and scheduled syncs don’t fetch Strava workouts.
+          {' '}<a {...link({ panel: 'profile' }, { modal: true })}>Import a file or manage delivery in Profile</a>.</p>
+      </section>}
       <p>Resume continues missing dates. Re-sync reads the saved range again and updates records in place, without duplicates.</p>
       {!!runs.length && <details className="import-log" open={!!route.imports} onToggle={event => {
         const open = event.currentTarget.open;

@@ -226,8 +226,10 @@
   font-weight: 700;
   line-height: 1.5;
 }
-.exercise-source[data-source='endurain'] { background: var(--pill); color: var(--pill-ink); }
-.exercise-source[data-source='both'] { background: color-mix(in srgb, var(--teal) 12%, var(--surface)); color: var(--teal); }
+.exercise-source:is([data-source='endurain'], [data-source='strava']) { background: var(--pill); color: var(--pill-ink); }
+.exercise-source:is([data-source='both'], [data-source='google-strava']) {
+  background: color-mix(in srgb, var(--teal) 12%, var(--surface)); color: var(--teal);
+}
 .exercise-gps {
   display: inline-flex;
   align-items: center;

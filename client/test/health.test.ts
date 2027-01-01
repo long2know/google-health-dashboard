@@ -23,6 +23,7 @@ const dashboard: Dashboard = {
   ...data, signedIn: true, userName: 'Test', version: '1', configured: true,
   connected: false, reconnectRequired: false, lastSyncedAt: null, syncError: null,
   syncLookbackDays: null, defaultSyncLookbackDays: 7,
+  primaryProvider: 'google', primaryProviders: [], workoutProvider: 'none', hasSavedEndurain: false, providerRevision: null,
 };
 
 test('regular syncs include today in addition to the lookback and honor account overrides including zero', () => {

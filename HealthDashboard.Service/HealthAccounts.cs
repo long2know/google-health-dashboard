@@ -69,12 +69,14 @@ internal sealed partial class HealthAccounts(
             {
                 signedIn = account != null, today, syncRunning = sync.Active,
                 latestRunId = account?.SyncRuns?.FirstOrDefault()?.Id,
-                syncLookbackDays = account?.SyncLookbackDays
+                syncLookbackDays = account?.SyncLookbackDays,
+                providerRevision = account?.Providers?.Revision
             };
         return new
         {
             signedIn = account != null,
             today,
+            providerRevision = account?.Providers?.Revision,
             syncRunning = sync.Active,
             googleRunning = sync.Google,
             withingsRunning = sync.Withings,
@@ -147,7 +149,7 @@ internal sealed partial class HealthAccounts(
         try
         {
             var account = store.ReadMetadata(owner);
-            if (account == null) return false;
+            if (account == null || connection != null && account.Providers is { Workouts: not "endurain" }) return false;
             if (connection != null)
             {
                 using var client = http.CreateClient("endurain");
@@ -168,7 +170,8 @@ internal sealed partial class HealthAccounts(
     {
         if (string.IsNullOrEmpty(id) || id.Length > 45) return null;
         var account = store.ReadWithActivities(owner);
-        if (account?.Endurain is not { } connection || !EndurainTransport.Allowed(connection.BaseUrl, settings)) return null;
+        if (account?.Endurain is not { } connection || !account.UsesEndurain ||
+            !EndurainTransport.Allowed(connection.BaseUrl, settings)) return null;
         using var client = http.CreateClient("endurain");
         var api = new EndurainClient(client);
         var today = Today(account.TimeZone);
@@ -235,6 +238,12 @@ internal sealed partial class HealthAccounts(
             version = Version,
             configured = settings.Configured,
             redirectUri = settings.RedirectUri,
+            primaryProvider = account?.Providers?.Primary ?? ProviderSelection.Google,
+            primaryProviders = ProviderSelection.PrimaryOptions,
+            workoutProvider = account?.WorkoutProvider ?? "none",
+            providerRevision = account?.Providers?.Revision,
+            hasSavedEndurain = account?.Endurain != null,
+            strava = StravaView(account, log),
             connected = account != null && account.SyncAction != "link-account",
             reconnectRequired = account?.ReconnectRequired ?? false,
             grants = account?.Grant.Scopes.Select(s => GoogleScopes.Names[s]) ?? [],
@@ -245,7 +254,7 @@ internal sealed partial class HealthAccounts(
             syncRunning = account != null && sync.Active,
             googleRunning = account != null && sync.Google,
             withingsRunning = account?.Withings != null && sync.Withings,
-            endurainRunning = account?.Endurain != null && sync.Endurain,
+            endurainRunning = account?.UsesEndurain == true && sync.Endurain,
             syncHistory = account?.SyncHistory ?? [],
             syncRuns = Runs(account, sync),
             syncLookbackDays = account?.SyncLookbackDays,
@@ -257,7 +266,7 @@ internal sealed partial class HealthAccounts(
             historyProgress = Progress(account, today, user?.Owner),
             withings = WithingsView(account, today),
             layout = account?.Layout,
-            endurainUrl = account?.Endurain?.BaseUrl,
+            endurainUrl = account?.UsesEndurain == true ? account.Endurain?.BaseUrl : null,
             endurain = EndurainView(account, log, today),
             androidDays = account?.AndroidDays?.Where(row => row.Date <= today) ?? [],
             today,
@@ -301,7 +310,7 @@ internal sealed partial class HealthAccounts(
                     Endurain: previous?.Endurain, HistoryDays: previous?.HistoryDays ?? DefaultDays, HistoryFrom: previous?.HistoryFrom,
                     Withings: previous?.Withings, EndurainSync: previous?.EndurainSync,
                     StepBoard: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.StepBoard : null, SyncRuns: previous?.SyncRuns,
-                    SyncLookbackDays: previous?.SyncLookbackDays);
+                    SyncLookbackDays: previous?.SyncLookbackDays, Providers: previous?.Providers, Strava: previous?.Strava);
                 if (previous != null) store.ResetGoogle(user.Owner, next);
                 else store.Save(user.Owner, next);
             }
@@ -674,7 +683,8 @@ internal sealed partial class HealthAccounts(
                 WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? account.WorkoutLinks : null,
                 Endurain: account.Endurain, HistoryDays: account.HistoryDays, HistoryFrom: account.HistoryFrom, Withings: account.Withings,
                 EndurainSync: account.EndurainSync, StepBoard: grant.Scopes.Contains(GoogleScopes.Activity) ? account.StepBoard : null,
-                SyncRuns: account.SyncRuns, SyncLookbackDays: account.SyncLookbackDays);
+                SyncRuns: account.SyncRuns, SyncLookbackDays: account.SyncLookbackDays,
+                Providers: account.Providers, Strava: account.Strava);
         // A rotated refresh token must survive even if the following data read fails.
         if (keepDays) store.SaveMetadata(owner, updated);
         else store.ResetGoogle(owner, updated);
@@ -802,7 +812,7 @@ internal sealed class SyncWorker(HealthAccounts accounts, AccountStore store, Da
         var account = store.ReadMetadata(owner);
         var measurements = settings.WithingsConfigured && !request.RecheckWorkouts && account?.Withings is { HistoryDays: null }
             ? StartWithingsAsync(owner) : Task.CompletedTask;
-        var activities = account?.Endurain != null && (request.RecheckWorkouts || account.EndurainSync?.HistoryDays == null)
+        var activities = account?.UsesEndurain == true && (request.RecheckWorkouts || account.EndurainSync?.HistoryDays == null)
             ? StartEndurainAsync(owner, recheck: request.RecheckWorkouts) : Task.CompletedTask;
         return Task.WhenAll(google, measurements, activities);
     }

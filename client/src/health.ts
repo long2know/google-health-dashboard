@@ -254,6 +254,16 @@ export interface EndurainStatus {
 
 export type EndurainProgress = Omit<EndurainStatus, 'imported' | 'matched'>;
 
+export type WorkoutProvider = 'none' | 'endurain' | 'strava';
+export interface StravaStatus {
+  imported: number;
+  matched: number;
+  lastImportedAt: string | null;
+  lastImportCount: number;
+  inboxUrl: string;
+  receiving: boolean;
+}
+
 export interface HistoryProgress {
   checked: number;
   total: number;
@@ -308,14 +318,15 @@ export interface HealthData {
   exerciseThrough?: string | null;
   withings?: WithingsStatus;
   endurain?: EndurainStatus | null;
+  strava?: StravaStatus | null;
   layout?: Layout | null;
   endurainUrl?: string | null;
   workoutLinks?: Record<string, WorkoutLinks>;
   androidDays?: AndroidReadings[];
 }
 
-export function supplementalMetric(metric: Metric, sources?: Pick<HealthData, 'endurainUrl' | 'withings'>) {
-  return (!!sources?.endurainUrl && isWorkoutMetric(metric)) ||
+export function supplementalMetric(metric: Metric, sources?: Pick<HealthData, 'endurainUrl' | 'strava' | 'withings'>) {
+  return ((!!sources?.endurainUrl || !!sources?.strava) && isWorkoutMetric(metric)) ||
     (!!sources?.withings?.connected && (metrics[metric].grant === 'withings' ||
       isBodyMetric(metric) || metric === 'bmi'));
 }
@@ -337,6 +348,11 @@ export interface SyncAttempt {
 export interface Dashboard extends HealthData {
   signedIn: boolean;
   userName: string;
+  primaryProvider: string;
+  primaryProviders: { id: string; name: string; available: boolean }[];
+  workoutProvider: WorkoutProvider;
+  hasSavedEndurain: boolean;
+  providerRevision: string | null;
   version: string;
   configured: boolean;
   redirectUri?: string;

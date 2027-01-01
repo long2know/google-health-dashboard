@@ -128,7 +128,7 @@ export function TodayFocus({ data, layout, cards, selected, explore, edit, conne
       )}
       <div className="today-actions">
         <a {...link({ panel: 'log' }, { modal: true })}><Add20Regular />Log</a>
-        {(activity || data.endurainUrl) && <a {...link({ section: 'fitness', workouts: { all: true } }, { scroll: 'workouts' })}>
+        {hasMetric('workoutCount', data.grants, data) && <a {...link({ section: 'fitness', workouts: { all: true } }, { scroll: 'workouts' })}>
           <PersonRunning20Regular />Workouts</a>}
         <a {...link({ library: true }, { scroll: 'library' })}><Search20Regular />Data</a>
       </div>

@@ -9,8 +9,8 @@ import { useNavigation } from './navigation.tsx';
 import type { WorkoutSelection } from './routes.ts';
 import { activityName, altitudeLabel, mileMeters, paceLabel, speedLabel, workoutDistance } from './workoutFormat.ts';
 import {
-  calendarMonth, clockLabel, exerciseWeek, workoutCoverage, workoutKey, workoutLog, workoutPace, workoutSource,
-  workoutView, type Workout, type WorkoutEntry, type WorkoutSplit,
+  calendarMonth, clockLabel, exerciseWeek, isStandaloneImport, workoutCoverage, workoutKey, workoutLog, workoutPace,
+  workoutSource, workoutSourceLabels, workoutSources, workoutView, type Workout, type WorkoutEntry, type WorkoutSplit,
 } from './exercise.ts';
 import './exercise.css';
 
@@ -169,7 +169,7 @@ function Splits({ splits, miles }: { splits: WorkoutSplit[]; miles: boolean }) {
 }
 
 export function Measurements({ workout: w, miles }: { workout: Workout; miles: boolean }) {
-  const endurain = workoutSource(w) === 'endurain';
+  const source = workoutSource(w);
   const details = [
     ['Active time', duration(w.activeSeconds)],
     ['Elapsed time', duration(w.elapsedSeconds)],
@@ -180,7 +180,7 @@ export function Measurements({ workout: w, miles }: { workout: Workout; miles: b
     ['Steps', w.steps == null ? null : number.format(w.steps)],
     ['Elevation gain', w.elevationGainMeters == null ? null : altitudeLabel(w.elevationGainMeters, miles)],
     ['Average speed', w.speedKph == null ? null : speedLabel(w.speedKph, miles)],
-    ['Cadence', w.cadence == null ? null : `${number.format(w.cadence)} ${endurain ? '/min' : 'steps/min'}`],
+    ['Cadence', w.cadence == null ? null : `${number.format(w.cadence)} ${isStandaloneImport(source) ? '/min' : 'steps/min'}`],
     ['Stride length', w.strideMeters == null ? null : miles
       ? `${number.format(w.strideMeters / .3048)} ft` : `${number.format(w.strideMeters)} m`],
     ['Active Zone Minutes', w.activeZoneMinutes == null ? null : reading('activeZoneMinutes', w.activeZoneMinutes)],
@@ -199,7 +199,7 @@ export function Measurements({ workout: w, miles }: { workout: Workout; miles: b
       )}
       {w.splits?.length ? <Splits splits={w.splits} miles={miles} /> : null}
       {!details.length && !w.splits?.length && [w.lightSeconds, w.moderateSeconds, w.vigorousSeconds, w.peakSeconds].every(v => v == null) &&
-        <p>No {endurain ? 'Endurain' : 'Google'} measurements were recorded for this workout.</p>}
+        <p>No {workoutSourceLabels[source]} measurements were recorded for this workout.</p>}
     </div>
   );
 }
@@ -319,9 +319,11 @@ function WorkoutFilters({ types, periods, activity, period, source, change }: {
     <div className="exercise-controls exercise-filters">
       <select aria-label="Filter workouts by source" value={source} onChange={e => change(period, activity, e.target.value)}>
         <option value="">All sources</option>
-        <option value="google">Google Health only</option>
-        <option value="endurain">Endurain only</option>
-        <option value="both">Matched (both)</option>
+        {workoutSources.map(value => (
+          <option key={value} value={value}>
+            {workoutSourceLabels[value]}{value === 'both' || value === 'google-strava' ? '' : ' only'}
+          </option>
+        ))}
       </select>
       {types.length > 1 && (
         <select aria-label="Filter workouts by activity" value={activity} onChange={e => change(period, e.target.value, source)}>

@@ -1,4 +1,4 @@
-import type { AndroidReadings, Dashboard, EndurainProgress, HistoryProgress, Layout, SyncRun, WithingsStatus } from './health.ts';
+import type { AndroidReadings, Dashboard, EndurainProgress, HistoryProgress, Layout, SyncRun, WithingsStatus, WorkoutProvider } from './health.ts';
 import type { EndurainActivity, WorkoutLinks, WorkoutRoute, WorkoutTelemetry } from './exercise.ts';
 import type { BoardChange, Leaderboard } from './leaderboard.ts';
 
@@ -13,8 +13,9 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
       cache: 'no-store',
       signal,
       ...(method === 'POST' && {
-        headers: { 'Content-Type': 'application/json', 'X-Dashboard-Request': '1', ...(path === 'sync' && { Prefer: 'respond-async' }) },
-        body: JSON.stringify(payload ?? {}),
+        headers: { 'Content-Type': payload instanceof Blob ? 'application/octet-stream' : 'application/json',
+          'X-Dashboard-Request': '1', ...(path === 'sync' && { Prefer: 'respond-async' }) },
+        body: payload instanceof Blob ? payload : JSON.stringify(payload ?? {}),
       }),
     });
     if (!response.ok) {
@@ -42,6 +43,13 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     saveLayout: (layout: Layout) => request('layout', 'POST', layout),
     saveAndroid: (readings: AndroidReadings) => request('android-readings', 'POST', readings),
     saveWorkoutLinks: (id: string, links: WorkoutLinks) => request('workouts/links', 'POST', { id, links }),
+    selectProviders: (primary: string, workouts: WorkoutProvider) => request('providers', 'POST', { primary, workouts }),
+    importStrava: (file: File) => request('strava/import', 'POST', file),
+    clearStrava: () => request('strava/clear', 'POST'),
+    async issueStravaKey(): Promise<string> {
+      return (await (await request('strava/key', 'POST')).json()).token;
+    },
+    revokeStravaKey: () => request('strava/revoke', 'POST'),
     connectEndurain: (baseUrl: string, apiKey: string) => request('endurain/connect', 'POST', { baseUrl, apiKey }),
     disconnectEndurain: () => request('endurain/disconnect', 'POST'),
     syncEndurain: (range?: ImportRange) => load('endurain/sync', 'POST', range),
@@ -65,7 +73,7 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     sync: (options?: ImportRange & { recheckWorkouts?: boolean }) => load('sync', 'POST', options),
     stopSync: ({ source, id }: SyncRun) => load('sync/stop', 'POST', { source, id }),
     async syncStatus(signal: AbortSignal, brief = false): Promise<{
-      today?: string; signedIn?: boolean; latestRunId?: string | null; syncLookbackDays?: number | null;
+      today?: string; signedIn?: boolean; latestRunId?: string | null; syncLookbackDays?: number | null; providerRevision?: string | null;
       syncRunning: boolean; googleRunning?: boolean; withingsRunning?: boolean; endurainRunning?: boolean;
       withings?: WithingsStatus | null; endurain?: EndurainProgress | null; historyProgress?: HistoryProgress | null;
       syncRuns?: SyncRun[];

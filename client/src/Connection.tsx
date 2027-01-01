@@ -204,7 +204,7 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
               <SetupGuide redirectUri={dashboard.redirectUri ?? window.location.origin + api.callbackPath} />
             ) : confirmDelete ? (
               <>
-                <p>Syncing will stop and you’ll be signed out. This deletes your Google and Withings tokens, Endurain key, sync history, dashboard layout, goals, workout links, manual Android values and synced chart data from this server.</p>
+                <p>Syncing will stop and you’ll be signed out. This deletes your Google and Withings tokens, Endurain key, Strava imports and delivery access, sync history, dashboard layout, goals, workout links, manual Android values and synced chart data from this server.</p>
                 <p>Your original records won’t change. If you only sign out, the server keeps syncing.</p>
                 {deleteError && <p className="error-text" role="alert">{deleteError}</p>}
               </>
@@ -216,7 +216,8 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
                 <p>Connecting Withings in Profile stores encrypted tokens and a separate history of available body composition, heart, nerve, blood pressure, glucose and temperature readings with measurement times and device models. Disconnect Withings to remove its imports without affecting Google readings or manual entries.</p>
                 <p>Minute heart rate and steps are used during sync for estimated load. Only day totals and coverage are saved. Local estimates aren’t Google scores.</p>
                 <p>Opening workout details or enabling map previews loads available GPS and sensor samples in memory. Locations aren’t saved. If you enable streets, your browser requests tiles from OpenStreetMap, revealing the displayed area, your IP and this site’s origin. Tiles may be cached.</p>
-                <p>Manual links and optional Endurain credentials and workout summaries are encrypted on this server. Matching happens locally. No workout is uploaded or sent to Strava. Disconnect in Profile to remove the stored key and imported summaries.</p>
+                <p>Manual links, Endurain credentials and imported workout summaries are encrypted on this server. Matching happens locally. This dashboard never signs in to Strava. You can import summaries from a file or enable a write-only webhook. Descriptions, original files and route samples aren’t saved.</p>
+                <p>Switching workout sources keeps previous imports hidden. In Profile, select a source to disconnect Endurain or remove Strava imports. Removing Strava imports also revokes the delivery key.</p>
                 <p>The step leaderboard is private by default. Only when you create or join a board do other members see your nickname, step totals, recorded day counts and rank. Leave from Today to stop sharing.</p>
                 <p>Server logs include failed operations and safe error codes, not account names, tokens or readings. Browser local storage remembers only your appearance and live updates preferences.</p>
                 {panel === 'reconnect' && dashboard.configured && <ConnectForm api={api} dashboard={dashboard} optional />}

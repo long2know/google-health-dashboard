@@ -89,7 +89,7 @@ export function Overview({ data, api, controls, renderWorkout, connect, openProf
   const workoutProps = {
     days: workoutDays, date, miles: !!layout.workoutMiles, renderWorkout,
     changeMiles: (workoutMiles: boolean) => saveLayout({ ...layout, workoutMiles }),
-    earliest: !connect ? earliest : coveredFrom ?? undefined,
+    earliest: !connect ? earliest : data.strava ? undefined : coveredFrom ?? undefined,
   };
   const edit = () => navigate({ panel: 'customize' }, { modal: true });
   const log = () => navigate({ panel: 'log' }, { modal: true });
@@ -201,7 +201,9 @@ export function Overview({ data, api, controls, renderWorkout, connect, openProf
           <>
             {api && (
               <div className="workout-history">
-                <p>{data.endurain
+                <p>{data.strava
+                  ? `Strava: ${data.strava.imported.toLocaleString()} imported · ${data.strava.matched.toLocaleString()} matched to Google · ${(data.strava.imported - data.strava.matched).toLocaleString()} standalone`
+                  : data.endurain
                   ? `Endurain: ${data.endurain.imported.toLocaleString()} imported · ${data.endurain.matched.toLocaleString()} matched to Google · ${(data.endurain.imported - data.endurain.matched).toLocaleString()} standalone`
                   : data.exerciseFrom && data.exerciseFrom <= date
                   ? `Google workouts checked ${dateLabel(data.exerciseFrom, { dateStyle: 'medium' })} – ${dateLabel(data.exerciseThrough ?? data.today, { dateStyle: 'medium' })}.`
