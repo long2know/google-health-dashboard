@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Avatar, Button, FluentProvider, Menu, MenuItem, MenuList, MenuPopover,
@@ -16,16 +16,19 @@ import { connectionState, historyPercent, sampleData, syncLabel, type AndroidRea
 import { Overview } from './Overview.tsx';
 import { initialLayout } from './dashboard.ts';
 import { Profile } from './Profile.tsx';
-import { WorkoutCard } from './WorkoutCard.tsx';
+import { WorkoutCard, WorkoutDialog } from './WorkoutCard.tsx';
+import { NavigationContext, restoreConnection, useBrowserNavigation } from './navigation.tsx';
 import type { WorkoutEntry, WorkoutLinks } from './exercise.ts';
 import './app.css';
 import './dashboard.css';
 
 const root = document.getElementById('root')!;
-const api = createApi(root.dataset.basePath ?? '');
+const base = root.dataset.basePath ?? '';
+const api = createApi(base);
 const connection = consumeConnection(new URL(window.location.href), url => {
   window.history.replaceState(window.history.state, '', url);
 });
+restoreConnection(base, connection);
 const initial = initialDashboard(api, connection);
 const waitingForServer = 'Waiting for the dashboard to reconnect and report the sync result.';
 
@@ -59,22 +62,32 @@ function syncErrorAction(action: Dashboard['syncAction'], reconnect: ReactNode) 
   }
 }
 
-type Action = 'sync' | 'withings' | 'endurain' | 'disconnect' | 'logout' | 'history';
+type Action = 'sync' | 'withings' | 'endurain' | 'disconnect' | 'logout';
 
 function App() {
   const appearance = useAppearance();
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
-  const [sample, setSample] = useState<HealthData | null>(null);
-  const [dialog, setDialog] = useState<{ panel: Panel; open: boolean }>({ panel: 'privacy', open: false });
+  const navigation = useBrowserNavigation(base, !!dashboard);
+  const { route, navigate, link } = navigation;
+  const [sampleEdits, setSample] = useState<HealthData | null>(null);
+  const sample = useMemo(() => {
+    if (!route.preview || !dashboard) return null;
+    if (sampleEdits) return sampleEdits;
+    const data = sampleData(dashboard.today, dashboard.timeZone);
+    return { ...data, layout: { ...initialLayout(data.grants), previewRoutes: true, workoutMiles: true } };
+  }, [route.preview, dashboard, sampleEdits]);
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
-  const [profile, setProfile] = useState(connection === 'withings-connected');
   const [profileVersion, setProfileVersion] = useState(0);
   const [statusUpdate, setStatusUpdate] = useState<Awaited<ReturnType<typeof api.syncStatus>>>();
   const progress = statusUpdate?.historyProgress ?? null;
-  const watchHistory = dialog.open && dialog.panel === 'history' && !!dashboard?.signedIn;
+  const access = dashboard && !sample ? connectionState(dashboard) : null;
+  const panel = route.panel;
+  const dialog = panel === 'privacy' || panel === 'setup' ||
+    (access?.linked && (panel === 'history' || panel === 'reconnect' || panel === 'disconnect')) ? panel : undefined;
+  const watchHistory = dialog === 'history';
   const latestRun = dashboard?.syncRuns?.[0]?.id;
 
   useEffect(() => {
@@ -112,17 +125,18 @@ function App() {
       }
       if (!controller.signal.aborted) timer = window.setTimeout(check, failures ? 6000 : dashboard?.syncRunning ? 2500 : 10000);
     }
-    timer = window.setTimeout(check, dashboard?.syncRunning ? 1000 : 10000);
+    timer = window.setTimeout(check, dashboard?.syncRunning ? 1000 : 0);
     return () => { controller.abort(); window.clearTimeout(timer); setStatusUpdate(undefined); };
   }, [dashboard?.syncRunning, dashboard?.googleRunning, dashboard?.withingsRunning, dashboard?.endurainRunning,
     dashboard?.userName, watchHistory, latestRun]);
 
-  function openPanel(panel: Panel) {
-    setDialog({ panel, open: true });
+  function openPanel(panel: Panel | 'profile') {
+    setDeleteError(null);
+    navigate({ panel }, { modal: true });
   }
 
   function closePanel() {
-    setDialog(current => ({ ...current, open: false }));
+    navigation.close({ panel: undefined });
     setDeleteError(null);
   }
 
@@ -155,7 +169,7 @@ function App() {
       else delete workoutLinks[id];
       return { ...data, workoutLinks };
     }
-    if (sample) setSample(current => current && update(current));
+    if (sample) setSample(current => update(current ?? sample));
     else {
       await api.saveWorkoutLinks(id, links);
       const latest = await api.dashboard();
@@ -182,12 +196,6 @@ function App() {
         window.location.reload();
         return;
       }
-      if (action === 'history') {
-        const latest = await api.dashboard();
-        setDashboard(latest);
-        if (latest.signedIn) openPanel('history');
-        return;
-      }
       if (action === 'withings' || action === 'endurain') {
         setDashboard(action === 'withings' ? await api.syncWithings(options) : await api.syncEndurain(options));
         return;
@@ -212,7 +220,6 @@ function App() {
     }
   }
 
-  const access = dashboard && connectionState(dashboard);
   const reconnect = access?.linked && dashboard?.configured && (
     <Button onClick={() => openPanel('reconnect')} disabled={!!busy}>Reconnect</Button>
   );
@@ -221,7 +228,8 @@ function App() {
       <output>{dashboard && syncLabel(dashboard)}
         {dashboard?.googleRunning && progress && progress.checked < progress.total &&
           ` · History ${historyPercent(progress)}%`}</output>
-      <Button disabled={!!busy} icon={<History20Regular />} onClick={() => run('history')} aria-label="Sync history" title="Sync history">
+      <Button as="a" {...link({ panel: 'history' }, { modal: true })} disabled={!!busy} icon={<History20Regular />}
+        aria-label="Sync history" title="Sync history">
         <span className="sync-caption">Sync history</span>
       </Button>
       {access?.canSync && (
@@ -234,11 +242,11 @@ function App() {
     </div>
   );
 
-  return (
+  const page = (
     <FluentProvider theme={appearance.theme} className="page">
       <header>
         <div className="wrap header-inner">
-          <div className="brand">
+          <a {...link({ section: 'today', date: undefined }, { scroll: 'top' })} className="brand">
             <svg viewBox="0 0 40 40" aria-hidden="true" width="40" height="40">
               <rect width="40" height="40" rx="13" fill="#086658" />
               <path d="M7 21h7l4-10 5 18 4-10h6" stroke="white" strokeLinecap="round"
@@ -246,13 +254,13 @@ function App() {
               <circle cx="32" cy="19" r="3" fill="#ffcb73" />
             </svg>
             <span>Health <span>dashboard</span></span>
-          </div>
+          </a>
           <div className="header-actions">
-            <Button className="privacy-button" appearance="subtle" icon={<ShieldCheckmark20Regular />}
-              onClick={() => openPanel('privacy')} aria-label="Data & privacy">
+            <Button as="a" {...link({ panel: 'privacy' }, { modal: true })} className="privacy-button" appearance="subtle"
+              icon={<ShieldCheckmark20Regular />} aria-label="Data & privacy">
               <span>Data &amp; privacy</span>
             </Button>
-            {dashboard?.signedIn && (
+            {dashboard?.signedIn && !sample && (
               <Menu>
                 <MenuTrigger disableButtonEnhancement>
                   <Button className="account" appearance="subtle" disabled={!!busy} aria-label={`Account: ${dashboard.userName}`}>
@@ -264,7 +272,7 @@ function App() {
                 <MenuPopover>
                   <MenuList>
                     {access?.linked && (
-                      <MenuItem icon={<Person20Regular />} onClick={() => setProfile(true)}>Profile</MenuItem>
+                      <MenuItem icon={<Person20Regular />} onClick={() => openPanel('profile')}>Profile</MenuItem>
                     )}
                     {access?.linked && dashboard.configured && (
                       <MenuItem icon={<ArrowSync20Regular />} onClick={() => openPanel('reconnect')}>Reconnect Google Health</MenuItem>
@@ -294,7 +302,10 @@ function App() {
           </div>
         ) : sample ? (
           <>
-            <Notice tone="sample" action={<Button onClick={() => setSample(null)}>Exit preview</Button>}>
+            <Notice tone="sample" action={<Button onClick={() => {
+              setSample(null);
+              navigate({ section: 'today', date: undefined, preview: undefined }, { scroll: 'top' });
+            }}>Exit preview</Button>}>
               <strong>Sample preview</strong> Fictional readings only. Nothing is synced or saved.
             </Notice>
             <Overview key="preview" data={sample} saveLayout={saveLayout} saveAndroid={saveAndroid} renderWorkout={renderWorkout} />
@@ -311,10 +322,10 @@ function App() {
               <Notice tone="error" action={syncErrorAction(access?.errorAction, reconnect)}>{dashboard.syncError}</Notice>
             )}
             {dashboard.withings?.error && !dashboard.withingsRunning && (
-              <Notice tone="error" action={<Button onClick={() => setProfile(true)}>Profile</Button>}>{dashboard.withings.error}</Notice>
+              <Notice tone="error" action={<Button onClick={() => openPanel('profile')}>Profile</Button>}>{dashboard.withings.error}</Notice>
             )}
             {dashboard.endurain?.error && !dashboard.endurainRunning && (
-              <Notice tone="error" action={<Button onClick={() => setProfile(true)}>Profile</Button>}>{dashboard.endurain.error}</Notice>
+              <Notice tone="error" action={<Button onClick={() => openPanel('profile')}>Profile</Button>}>{dashboard.endurain.error}</Notice>
             )}
             {access?.linked ? (
               <>
@@ -326,15 +337,12 @@ function App() {
                   <Notice tone="info" action={reconnect}>{access.reconnectHint}</Notice>
                 )}
                 <Overview key={dashboard.userName} data={dashboard} api={api} controls={status} saveLayout={saveLayout} saveAndroid={saveAndroid}
-                  renderWorkout={renderWorkout} openHistory={() => run('history')}
-                  connect={() => openPanel('reconnect')} openProfile={() => setProfile(true)} />
+                  renderWorkout={renderWorkout}
+                  connect={() => openPanel('reconnect')} openProfile={() => openPanel('profile')} />
               </>
             ) : (
               <Setup api={api} dashboard={dashboard} openSetup={() => openPanel('setup')}
-                preview={() => {
-                  const sample = sampleData(dashboard.today, dashboard.timeZone);
-                  setSample({ ...sample, layout: { ...initialLayout(sample.grants), previewRoutes: true, workoutMiles: true } });
-                }} />
+                preview={() => navigate({ section: 'today', date: undefined, preview: true }, { scroll: 'top' })} />
             )}
           </>
         )}
@@ -343,16 +351,20 @@ function App() {
         <span>For personal tracking, not medical advice.</span>
         {dashboard && <span>Version {dashboard.version}</span>}
       </footer>
-      {profile && dashboard?.signedIn && (
-        <Profile key={dashboard.userName} dashboard={dashboard} api={api} close={() => setProfile(false)}
+      {panel === 'profile' && dashboard && access?.linked && (
+        <Profile key={dashboard.userName} dashboard={dashboard} api={api} close={closePanel}
           updateDashboard={setDashboard}
           changed={latest => {
             setProfileVersion(version => version + 1);
             setDashboard(current => current && current.userName === dashboard.userName ? latest : current);
           }} />
       )}
-      {dashboard && (
-        <ConnectionPanel {...dialog} dashboard={dashboard} api={api} close={closePanel}
+      {dashboard && (sample || access?.linked) && route.workout && (
+        <WorkoutDialog key={`${profileVersion}:${route.workout}`} data={sample ?? dashboard} api={sample ? undefined : api}
+          saveLinks={saveLinks} reconnect={() => openPanel('reconnect')} />
+      )}
+      {dashboard && dialog && (
+        <ConnectionPanel open panel={dialog} dashboard={dashboard} api={api} close={closePanel}
           progress={progress} sync={options => run('sync', options)} busy={!!busy} syncError={error}
           withingsProgress={statusUpdate?.withings ?? undefined} endurainProgress={statusUpdate?.endurain}
           syncSource={(source, range) => run(source, range)}
@@ -365,6 +377,7 @@ function App() {
       )}
     </FluentProvider>
   );
+  return <NavigationContext.Provider value={navigation}>{page}</NavigationContext.Provider>;
 }
 
 createRoot(root).render(<App />);

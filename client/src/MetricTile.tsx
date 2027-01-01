@@ -1,6 +1,8 @@
 import { LockClosed16Regular } from '@fluentui/react-icons';
 import { metrics, readingSource, segments, type HealthData, type Metric, type Section } from './health.ts';
 import { metricTileData } from './metricTile.ts';
+import { useNavigation } from './navigation.tsx';
+import { trendRoute } from './routes.ts';
 import './metricTile.css';
 
 type Tile = NonNullable<ReturnType<typeof metricTileData>>;
@@ -100,17 +102,21 @@ export function MetricTile({ metric, data, section, shared, selected, onClick, d
   onClick: () => void;
   disabled: boolean;
 }) {
+  const { link } = useNavigation();
   const config = metrics[metric];
   const tile = shared ? metricTileData(metric, data) : null;
-  return (
-    <button className="metric-tile" type="button" data-metric={metric} data-category={config.grant} data-view={section}
-      data-personal={!!tile?.range} aria-pressed={selected} aria-controls={tile ? 'trend' : undefined}
-      aria-label={tile ? undefined : `Grant access to ${config.label}`} title={tile?.detail}
-      disabled={disabled} onClick={onClick}>
-      <span className="metric-tile-content">
-        <span className="metric-tile-label">{tile?.label ?? config.label}{readingSource(metric, data.days.at(-1))}</span>
-        {tile ? <TileContent tile={tile} /> : <span className="metric-tile-locked"><LockClosed16Regular /> Not shared</span>}
-      </span>
-    </button>
+  const props = { className: 'metric-tile', 'data-metric': metric, 'data-category': config.grant, 'data-view': section };
+  const content = (
+    <span className="metric-tile-content">
+      <span className="metric-tile-label">{tile?.label ?? config.label}{readingSource(metric, data.days.at(-1))}</span>
+      {tile ? <TileContent tile={tile} /> : <span className="metric-tile-locked"><LockClosed16Regular /> Not shared</span>}
+    </span>
+  );
+  return tile ? (
+    <a {...props} {...link(trendRoute(metric), { scroll: 'trend' })} data-personal={!!tile.range}
+      aria-current={selected || undefined} aria-controls="trend" title={tile.detail}>{content}</a>
+  ) : (
+    <button {...props} type="button" aria-label={`Grant access to ${config.label}`}
+      disabled={disabled} onClick={onClick}>{content}</button>
   );
 }

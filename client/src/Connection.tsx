@@ -10,6 +10,7 @@ import type { Api } from './api.ts';
 import { connectionState, grants, permissions, optionalGrants, standardGrants, type Dashboard } from './health.ts';
 import { Landscape } from './Landscape.tsx';
 import { HistoryImport, SyncHistory, type HistoryControls } from './SyncHistory.tsx';
+import { useNavigation } from './navigation.tsx';
 
 export type Panel = 'privacy' | 'reconnect' | 'setup' | 'disconnect' | 'history';
 
@@ -22,10 +23,11 @@ const titles = {
 };
 
 function ConnectForm({ api, dashboard, optional = false }: { api: Api; dashboard: Dashboard; optional?: boolean }) {
+  const { remember } = useNavigation();
   const action = !dashboard.signedIn ? 'Continue with Google'
     : connectionState(dashboard).linked ? 'Reconnect Google Health' : 'Connect Google Health';
   return (
-    <form method="post" action={api.connectAction}>
+    <form method="post" action={api.connectAction} onSubmit={() => remember('google')}>
       <input type="hidden" name="timeZone" value={Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'} />
       {optional && (
         <fieldset className="optional-grants">

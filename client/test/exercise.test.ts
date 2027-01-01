@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   activityLinks, calendarMonth, clockLabel, endurainBaseUrl, exerciseWeek, nearbyEndurain, sampleExercise,
-  workoutCoverage, workoutMonths, workoutPace, workoutPage, workoutShortcuts, workoutsThrough, type Workout,
+  workoutById, workoutCoverage, workoutKey, workoutLog, workoutMonths, workoutPace, workoutPage, workoutShortcuts,
+  workoutsThrough, workoutView, type Workout,
 } from '../src/exercise.ts';
 import { workoutHighlights } from '../src/workoutFormat.ts';
 
@@ -147,6 +148,84 @@ test('source filters combine with activity and date before pagination and count 
   assert.equal(workoutPage(history, { source: 'google' }).total, 32);
   assert.equal(workoutPage(history, { source: 'endurain' }).total, 31);
   assert.equal(workoutPage(history, { source: 'endurain', activity: 'WALKING' }).total, 0);
+});
+
+test('an exercise day has its own page and calendar month without losing the filtered log underneath', () => {
+  const day = '2025-01-10';
+  const paired: Workout = { ...run, source: 'both' };
+  const walks = Array.from({ length: 22 }, (_, startMinute) => ({ type: 'WALKING', isRun: false, startMinute }));
+  const log = workoutLog([
+    ...calendarMonth('2024-02').dates.map(date => ({ date, workouts: [run, paired] })),
+    { date: day, workouts: walks },
+  ], '2025-01-31');
+  assert.equal(workoutView(log, { all: true, period: '2024' }).month, '2024-02');
+  const { view, results } = workoutView(log, {
+    all: true, period: '2024', activity: 'RUNNING', source: 'both', page: 2, month: '2024-02', day, dayPage: 99,
+  });
+  assert.equal(view.month, '2025-01');
+  assert.equal(view.dayPage, 2);
+  assert.deepEqual(results.workouts.map(w => w.startMinute), [1, 0]);
+  const back = workoutView(log, { ...view, day: undefined });
+  assert.equal(back.view.dayPage, undefined);
+  assert.equal(back.results.page, 2);
+  assert.equal(back.results.total, 29);
+  assert.ok(back.results.workouts.every(w => w.source === 'both' && w.date.startsWith('2024-02')));
+});
+
+test('stale log selections fall back within the dashboard date and valid empty filters are respected', () => {
+  const log = workoutLog([
+    ...calendarMonth('2025-05').dates.map(date => ({ date, workouts: [run] })),
+    { date: '2025-07-01', workouts: [{ type: 'BIKING', startMinute: 700, isRun: false }] },
+  ], '2025-06-30', '2024-12-01');
+  const { view, results, month } = workoutView(log, {
+    all: true, month: '2025-07', day: '2025-07-01', dayPage: 2, period: '2025-07', activity: 'BIKING', source: 'unknown', page: 99,
+  });
+  assert.equal(month, '2025-06');
+  assert.equal(view.month, undefined);
+  assert.equal(view.day, undefined);
+  assert.equal(view.dayPage, undefined);
+  assert.equal(view.period, undefined);
+  assert.equal(view.activity, undefined);
+  assert.equal(view.source, undefined);
+  assert.equal(view.page, 2);
+  assert.equal(results.total, 31);
+  const empty = workoutView(log, { all: true, month: '2025-01', source: 'endurain', page: 2 });
+  assert.equal(empty.view.month, '2025-01');
+  assert.equal(empty.view.page, undefined);
+  assert.equal(empty.results.total, 0);
+});
+
+test('workout links resolve exact IDs in this dashboard, including off-page workouts and sample sessions', () => {
+  const id = '2026443605080188808';
+  const standalone = 'endurain:753a3454-2ffe-4df8-a0cd-c7b492ad7a83';
+  const today = '2026-03-06';
+  const days = [
+    { date: '2020-02-29', workouts: [{ ...run, id }] },
+    ...calendarMonth('2026-02').dates.map(date => ({ date, workouts: [run] })),
+    { date: '2026-03-05', workouts: [{ ...run, id: standalone }] },
+    { date: '2026-03-07', workouts: [{ ...run, id: '99' }] },
+  ];
+  const page = workoutView(workoutLog(days, today), { all: true }).results;
+  assert.ok(!page.workouts.some(w => w.id === id));
+  assert.equal(workoutById(days, today, id)?.date, '2020-02-29');
+  assert.equal(workoutById(days, today, standalone)?.date, '2026-03-05');
+  assert.equal(workoutById(days.slice(1), today, id), undefined);
+  assert.equal(workoutById(days, today, '99'), undefined);
+  const samples = [{ date: today, ...sampleExercise(today, 12) }];
+  const sample = samples[0]!.workouts![1]!;
+  assert.equal(workoutById(samples, today, sample.id)?.type, sample.type);
+  assert.equal(workoutById(days, today, sample.id), undefined);
+});
+
+test('same-minute legacy summaries keep distinct links without inventing telemetry IDs', () => {
+  const date = '2024-10-02';
+  const days = [{ date, workouts: [run, { ...run, steps: 300 }, { ...run, startMinute: 600 }] }];
+  const [latest, first, second] = workoutsThrough(days, date);
+  assert.notEqual(workoutKey(first!), workoutKey(second!));
+  assert.equal(workoutById(days, date, workoutKey(latest!))?.startMinute, 600);
+  const selected = workoutById(days, date, workoutKey(second!));
+  assert.equal(selected?.steps, 300);
+  assert.equal(selected?.id, undefined);
 });
 
 test('empty or incomplete history does not count future sessions or invent a coverage start', () => {

@@ -7,8 +7,9 @@
 .dashboard-bar { margin-bottom: 24px; }
 .dashboard-bar nav { gap: 6px; border-radius: 16px; padding: 4px; background: var(--control); }
 .dashboard-bar nav span { display: grid; place-items: center; }
-.dashboard-bar nav button {
+.dashboard-bar nav a {
   display: inline-flex;
+  text-decoration: none;
   align-items: center;
   justify-content: center;
   gap: 7px;
@@ -20,8 +21,8 @@
   border: 0;
   border-radius: 12px;
 }
-.dashboard-bar nav button:hover, .widget-list label:hover, .optional-grants label:hover { background: var(--surface); }
-.dashboard-bar nav button[aria-current] {
+.dashboard-bar nav a:hover, .widget-list label:hover, .optional-grants label:hover { background: var(--surface); }
+.dashboard-bar nav a[aria-current] {
   color: var(--highlight);
   background: var(--surface);
   box-shadow: var(--shadow);
@@ -67,7 +68,9 @@
   margin-top: 12px;
   padding: 4px;
 }
-.metric-library button {
+.metric-library :is(button, a) {
+  text-decoration: none;
+  color: inherit;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -79,8 +82,8 @@
   border-bottom: 1px solid var(--border);
   padding: 10px 6px;
 }
-.metric-library button:hover { background: var(--control); }
-.metric-library button strong { text-align: right; color: var(--teal); }
+.metric-library :is(button, a):hover { background: var(--control); }
+.metric-library strong { text-align: right; color: var(--teal); }
 .metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, max(198px, 15%)), 1fr));
@@ -197,7 +200,7 @@
 .optional-grants p { margin-block: 10px; font-size: 13px; }
 @media (max-width: 850px) {
   .dashboard-bar nav { width: 100%; gap: 2px; }
-  .dashboard-bar nav button { flex: 1; padding-inline: 4px; }
+  .dashboard-bar nav a { flex: 1; padding-inline: 4px; }
 }
 @media (max-width: 700px) {
   html:has(.dashboard-bar) { scroll-padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
@@ -213,7 +216,7 @@
     border-top: 1px solid var(--border);
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
   }
-  .dashboard-bar nav button, .dashboard-bar nav button[aria-current] {
+  .dashboard-bar nav a, .dashboard-bar nav a[aria-current] {
     flex-direction: column;
     font-size: 13px;
     line-height: 1.2;
@@ -223,9 +226,9 @@
     background: transparent;
     box-shadow: none;
   }
-  .dashboard-bar nav button span { border-radius: 22px; width: min(100%, 66px); height: 34px; }
-  .dashboard-bar nav button span svg { width: 24px; height: 24px; }
-  .dashboard-bar nav button[aria-current] span { color: var(--pill-ink); background: var(--pill); }
+  .dashboard-bar nav a span { border-radius: 22px; width: min(100%, 66px); height: 34px; }
+  .dashboard-bar nav a span svg { width: 24px; height: 24px; }
+  .dashboard-bar nav a[aria-current] span { color: var(--pill-ink); background: var(--pill); }
   .date-picker { width: 100%; justify-content: space-between; gap: 4px; }
   .date-picker input { flex: 1; }
   .metrics, .metrics[data-view='today'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -5,10 +5,12 @@ import {
 import { dateLabel, datesEndingOn, reading, type Day } from './health.ts';
 import { recentWorkouts } from './dashboard.ts';
 import { errorText } from './api.ts';
+import { useNavigation } from './navigation.tsx';
+import type { WorkoutSelection } from './routes.ts';
 import { activityName, altitudeLabel, mileMeters, paceLabel, speedLabel, workoutDistance } from './workoutFormat.ts';
 import {
-  calendarMonth, clockLabel, exerciseWeek, workoutActivity, workoutCoverage, workoutMonths, workoutPace, workoutPage,
-  workoutSource, workoutsThrough, type Workout, type WorkoutEntry, type WorkoutSplit,
+  calendarMonth, clockLabel, exerciseWeek, workoutCoverage, workoutKey, workoutLog, workoutPace, workoutSource,
+  workoutView, type Workout, type WorkoutEntry, type WorkoutSplit,
 } from './exercise.ts';
 import './exercise.css';
 
@@ -260,7 +262,7 @@ function WorkoutRows({ workouts, date, renderWorkout, compact = false, viewDay, 
         const year = w.date.slice(0, 4);
         const label = viewDay ? `View workouts on ${historyDate(w.date)}` : undefined;
         return (
-          <Fragment key={w.id ?? `${w.date}-${w.startMinute}-${w.type}-${i}`}>
+          <Fragment key={workoutKey(w)}>
             {viewDay && workouts[i - 1]?.date.slice(0, 4) !== year && <h3 className="exercise-year">{year}</h3>}
             {viewDay ? (
               <div className="exercise-entry">
@@ -277,7 +279,8 @@ function WorkoutRows({ workouts, date, renderWorkout, compact = false, viewDay, 
   );
 }
 
-export function RecentWorkouts({ days, date, earliest, miles, changeMiles, renderWorkout, openLog }: ExerciseProps & { openLog: () => void }) {
+export function RecentWorkouts({ days, date, earliest, miles, changeMiles, renderWorkout }: ExerciseProps) {
+  const { link } = useNavigation();
   const { latest, week, coverage } = useMemo(() => ({
     ...recentWorkouts(days, date), coverage: workoutCoverage(days, date, earliest),
   }), [days, date, earliest]);
@@ -295,7 +298,9 @@ export function RecentWorkouts({ days, date, earliest, miles, changeMiles, rende
           </div>
           <div className="exercise-controls">
             <DistanceUnits miles={miles} changeMiles={changeMiles} />
-            <button type="button" onClick={openLog}>View all in Fitness <ChevronRight20Regular /></button>
+            <a {...link({ section: 'fitness', workouts: { all: true } }, { scroll: 'workouts' })}>
+              View all in Fitness <ChevronRight20Regular />
+            </a>
           </div>
         </div>
         <WorkoutRows workouts={latest} date={date} renderWorkout={renderWorkout} />
@@ -342,61 +347,50 @@ function WorkoutFilters({ types, periods, activity, period, source, change }: {
   );
 }
 
-function focusLog(heading: HTMLHeadingElement | null) {
-  heading?.focus({ preventScroll: true });
-  heading?.scrollIntoView({ block: 'start' });
-}
-
-export function ExercisePanel({ days, date, earliest, miles, changeMiles, renderWorkout, jumpToLog = false }: ExerciseProps & { jumpToLog?: boolean }) {
-  const { history, coverage, months, types, periods } = useMemo(() => {
-    const history = workoutsThrough(days, date);
-    const coverage = workoutCoverage(days, date, earliest);
-    const types = [...new Set(history.map(workoutActivity))].sort();
-    const periods = [...new Set(history.map(w => w.date.slice(0, 7)))];
-    return { history, coverage, months: workoutMonths(coverage.start, date), types, periods };
-  }, [days, date, earliest]);
-  const [all, setAll] = useState(jumpToLog);
-  const initial = { date, month: date.slice(0, 7), day: '', dayPage: 1, period: '', activity: '', source: '', page: 1 };
-  const [saved, setSaved] = useState(initial);
-  const view = saved.date === date ? saved : initial;
-  const update = (next: Partial<typeof view>) => setSaved({ ...view, ...next });
+export function ExercisePanel({ days, date, earliest, miles, changeMiles, renderWorkout }: ExerciseProps) {
+  const { route, navigate, link } = useNavigation();
+  const log = useMemo(() => workoutLog(days, date, earliest), [days, date, earliest]);
+  const { history, coverage, months, types, periods } = log;
+  const { view, results, month } = useMemo(() => workoutView(log, route.workouts), [log, route.workouts]);
+  const { all, activity = '', period = '', source = '' } = view;
+  const active = view.day ?? null;
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (jumpToLog) focusLog(heading.current);
-  }, [jumpToLog]);
-  const active = view.day && history.some(w => w.date === view.day) ? view.day : null;
-  const activity = types.includes(view.activity) ? view.activity : '';
-  const period = periods.some(p => p.startsWith(view.period)) ? view.period : '';
-  const { source } = view;
+    const request = route.workouts;
+    if (!request || route.workout || route.panel) return;
+    if ((Object.keys(request) as (keyof WorkoutSelection)[]).some(key => request[key] !== view[key])) {
+      navigate({ workouts: view }, { replace: true, scroll: view.all || view.day ? 'workouts' : 'none' });
+    }
+  }, [navigate, route, view]);
   const filtered = !!(period || activity || source);
-  const results = workoutPage(history, active ? { period: active, page: view.dayPage } : { period, activity, source, page: view.page });
-  const compact = all || !!active;
+  const compact = !!all || !!active;
   const visible = compact ? results.workouts : history.slice(0, 4);
-  function select(day: string, fromList = false) {
-    update({ month: day.slice(0, 7), day: active === day ? '' : day, dayPage: 1 });
-    const top = heading.current?.getBoundingClientRect().top;
-    if (fromList || (top != null && (top < 0 || top > window.innerHeight - 150))) focusLog(heading.current);
+  function update(next: WorkoutSelection, focus = false) {
+    if (focus) heading.current?.focus({ preventScroll: true });
+    navigate({ workouts: { ...view, ...next } }, { scroll: focus ? 'workouts' : 'none' });
   }
-  function showList(showAll: boolean) {
-    setAll(showAll);
-    setSaved(showAll ? { ...view, day: '' } : initial);
-    heading.current?.focus({ preventScroll: true });
+  function select(day: string, fromList = false) {
+    const top = heading.current?.getBoundingClientRect().top;
+    const focus = fromList || (top != null && (top < 0 || top > window.innerHeight - 150));
+    update({ month: day.slice(0, 7), day: active === day ? undefined : day, dayPage: undefined }, focus);
   }
   function filter(nextPeriod: string, nextActivity: string, source: string) {
-    const target = nextPeriod && periods.find(p => p.startsWith(nextPeriod));
-    update({ period: nextPeriod, activity: nextActivity, source, page: 1, month: nextPeriod === period ? view.month : target || initial.month });
+    update({
+      period: nextPeriod || undefined, activity: nextActivity || undefined, source: source || undefined,
+      page: undefined, month: nextPeriod === period ? view.month : undefined,
+    });
   }
-  function goToPage(page: number) {
-    update(active ? { dayPage: page } : { page });
-    focusLog(heading.current);
+  function goToPage(next: number) {
+    const page = next > 1 ? next : undefined;
+    update(active ? { dayPage: page } : { page }, true);
   }
   return (
     <section className="exercise-panel" aria-label="Fitness">
       <div className="exercise-overview">
         <WeeklyProgress history={history} date={date} selected={active} select={select} miles={miles} />
         <ExerciseCalendar history={history} coveredFrom={coverage.coveredFrom} date={date} months={months}
-          month={months.includes(view.month) ? view.month : initial.month}
-          changeMonth={month => update({ month, day: '' })} selected={active} select={select} />
+          month={month} changeMonth={month => update({ month, day: undefined, dayPage: undefined })}
+          selected={active} select={select} />
       </div>
       <section className="exercise-card exercise-log">
         <div className="exercise-heading">
@@ -411,11 +405,11 @@ export function ExercisePanel({ days, date, earliest, miles, changeMiles, render
             <div className="exercise-controls">
               <DistanceUnits miles={miles} changeMiles={changeMiles} />
               {(!all || active) && (
-                <button type="button" onClick={() => showList(true)}>
+                <a {...link({ workouts: { ...view, all: true, day: undefined, dayPage: undefined } }, { scroll: 'workouts' })}>
                   {all ? 'Back to results' : `All workouts (${number.format(history.length)})`}
-                </button>
+                </a>
               )}
-              {compact && <button type="button" onClick={() => showList(false)}>Recent workouts</button>}
+              {compact && <a {...link({ workouts: undefined }, { scroll: 'workouts' })}>Recent workouts</a>}
             </div>
           )}
         </div>

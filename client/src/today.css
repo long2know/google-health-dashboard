@@ -43,6 +43,7 @@
 .focus-stack { display: grid; gap: clamp(4px, 1.2cqi, 8px); min-width: 0; }
 .focus-stack:only-child { grid-column: 1 / -1; }
 .focus-pill {
+  text-decoration: none;
   --fill: #00746b;
   --track: #00504e;
   --fg: #acfff4;
@@ -77,10 +78,11 @@
 }
 .focus-symbol svg { width: min(85%, 26px); }
 .focus-pill strong { font-size: clamp(17px, 5.25cqi, 29px); letter-spacing: -.045em; }
-.focus-pill:enabled:hover { box-shadow: 0 0 0 2px var(--focus); }
+.focus-pill:not(:disabled):hover { box-shadow: 0 0 0 2px var(--focus); }
 .today-actions { gap: clamp(5px, 1.8cqi, 12px); }
 .focus-summary + .today-actions { margin-top: 16px; }
-.today-actions button {
+.today-actions a {
+  text-decoration: none;
   display: flex;
   gap: clamp(4px, 1.4cqi, 10px);
   align-items: center;
@@ -95,7 +97,7 @@
   padding: 8px;
   flex: 1;
 }
-.today-actions button:hover { filter: brightness(1.1); }
+.today-actions a:hover { filter: brightness(1.1); }
 .weekly-highlights {
   display: grid;
   gap: 14px;
@@ -121,8 +123,8 @@
 .weekly-highlights li strong { margin-left: auto; font-size: 20px; }
 .weekly-highlights li button:focus-visible { outline-offset: -3px; }
 @container focus (max-width: 340px) {
-  .today-actions button { padding-inline: 7px; }
-  .today-actions button svg { width: 16px; }
+  .today-actions a { padding-inline: 7px; }
+  .today-actions a svg { width: 16px; }
   .week-heading fieldset { width: 100%; }
 }
 @media (max-width: 700px) {

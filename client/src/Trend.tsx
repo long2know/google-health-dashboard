@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { DataArea20Regular } from '@fluentui/react-icons';
-import { bodyTrendWindows, dateLabel, hasBodyTrend, isBodyMetric, isWithingsMetric, metrics, reading, segments,
+import { bodyTrendWindows, comparisonSource, dateLabel, hasBodyTrend, isWithingsMetric, metrics, reading, segments,
   seriesFor, trendAxis, weeklyRate } from './health.ts';
 import { metricNotes } from './dashboard.ts';
 import { errorText } from './api.ts';
-import type { BodyTrendDays, HealthData, Metric, Range, TrendSource } from './health.ts';
+import type { BodyTrendDays, HealthData, Metric, TrendSource } from './health.ts';
+import { useNavigation } from './navigation.tsx';
 
 const fullDate = { month: 'short', day: 'numeric', year: 'numeric' } as const;
 
@@ -151,13 +152,14 @@ function Smoothing({ days, change }: { days: BodyTrendDays; change: ChangeSmooth
 }
 
 export function Trend({ data, metric, changeSmoothing }: { data: HealthData; metric: Metric; changeSmoothing: ChangeSmoothing }) {
-  const [selected, setRange] = useState<Range>();
-  const [choice, setChoice] = useState<{ metric: Metric; source: TrendSource }>();
+  const { route, navigate } = useNavigation();
+  const selected = route.metric === metric ? route.range : undefined;
   const body = hasBodyTrend(metric);
   const ranges = ([7, 30, 90, 365] as const).filter(days => days <= (data.calendarDays ?? data.historyDays ?? 90));
-  const range = selected == null ? (body ? 30 : 7) : ranges.includes(selected) ? selected : 90;
-  const compare = data.withings?.connected && (isWithingsMetric(metric) || (isBodyMetric(metric) && data.grants.includes('metrics')));
-  const source = compare && choice?.metric === metric ? choice.source : 'daily';
+  const range = selected && ranges.includes(selected) ? selected : body && ranges.includes(30) ? 30 : 7;
+  const compare = comparisonSource(data, metric);
+  const source = compare && route.metric === metric && (route.source === 'withings' || route.source === compare)
+    ? route.source : 'daily';
   const series = seriesFor(data, range, metric, source);
   const { trend } = series;
   const miles = data.layout?.workoutMiles ?? false;
@@ -172,7 +174,8 @@ export function Trend({ data, metric, changeSmoothing }: { data: HealthData; met
         </div>
         <fieldset className="range-switch" aria-label="Chart range">
           {ranges.map(days => (
-            <button type="button" key={days} aria-pressed={range === days} onClick={() => setRange(days)}>
+            <button type="button" key={days} aria-pressed={range === days}
+              onClick={() => navigate({ metric, range: days, library: undefined })}>
               {days} days
             </button>
           ))}
@@ -181,10 +184,12 @@ export function Trend({ data, metric, changeSmoothing }: { data: HealthData; met
       {(compare || body) && (
         <div className="trend-controls">
           {compare && <label>Source
-            <select value={source} onChange={event => setChoice({ metric, source: event.target.value as TrendSource })}>
+            <select value={source} onChange={event => navigate({
+              metric, source: event.target.value as TrendSource, library: undefined,
+            })}>
               <option value="daily">Reconciled</option>
               <option value="withings">Withings only</option>
-              {isBodyMetric(metric) ? <option value="google">Google Health only</option> : <option value="manual">Manual only</option>}
+              <option value={compare}>{compare === 'google' ? 'Google Health only' : 'Manual only'}</option>
             </select>
           </label>}
           {body && <Smoothing days={trend?.window ?? 0} change={changeSmoothing} />}

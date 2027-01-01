@@ -111,6 +111,10 @@ For additional widgets, the operator first adds the desired scopes in **Data Acc
 
 ## Using the dashboard
 
+**Bookmark a view:** Today, Fitness, Sleep, Health and the full workout log have their own paths (`/today`, `/fitness`, `/sleep`, `/health`, `/fitness/workouts`) under the configured mount. For example, `/health-dashboard/sleep?date=2026-12-29&metric=mainSleepMinutes&range=30` opens a 30-day sleep trend ending on that date. Leave out `date` to follow today. A link opens only data available to the signed-in account.
+
+Back, Forward and refresh restore the selected view, chart range and source, workout calendar, filters, page and details. You can also bookmark panels such as **Profile**, **Customize** and **Sync history**. Browser Back closes a panel you opened in the dashboard. Sign-in returns to the selected view when tab storage is available. Form drafts, provider credentials and leaderboard invite codes are never part of dashboard links.
+
 Choose **System**, **Light** or **Dark** in the header. System follows live changes to the device theme. Light and Dark are remembered in this browser when local storage is available. On small screens the three choices use monitor, sun and moon icons. Cards reflow as the window changes size; select one to see its trend, choose a date range, and explore individual days with touch, the pointer or arrow keys.
 
 Use the arrows or calendar to select a day. Each tab uses that date, including its trailing charts. On phones, switch tabs in the bottom bar. **All metrics** searches the complete catalog and opens a trend without changing the pinned cards. **Customize** adds, removes and reorders cards independently for each tab. Existing selections stay in place. **Restore default metrics** loads the new defaults for that tab; then choose **Save dashboard**.

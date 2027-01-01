@@ -4,6 +4,7 @@ import { CheckmarkCircle20Regular, ErrorCircle20Regular, Warning20Regular } from
 import { connectionState, dateLabel, historyPercent, importStatus, type Dashboard, type EndurainProgress, type HistoryProgress, type SyncRun } from './health.ts';
 import { offsetDate } from './dashboard.ts';
 import type { Api, ImportRange } from './api.ts';
+import { useNavigation } from './navigation.tsx';
 
 const outcomes = {
   success: { label: 'Succeeded', Icon: CheckmarkCircle20Regular },
@@ -203,10 +204,14 @@ function GoogleImport(props: HistoryProps) {
 
 export function HistoryImport(props: HistoryProps) {
   const { runs, dashboard } = props;
+  const { route, navigate } = useNavigation();
   return (
     <>
       <p>Resume continues missing dates. Re-sync reads the saved range again and updates records in place, without duplicates.</p>
-      {!!runs.length && <details className="import-log">
+      {!!runs.length && <details className="import-log" open={!!route.imports} onToggle={event => {
+        const open = event.currentTarget.open;
+        if (open !== !!route.imports) navigate({ imports: open }, { replace: true });
+      }}>
         <summary>Recent imports · {runs.filter(run => run.outcome === 'running' || run.outcome === 'stopping').length} active</summary>
         <ol className="sync-history">
           {runs.map(run => <li key={run.id}>
@@ -230,7 +235,8 @@ export function HistoryImport(props: HistoryProps) {
 }
 
 export function SyncHistory({ dashboard }: { dashboard: Dashboard }) {
-  const [issuesOnly, setIssuesOnly] = useState(false);
+  const { route, navigate } = useNavigation();
+  const issuesOnly = !!route.issues;
   const history = dashboard.syncHistory ?? [];
   if (!history.length) {
     return dashboard.googleRunning ? <output>Google Health sync in progress…</output> : <p>No Google Health sync attempts recorded yet. Use <strong>Sync now</strong> to start one.</p>;
@@ -253,7 +259,8 @@ export function SyncHistory({ dashboard }: { dashboard: Dashboard }) {
       </div>
       <div className="history-options">
         <span>Last {history.length} {history.length === 1 ? 'attempt' : 'attempts'} · {dashboard.timeZone}</span>
-        <Checkbox label="Issues only" checked={issuesOnly} onChange={(_, data) => setIssuesOnly(!!data.checked)} />
+        <Checkbox label="Issues only" checked={issuesOnly} onChange={(_, data) =>
+          navigate({ issues: !!data.checked }, { replace: true })} />
       </div>
       {dashboard.googleRunning && <output>Google Health sync in progress. This list will update when it finishes.</output>}
       {visible.length === 0 && <output>No issues in recent syncs.</output>}

@@ -1,4 +1,6 @@
 .metric-tile {
+  color: inherit;
+  text-decoration: none;
   --tile-color: var(--accent, var(--activity));
   container: metric-tile / inline-size;
   display: grid;
@@ -17,8 +19,8 @@
 .metric-tile:is([data-metric='activeZoneMinutes'], [data-metric='foodCalories']) { --tile-color: var(--activity); }
 .metric-tile[data-personal='true'] { --tile-color: #188646; }
 [data-theme='dark'] .metric-tile[data-personal='true'] { --tile-color: #60df85; }
-.metric-tile:enabled:hover { border-color: var(--tile-color); }
-.metric-tile[aria-pressed='true'] {
+.metric-tile:not(:disabled):hover { border-color: var(--tile-color); }
+.metric-tile[aria-current] {
   border-color: var(--tile-color);
   box-shadow: inset 0 0 0 1px var(--tile-color);
 }

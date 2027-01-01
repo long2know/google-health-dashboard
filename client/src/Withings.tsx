@@ -4,6 +4,7 @@ import { DataTrending20Regular, HeartPulse24Regular } from '@fluentui/react-icon
 import { errorText, type Api } from './api.ts';
 import { dateLabel, metrics, type Dashboard, type Day, type Metric } from './health.ts';
 import { withingsReadings, type WithingsSeries } from './withings.ts';
+import { useNavigation } from './navigation.tsx';
 import './wellness.css';
 import './withings.css';
 
@@ -14,6 +15,7 @@ interface ProfileProps {
 }
 
 export function WithingsProfile({ dashboard, api, changed }: ProfileProps) {
+  const { remember } = useNavigation();
   const [pending, setPending] = useState<'connect' | 'disconnect' | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!dashboard.withings) return null;
@@ -27,8 +29,11 @@ export function WithingsProfile({ dashboard, api, changed }: ProfileProps) {
     setPending(action);
     setError(null);
     try {
-      if (action === 'connect') window.location.assign(await api.connectWithings());
-      else changed(await api.disconnectWithings());
+      if (action === 'connect') {
+        const destination = await api.connectWithings();
+        remember('withings');
+        window.location.assign(destination);
+      } else changed(await api.disconnectWithings());
     } catch (cause) {
       setError(errorText(cause));
     } finally { setPending(null); }
@@ -124,8 +129,8 @@ function Measure({ metric, series, date, explore }: { metric: Metric; series: Wi
 }
 
 function BodyRegions({ groups }: { groups: ReturnType<typeof withingsReadings>['segments'] }) {
-  const [index, setIndex] = useState(0);
-  const selected = groups[index] ?? groups[0];
+  const { route, navigate } = useNavigation();
+  const selected = groups.find(group => group.at === route.scan) ?? groups[0];
   if (!selected) return null;
   const regions = new Map<string, typeof selected.readings>();
   for (const row of selected.readings) {
@@ -137,9 +142,9 @@ function BodyRegions({ groups }: { groups: ReturnType<typeof withingsReadings>['
     <section className="withings-regions">
       <h3>Body composition by region</h3>
       <label>Scan
-        <select value={groups.indexOf(selected)} onChange={event => setIndex(Number(event.target.value))}>
+        <select value={selected.at} onChange={event => navigate({ scan: event.target.value })}>
           {groups.map((group, i) => (
-            <option key={i} value={i}>
+            <option key={i} value={group.at}>
               {dateLabel(group.date, { dateStyle: 'medium' })} · {group.at.slice(11, 19)}
             </option>
           ))}

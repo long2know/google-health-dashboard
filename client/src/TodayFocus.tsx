@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import {
   Add20Regular, DataTrending24Regular, HeartPulse24Regular, LockClosed16Regular, PersonRunning20Regular,
   Search20Regular, Steps24Regular, WeatherMoon24Regular,
@@ -6,6 +6,8 @@ import {
 import { dateLabel, metrics, reading, readingSource, type Day, type HealthData, type Layout, type Metric } from './health.ts';
 import { goalProgress, hasMetric, offsetDate, scoreBand } from './dashboard.ts';
 import { activityWeek, weeklyZoneGoal } from './activity.ts';
+import { useNavigation } from './navigation.tsx';
+import { trendRoute } from './routes.ts';
 import './today.css';
 
 interface Props {
@@ -15,9 +17,6 @@ interface Props {
   selected?: Metric;
   explore: (key: Metric) => void;
   edit: () => void;
-  log: () => void;
-  workouts: () => void;
-  library: () => void;
   connect?: (metric: Metric) => void;
 }
 
@@ -49,10 +48,11 @@ function GoalRing({ label, detail, percent, click, action }: {
   );
 }
 
-function FocusPill({ metric, day, layout, selected, shared, explore, connect }: {
+function FocusPill({ metric, day, layout, selected, shared, connect }: {
   metric: Metric; day?: Day; layout: Layout; selected?: Metric; shared: boolean;
-  explore: Props['explore']; connect: Props['connect'];
+  connect: Props['connect'];
 }) {
+  const { link } = useNavigation();
   const config = metrics[metric];
   const value = shared ? day?.[metric] : null;
   const amount = shared ? reading(metric, value, layout.workoutMiles) : 'Not shared';
@@ -66,10 +66,8 @@ function FocusPill({ metric, day, layout, selected, shared, explore, connect }: 
     config.label + readingSource(metric, day);
   const score = shared && metric === 'mainSleepMinutes' && day?.sleepScore != null ? `${day.sleepScore} · ${scoreBand('sleepScore', day.sleepScore)} · manual`
     : shared && metric === 'mainSleepMinutes' && day?.sleepIndex != null ? `Index ${day.sleepIndex} · local` : null;
-  return (
-    <button type="button" className="focus-pill" data-metric={metric} aria-pressed={metric === selected}
-      aria-controls={shared ? 'trend' : undefined} aria-label={score ? `${label}, ${amount}, ${score}` : undefined}
-      disabled={!shared && !connect} onClick={() => shared ? explore(metric) : connect?.(metric)}>
+  const content = (
+    <>
       {progress != null && <i aria-hidden="true" style={{ width: `${Math.min(progress, 100)}%` }} />}
       <span className="focus-symbol">{shared ? <Icon /> : <LockClosed16Regular />}</span>
       <span>
@@ -77,12 +75,18 @@ function FocusPill({ metric, day, layout, selected, shared, explore, connect }: 
         <strong>{amount}</strong>
         {score && <span>{score}</span>}
       </span>
-    </button>
+    </>
   );
+  return shared ? (
+    <a {...link(trendRoute(metric), { scroll: 'trend' })} className="focus-pill" data-metric={metric}
+      aria-current={metric === selected || undefined} aria-controls="trend"
+      aria-label={score ? `${label}, ${amount}, ${score}` : undefined}>{content}</a>
+  ) : <button type="button" className="focus-pill" data-metric={metric}
+    disabled={!connect} onClick={() => connect?.(metric)}>{content}</button>;
 }
 
-export function TodayFocus({ data, layout, cards, selected, explore, edit, log, workouts, library, connect }: Props) {
-  const [ring, setRing] = useState<Metric | null>(null);
+export function TodayFocus({ data, layout, cards, selected, explore, edit, connect }: Props) {
+  const { route, navigate, link } = useNavigation();
   const day = data.days.at(-1);
   const activity = data.grants.includes('activity');
   const primary = layout.primary;
@@ -104,7 +108,7 @@ export function TodayFocus({ data, layout, cards, selected, explore, edit, log, 
       detail: `${earned == null ? '—' : Math.round(earned)} of ${weeklyZoneGoal}`, percent: goalProgress(earned, weeklyZoneGoal),
       action: 'Explore', click: () => explore('activeZoneMinutes') });
   }
-  const active = choices.find(item => item.key === ring) ?? choices[0];
+  const active = choices.find(item => item.key === route.ring) ?? choices[0];
   return (
     <section className="today-focus" aria-label="Focus metrics">
       <div className="focus-summary">
@@ -112,28 +116,30 @@ export function TodayFocus({ data, layout, cards, selected, explore, edit, log, 
         <div className="focus-stack">
           {cards.slice(0, 3).map(metric => (
             <FocusPill key={metric} metric={metric} day={day} layout={layout} selected={selected}
-              shared={hasMetric(metric, data.grants, data)} explore={explore} connect={connect} />
+              shared={hasMetric(metric, data.grants, data)} connect={connect} />
           ))}
         </div>
       </div>
       {choices.length > 1 && (
         <fieldset className="goal-switch" aria-label="Goal ring">
           {choices.map(choice => <button type="button" key={choice.key} title={choice.label} aria-label={choice.label}
-            aria-pressed={active === choice} onClick={() => setRing(choice.key)} />)}
+            aria-pressed={active === choice} onClick={() => navigate({ ring: choice.key })} />)}
         </fieldset>
       )}
       <div className="today-actions">
-        <button type="button" onClick={log}><Add20Regular />Log</button>
-        {(activity || data.endurainUrl) && <button type="button" onClick={workouts}><PersonRunning20Regular />Workouts</button>}
-        <button type="button" onClick={library}><Search20Regular />Data</button>
+        <a {...link({ panel: 'log' }, { modal: true })}><Add20Regular />Log</a>
+        {(activity || data.endurainUrl) && <a {...link({ section: 'fitness', workouts: { all: true } }, { scroll: 'workouts' })}>
+          <PersonRunning20Regular />Workouts</a>}
+        <a {...link({ library: true }, { scroll: 'library' })}><Search20Regular />Data</a>
       </div>
     </section>
   );
 }
 
 export function WeekHighlights({ data, explore }: { data: HealthData; explore: (key: Metric, date: string) => void }) {
-  const [load, setLoad] = useState(false);
+  const { route, navigate } = useNavigation();
   const showLoad = hasMetric('estimatedCardioLoad', data.grants);
+  const load = showLoad && route.highlights === 'load';
   const key = showLoad && load ? 'estimatedCardioLoad' : 'steps';
   const start = offsetDate(data.today, -((new Date(data.today).getUTCDay() + 6) % 7));
   const days = data.days.filter(day => day.date >= start && day.date <= data.today && day[key] != null);
@@ -144,8 +150,8 @@ export function WeekHighlights({ data, explore }: { data: HealthData; explore: (
         <h2>This week’s best days</h2>
         {showLoad && (
           <fieldset aria-label="Compare this week">
-            <button type="button" aria-pressed={!load} onClick={() => setLoad(false)}>Steps</button>
-            <button type="button" aria-pressed={load} onClick={() => setLoad(true)}>Est. cardio load</button>
+            <button type="button" aria-pressed={!load} onClick={() => navigate({ highlights: undefined })}>Steps</button>
+            <button type="button" aria-pressed={load} onClick={() => navigate({ highlights: 'load' })}>Est. cardio load</button>
           </fieldset>
         )}
       </div>

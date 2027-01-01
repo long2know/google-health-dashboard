@@ -1,3 +1,5 @@
+import type { WorkoutSelection } from './routes.ts';
+
 export interface WorkoutSplit {
   activeSeconds?: number | null;
   elapsedSeconds?: number | null;
@@ -125,7 +127,7 @@ export interface ExerciseDetails {
   workouts?: Workout[] | null;
 }
 
-export type WorkoutEntry = Workout & { date: string };
+export type WorkoutEntry = Workout & { date: string; dayIndex?: number };
 type ExerciseDay = ExerciseDetails & { date: string };
 
 export function workoutSource({ id, source }: Pick<Workout, 'id' | 'source'>): WorkoutSource {
@@ -160,8 +162,25 @@ export function nearbyEndurain(days: ExerciseDay[], target: WorkoutEntry) {
 
 export function workoutsThrough(days: ExerciseDay[], date: string): WorkoutEntry[] {
   return days.filter(day => day.date <= date)
-    .flatMap(day => (day.workouts ?? []).map(workout => ({ ...workout, date: day.date })))
+    .flatMap(day => (day.workouts ?? []).map((workout, dayIndex) => ({ ...workout, date: day.date, dayIndex })))
     .sort((a, b) => b.date.localeCompare(a.date) || b.startMinute - a.startMinute);
+}
+
+// Older summaries without an API ID can still be opened, but never sent to the telemetry or links API.
+export function workoutKey({ id, date, startMinute, dayIndex = 0 }: WorkoutEntry) {
+  return id || `summary:${date}:${startMinute}:${dayIndex}`;
+}
+
+export function workoutById(days: ExerciseDay[], today: string, id?: string): WorkoutEntry | undefined {
+  if (!id) return;
+  for (const { date, workouts } of days) {
+    if (date > today || !workouts) continue;
+    for (const [dayIndex, workout] of workouts.entries()) {
+      if (workout.id && workout.id !== id) continue;
+      const entry = { ...workout, date, dayIndex };
+      if (workoutKey(entry) === id) return entry;
+    }
+  }
 }
 
 export function workoutCoverage(days: ExerciseDay[], date: string, earliest?: string) {
@@ -191,6 +210,34 @@ export function workoutMonths(start: string | null, date: string) {
 
 export const workoutActivity = (workout: Workout) => workout.isRun ? 'RUNNING' : workout.type;
 
+export function workoutLog(days: ExerciseDay[], date: string, earliest?: string) {
+  const history = workoutsThrough(days, date);
+  const coverage = workoutCoverage(days, date, earliest);
+  const types = [...new Set(history.map(workoutActivity))].sort();
+  const periods = [...new Set(history.map(w => w.date.slice(0, 7)))];
+  return { history, coverage, months: workoutMonths(coverage.start, date), types, periods };
+}
+
+export function workoutView({ history, months, types, periods }: ReturnType<typeof workoutLog>, selection: WorkoutSelection = {}) {
+  const { all } = selection;
+  const day = selection.day && history.some(w => w.date === selection.day) ? selection.day : undefined;
+  const month = day?.slice(0, 7) ?? months.find(m => m === selection.month);
+  const activity = all ? types.find(type => type === selection.activity) : undefined;
+  const periodMonth = all && selection.period
+    ? periods.find(p => p === selection.period || p.slice(0, 4) === selection.period) : undefined;
+  const period = periodMonth ? selection.period : undefined;
+  const source = all && ['google', 'endurain', 'both'].includes(selection.source ?? '') ? selection.source : undefined;
+  // A calendar day temporarily replaces the filtered list, not its filters or page.
+  const list = workoutPage(history, { activity, period, source, page: all ? selection.page : undefined });
+  const results = day ? workoutPage(history, { period: day, page: selection.dayPage }) : list;
+  const view: WorkoutSelection = {
+    all, month, day, activity, period, source,
+    page: list.page > 1 ? list.page : undefined,
+    dayPage: day && results.page > 1 ? results.page : undefined,
+  };
+  return { view, results, month: month ?? periodMonth ?? months.at(-1)! };
+}
+
 export function workoutPage(history: WorkoutEntry[], { activity, period, source, page = 1 }: {
   activity?: string; period?: string; source?: string; page?: number;
 }) {
@@ -200,7 +247,7 @@ export function workoutPage(history: WorkoutEntry[], { activity, period, source,
     (!activity || workoutActivity(w) === activity) && (!period || w.date.startsWith(period)) &&
     (!source || workoutSource(w) === source)) : history;
   const pages = Math.max(1, Math.ceil(matches.length / size));
-  const current = Math.max(1, Math.min(page, pages));
+  const current = Number.isSafeInteger(page) ? Math.max(1, Math.min(page, pages)) : 1;
   const offset = (current - 1) * size;
   return { workouts: matches.slice(offset, offset + size), total: matches.length, page: current, pages, offset };
 }

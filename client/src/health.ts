@@ -382,6 +382,12 @@ export function datesEndingOn(today: string, range: number) {
 
 export type TrendSource = 'daily' | 'google' | 'withings' | 'manual';
 
+export function comparisonSource(data: HealthData, metric: Metric) {
+  if (!data.withings?.connected) return;
+  if (isWithingsMetric(metric)) return 'manual';
+  if (isBodyMetric(metric) && data.grants.includes('metrics')) return 'google';
+}
+
 export const bodyTrendWindows = [0, 7, 14, 30] as const;
 export type BodyTrendDays = typeof bodyTrendWindows[number];
 

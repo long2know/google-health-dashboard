@@ -100,7 +100,7 @@ internal static class Program
             app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(webRoot) });
         app.UseRouting();
         app.UseAuthentication();
-        app.MapGet("/", () => Results.Content($"""
+        var shell = $"""
             <!doctype html>
             <html lang="en">
               <head>
@@ -116,7 +116,9 @@ internal static class Program
                 <noscript>Enable JavaScript to use the dashboard.</noscript>
               </body>
             </html>
-            """, "text/html; charset=utf-8"));
+            """;
+        foreach (var path in new[] { "/", "/today", "/fitness", "/fitness/workouts", "/sleep", "/health" })
+            app.MapGet(path, () => Results.Content(shell, "text/html; charset=utf-8"));
         app.MapGet("/api/version", () => new { version = HealthAccounts.Version });
         app.MapGet("/api/dashboard", (HttpContext context, HealthAccounts accounts, SyncWorker worker) =>
         {

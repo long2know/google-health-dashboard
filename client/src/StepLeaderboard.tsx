@@ -3,6 +3,7 @@ import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface
 import { ArrowSync20Regular, LockClosed16Regular } from '@fluentui/react-icons';
 import { errorText, type Api } from './api.ts';
 import { dateLabel, reading, type HealthData } from './health.ts';
+import { useNavigation } from './navigation.tsx';
 import { boardChange, boardRows, localLeaderboard, type BoardChange, type Leaderboard } from './leaderboard.ts';
 import './leaderboard.css';
 
@@ -106,9 +107,10 @@ function BoardDialog({ panel, api, board, close, saved }: {
 
 export function StepLeaderboard({ api, data }: { api?: Api; data: HealthData }) {
   const heading = useId();
-  const [period, setPeriod] = useState<(typeof periods)[number][0]>('week');
+  const { route, navigate, close } = useNavigation();
+  const period = route.leaderboard ?? 'week';
   const [expanded, setExpanded] = useState(false);
-  const [panel, setPanel] = useState<Panel | null>(null);
+  const closePanel = () => close({ panel: undefined });
   const [loaded, setLoaded] = useState<Leaderboard>();
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(!!api);
@@ -126,7 +128,6 @@ export function StepLeaderboard({ api, data }: { api?: Api; data: HealthData }) 
     }).catch(cause => {
       if (controller.signal.aborted) return;
       setLoaded(undefined);
-      setPanel(null);
       setError(errorText(cause));
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
@@ -147,13 +148,14 @@ export function StepLeaderboard({ api, data }: { api?: Api; data: HealthData }) 
     setLoading(false);
     setExpanded(false);
     setError(null);
-    setPanel(null);
+    closePanel();
   }
 
   const board = api && loaded ? loaded : localLeaderboard(data, !api);
   const range = board[period];
   const count = range.rows.length;
   const controls: Panel[] = board.code ? ['invite', 'rename', 'leave'] : ['create', 'join'];
+  const panel = controls.find(action => route.panel === `board-${action}`);
   const status = !api ? 'Preview · Fictional ranks' : loading ? 'Refreshing…' : !loaded ? 'Your readings'
     : !board.code ? 'Only you · Not shared' : `${count} ${count === 1 ? 'member' : 'members'} · Private`;
 
@@ -167,7 +169,7 @@ export function StepLeaderboard({ api, data }: { api?: Api; data: HealthData }) 
       <fieldset className="range-switch" aria-label="Leaderboard period">
         {periods.map(([key, label]) => (
           <button key={key} type="button" aria-pressed={period === key}
-            onClick={() => { setPeriod(key); setExpanded(false); }}>{label}</button>
+            onClick={() => { navigate({ leaderboard: key }); setExpanded(false); }}>{label}</button>
         ))}
       </fieldset>
       <div className="board-meta" aria-live="polite">
@@ -196,8 +198,8 @@ export function StepLeaderboard({ api, data }: { api?: Api; data: HealthData }) 
       {api && loaded && (
         <div className="board-actions">
           {controls.map(action => <button key={action} type="button" disabled={loading} aria-haspopup="dialog"
-            onClick={() => setPanel(action)}>{actions[action]}</button>)}
-          {panel && <BoardDialog panel={panel} api={api} board={loaded} close={() => setPanel(null)} saved={saved} />}
+            onClick={() => navigate({ panel: `board-${action}` }, { modal: true })}>{actions[action]}</button>)}
+          {panel && <BoardDialog panel={panel} api={api} board={loaded} close={closePanel} saved={saved} />}
         </div>
       )}
     </section>
