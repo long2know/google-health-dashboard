@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 
 namespace HealthDashboard;
 
@@ -23,7 +24,22 @@ internal sealed partial class GoogleHealthClient
     private sealed record Water(double? MillilitersSum = null);
     private sealed record Breathing(CivilDate Date, double? BreathsPerMinute = null);
     private sealed record Oxygen(CivilDate Date, double? AveragePercentage = null);
-    private sealed record SkinTemperature(CivilDate Date, double? NightlyTemperatureCelsius = null, double? BaselineTemperatureCelsius = null);
+    internal const string SleepTemperatureType = "daily-sleep-temperature-derivations";
+    private sealed record SleepTemperaturePoint(SkinTemperature DailySleepTemperatureDerivations);
+    private sealed record SkinTemperature(CivilDate Date, JsonElement NightlyTemperatureCelsius,
+        JsonElement BaselineTemperatureCelsius = default)
+    {
+        // ProtoJSON permits these strings for doubles. They cannot produce a temperature delta.
+        private static double? Celsius(JsonElement field) => field.ValueKind switch
+        {
+            JsonValueKind.Null or JsonValueKind.Undefined => null,
+            JsonValueKind.String when field.GetString() is "NaN" or "Infinity" or "-Infinity" => null,
+            _ => Finite(field.Deserialize<double>(Json))
+        };
+
+        internal double? Delta() => Finite(Celsius(NightlyTemperatureCelsius) - Celsius(BaselineTemperatureCelsius));
+    }
+
     private sealed record Fitness(CivilDate Date, double? Vo2Max = null, string? CardioFitnessLevel = null);
     private sealed record HeartZones(CivilDate Date, HeartZone[]? HeartRateZones = null);
     private sealed record Hour(DateTimeOffset StartTime, StepSum? Steps = null, Pulse? HeartRate = null);
@@ -41,14 +57,52 @@ internal sealed partial class GoogleHealthClient
         }
     }
 
-    private static string ReconciledUrl(string type, string field, DateOnly first, DateOnly end)
+    private static string PointsUrl(string type, string field, DateOnly first, DateOnly end, bool reconcile)
     {
         var filter = FormattableString.Invariant($"{field} >= \"{first:yyyy-MM-dd}\" AND {field} < \"{end:yyyy-MM-dd}\"");
-        return $"users/me/dataTypes/{type}/dataPoints:reconcile?filter={Uri.EscapeDataString(filter)}&pageSize=90";
+        var operation = reconcile ? "dataPoints:reconcile" : "dataPoints";
+        return $"users/me/dataTypes/{type}/{operation}?filter={Uri.EscapeDataString(filter)}&pageSize=90";
     }
+
+    private static string ReconciledUrl(string type, string field, DateOnly first, DateOnly end) =>
+        PointsUrl(type, field, first, end, true);
 
     private static HttpRequestMessage GetPage(string url, string? token) =>
         new(HttpMethod.Get, token == null ? url : url + "&pageToken=" + Uri.EscapeDataString(token));
+
+    private async Task<Func<HealthDay, HealthDay>> ReadSleepTemperaturesAsync(string token, DateOnly start,
+        DateOnly end, CancellationToken ct)
+    {
+        const string dateField = "daily_sleep_temperature_derivations.date";
+        const string fields = "&fields=nextPageToken,dataPoints(dailySleepTemperatureDerivations(date,nightlyTemperatureCelsius,baselineTemperatureCelsius))";
+        var values = new Dictionary<DateOnly, double?>();
+        var url = ReconciledUrl(SleepTemperatureType, dateField, start, end) + fields;
+        await ReadPagesAsync<SleepTemperaturePoint>(token, page => GetPage(url, page), point =>
+        {
+            var reading = point.DailySleepTemperatureDerivations;
+            var date = reading.Date.ToDateOnly();
+            if (date < start || date >= end) return;
+            values[date] = reading.Delta() ?? values.GetValueOrDefault(date);
+        }, ct);
+
+        // Ask for the source summaries only where reconciliation returned an unusable pair.
+        // Never mix a baseline from one device with a temperature from another.
+        foreach (var date in values.Where(pair => pair.Value == null).Select(pair => pair.Key).ToArray())
+        {
+            var candidates = new HashSet<double>();
+            var list = PointsUrl(SleepTemperatureType, dateField, date, date.AddDays(1), false) + fields;
+            await ReadPagesAsync<SleepTemperaturePoint>(token, page => GetPage(list, page), point =>
+            {
+                var reading = point.DailySleepTemperatureDerivations;
+                if (reading.Date.ToDateOnly() == date && reading.Delta() is double delta) candidates.Add(delta);
+            }, ct);
+            if (candidates.Count == 1) values[date] = candidates.Single();
+        }
+
+        return day => values.TryGetValue(day.Date, out var delta) && delta == null
+            ? day with { SkinTemperatureUnavailable = true }
+            : day with { SkinTemperatureDelta = delta, SkinTemperatureUnavailable = false };
+    }
 
     private static double? DurationMinutes(string? duration)
     {

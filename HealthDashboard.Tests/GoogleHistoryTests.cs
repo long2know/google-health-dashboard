@@ -378,8 +378,67 @@ public sealed partial class SignInTests
         Assert.Equal("complete", repaired.GetProperty("syncRuns")[0].GetProperty("outcome").GetString());
     }
 
+    [Fact]
+    public async Task ResumeFinishesTwoUnavailableSleepTemperaturesWithoutInventingOrErasingReadings()
+    {
+        await SignIn("alice");
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var history = new SyncRange(today.AddDays(-1096), today);
+        var first = today.AddDays(-132);
+        var second = today.AddDays(-129);
+        var scopes = GoogleScopes.Names.Keys.ToHashSet();
+        google.ReadHealth = (_, _) => Task.FromResult(Reply(new { }));
+        using var http = google.CreateClient("health");
+        var catalog = await new GoogleHealthClient(http).ReadAsync("test", scopes, today, today, default);
+        var coverage = catalog.Requested.ToDictionary(type => type, _ => new[] { history });
+        const string type = "daily-sleep-temperature-derivations";
+        coverage[type] = [new(history.From, first.AddDays(-1)), new(first.AddDays(1), second.AddDays(-1)), new(second.AddDays(1), today)];
+        var previous = store.ReadMetadata(owner)!;
+        store.Save(owner, previous with
+        {
+            Grant = previous.Grant with { Scopes = [.. scopes] }, HistoryDays = history.Days, Coverage = coverage,
+            Days = [new HealthDay(first, SleepMinutes: 400) { SkinTemperatureDelta = -.75 }, new HealthDay(second, Steps: 5000)]
+        });
+        Assert.Equal(37296, (await Dashboard()).GetProperty("historyProgress").GetProperty("checked").GetInt32());
+        var requests = new List<DateOnly>();
+        google.ReadHealth = (request, _) =>
+        {
+            Assert.Contains("/" + type + "/", request.RequestUri!.AbsolutePath);
+            var range = SleepRange(request);
+            Assert.Equal(1, range.Days);
+            requests.Add(range.From);
+            var date = range.From;
+            var temp = date == first ? "\"NaN\"" : "33.0";
+            var baseline = date == second ? "\"NaN\"" : "33.0";
+            var body = $$$"""
+                {"dataPoints":[{"dailySleepTemperatureDerivations":{"date":{"year":{{{date.Year}}},"month":{{{date.Month}}},"day":{{{date.Day}}}},
+                  "nightlyTemperatureCelsius":{{{temp}}},"baselineTemperatureCelsius":{{{baseline}}}}}]}
+                """;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        };
+        var result = await ResumeGoogle();
+        var progress = result.GetProperty("historyProgress");
+        Assert.Equal(37298, progress.GetProperty("checked").GetInt32());
+        Assert.Equal(34, progress.GetProperty("completeStreams").GetInt32());
+        Assert.Equal("complete", result.GetProperty("syncRuns")[0].GetProperty("outcome").GetString());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("syncError").ValueKind);
+        Assert.Equal(2, result.GetProperty("syncHistory")[0].GetProperty("newChecks").GetInt32());
+        Assert.All(result.GetProperty("days").EnumerateArray(), day => Assert.True(day.GetProperty("skinTemperatureUnavailable").GetBoolean()));
+        var saved = new AccountStore(app.Services.GetRequiredService<DashboardSettings>()).Read(owner)!.Days;
+        Assert.Equal(-.75, saved[0].SkinTemperatureDelta);
+        Assert.Equal(400, saved[0].SleepMinutes);
+        Assert.Null(saved[1].SkinTemperatureDelta);
+        Assert.Equal(5000, saved[1].Steps);
+        Assert.Equal([second, second, first, first], requests);
+        requests.Clear();
+        await ResumeGoogle();
+        Assert.Empty(requests);
+    }
+
     [Theory]
-    [InlineData("\"NaN\"")]
+    [InlineData("\"invalid\"")]
     [InlineData("1e400")]
     public async Task ResumeKeepsAnUnserializableMeasurementOutOfTheCheckpointAndContinues(string value)
     {

@@ -216,6 +216,57 @@ public sealed class GoogleHealthClientTests
     }
 
     [Fact]
+    public async Task SleepTemperatureRecoversOnlyAnUnambiguousSameRecordDeltaAndKeepsRealZero()
+    {
+        const string type = "daily-sleep-temperature-derivations";
+        var requests = new List<string>();
+        using var http = Fake((request, _) =>
+        {
+            var uri = request.RequestUri!;
+            requests.Add(uri.AbsolutePath);
+            if (uri.AbsolutePath == Root + type + "/dataPoints:reconcile")
+                return """
+                    {"dataPoints":[
+                      {"dailySleepTemperatureDerivations":{"date":{"year":2026,"month":3,"day":7},"nightlyTemperatureCelsius":"NaN","baselineTemperatureCelsius":32}},
+                      {"dailySleepTemperatureDerivations":{"date":{"year":2026,"month":3,"day":8},"nightlyTemperatureCelsius":33}},
+                      {"dailySleepTemperatureDerivations":{"date":{"year":2026,"month":3,"day":9},"nightlyTemperatureCelsius":32,"baselineTemperatureCelsius":32}}
+                    ]}
+                    """;
+            Assert.Equal(Root + type + "/dataPoints", uri.AbsolutePath);
+            var query = HttpUtility.ParseQueryString(uri.Query);
+            if (query["filter"]!.Contains("2026-03-07"))
+            {
+                if (query["pageToken"] == null)
+                    return """
+                        {"dataPoints":[{"dailySleepTemperatureDerivations":{"date":{"year":2026,"month":3,"day":7},
+                          "nightlyTemperatureCelsius":"Infinity","baselineTemperatureCelsius":34}}],"nextPageToken":"more"}
+                        """;
+                return """
+                    {"dataPoints":[{"dailySleepTemperatureDerivations":{"date":{"year":2026,"month":3,"day":7},
+                      "nightlyTemperatureCelsius":"32.5","baselineTemperatureCelsius":33}}]}
+                    """;
+            }
+            return """
+                {"dataPoints":[
+                  {"dailySleepTemperatureDerivations":{"date":{"year":2026,"month":3,"day":8},"nightlyTemperatureCelsius":33,"baselineTemperatureCelsius":32}},
+                  {"dailySleepTemperatureDerivations":{"date":{"year":2026,"month":3,"day":8},"nightlyTemperatureCelsius":33,"baselineTemperatureCelsius":34}}
+                ]}
+                """;
+        });
+        var result = await new GoogleHealthClient(http).ReadAsync("test-access-token",
+            new HashSet<string> { GoogleScopes.Metrics }, Start, Start.AddDays(2), default,
+            [new HealthDay(Start) { SkinTemperatureUnavailable = true }], selected: new HashSet<string> { type });
+        Assert.Empty(result.Denied);
+        Assert.Equal(4, requests.Count);
+        Assert.Equal(-.5, result.Days[0].SkinTemperatureDelta);
+        Assert.False(result.Days[0].SkinTemperatureUnavailable);
+        Assert.Null(result.Days[1].SkinTemperatureDelta);
+        Assert.True(result.Days[1].SkinTemperatureUnavailable);
+        Assert.Equal(0, result.Days[2].SkinTemperatureDelta);
+        Assert.False(result.Days[2].SkinTemperatureUnavailable);
+    }
+
+    [Fact]
     public async Task LongRangesSplitAtNinetyDaysWithoutDroppingOrRepeatingTheBoundary()
     {
         var ranges = new List<(DateOnly, DateOnly)>();

@@ -159,14 +159,7 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
                 (d, p) => d with { RespiratoryRate = Value(p?.DailyRespiratoryRate?.BreathsPerMinute) });
             Daily("daily-oxygen-saturation", p => p.DailyOxygenSaturation?.Date,
                 (d, p) => d with { OxygenPercent = Value(p?.DailyOxygenSaturation?.AveragePercentage) });
-            Daily("daily-sleep-temperature-derivations", p => p.DailySleepTemperatureDerivations?.Date, (d, p) =>
-            {
-                var t = p?.DailySleepTemperatureDerivations;
-                return d with
-                {
-                    SkinTemperatureDelta = Finite(Finite(t?.NightlyTemperatureCelsius) - Finite(t?.BaselineTemperatureCelsius))
-                };
-            });
+            Stream(SleepTemperatureType, (reader, token) => reader.ReadSleepTemperaturesAsync(accessToken, start, end, token), true);
             Daily("daily-heart-rate-zones", p => p.DailyHeartRateZones?.Date,
                 (d, p) => d with { HeartZones = p?.DailyHeartRateZones?.HeartRateZones });
             RollUp("heart-rate", (d, p) => d with
@@ -355,8 +348,7 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
 
     private sealed record Point(Resting? DailyRestingHeartRate = null, Hrv? DailyHeartRateVariability = null,
         Breathing? DailyRespiratoryRate = null, Oxygen? DailyOxygenSaturation = null,
-        SkinTemperature? DailySleepTemperatureDerivations = null, Fitness? DailyVo2Max = null,
-        HeartZones? DailyHeartRateZones = null);
+        Fitness? DailyVo2Max = null, HeartZones? DailyHeartRateZones = null);
     private sealed record Resting(CivilDate Date, long BeatsPerMinute);
     private sealed record Hrv(CivilDate Date, double? AverageHeartRateVariabilityMilliseconds = null);
 }

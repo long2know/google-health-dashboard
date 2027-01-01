@@ -28,6 +28,8 @@ export interface HistoryControls {
 
 const calendarDate = (date: string) => dateLabel(date, { dateStyle: 'medium' });
 const interval = (from: string, through: string) => from === through ? calendarDate(from) : `${calendarDate(from)} – ${calendarDate(through)}`;
+const metricName = (type: string) => type === 'exercise' ? 'Workouts' :
+  type === 'daily-sleep-temperature-derivations' ? 'Skin temperature change' : type.replaceAll('-', ' ');
 const timestamp = (at: string, timeZone: string) => new Date(at).toLocaleString('en-US', {
   timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
 });
@@ -137,6 +139,8 @@ function GoogleImport(props: HistoryProps) {
   const incomplete = !checked || checked.checked < checked.total;
   const activity = dashboard.grants.includes('activity');
   const current = active && checked?.current;
+  const unavailable = !active && dashboard.grants.includes('metrics')
+    ? dashboard.days.filter(day => day.skinTemperatureUnavailable && day.date >= start && day.date <= dashboard.today) : [];
   const last = dashboard.syncHistory?.find(attempt => !run || attempt.runId === run.id);
   const issue = last?.issues[0];
   const error = syncError ?? run?.reason ?? dashboard.syncError;
@@ -151,13 +155,17 @@ function GoogleImport(props: HistoryProps) {
         <p aria-live="polite"><strong>{historyPercent(checked)}%</strong> · {checked.checked.toLocaleString()} of {checked.total.toLocaleString()} checks
           {incomplete && ` · ${(checked.total - checked.checked).toLocaleString()} left`}</p>
         {active && <p>{current ? <><strong>Checking {interval(current.from, current.through)}</strong>
-          {' · '}{current.streams.length ? current.streams.map(type => type.replaceAll('-', ' ')).join(', ') : 'Recent metrics'}</>
+          {' · '}{current.streams.length ? current.streams.map(metricName).join(', ') : 'Recent metrics'}</>
           : 'Google Health sync in progress…'}</p>}
         {status === 'Complete' && <p>All {checked.streams} metrics checked through {calendarDate(dashboard.today)}.
           {dashboard.lastSyncedAt && ` Last synced ${timestamp(dashboard.lastSyncedAt, dashboard.timeZone)}.`}</p>}
         {!active && incomplete && last?.newChecks != null && <p>Last pass: {last.newChecks.toLocaleString()} new checks.</p>}
       </>}
-      {!active && issue && status === 'Needs attention' && <p>{issue.operation.replaceAll('-', ' ')}
+      {unavailable.length > 0 && <p>Google had no usable skin temperature change for{' '}
+        {unavailable.slice(0, 3).map(day => calendarDate(day.date)).join('; ')}
+        {unavailable.length > 3 && ` and ${unavailable.length - 3} more dates`}.
+        {' '}Previously saved readings were kept; otherwise the chart shows a gap.</p>}
+      {!active && issue && status === 'Needs attention' && <p>{metricName(issue.operation)}
         {issue.from && issue.through && ` · ${interval(issue.from, issue.through)}`} · <code>{issue.reason}</code></p>}
       {!active && error && <p role="alert" className="error-text">{error}</p>}
       <ActiveRun run={run} zone={dashboard.timeZone} stop={stop} />
@@ -170,7 +178,7 @@ function GoogleImport(props: HistoryProps) {
         <summary>{checked.completeStreams} of {checked.streams} metrics complete</summary>
         <p>One check covers one metric on one date, even if there was no reading.</p>
         {checked.metrics?.map(metric => <div key={metric.type}>
-          <span>{metric.type === 'exercise' ? 'Workouts' : metric.type.replaceAll('-', ' ')}</span>
+          <span>{metricName(metric.type)}</span>
           <span>{metric.checkedDays.toLocaleString()} / {saved.toLocaleString()} days</span>
         </div>)}
       </details>}

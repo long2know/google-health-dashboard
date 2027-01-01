@@ -619,11 +619,13 @@ internal sealed partial class HealthAccounts(
         var primary = errors.FirstOrDefault(e => e.Action != null) ?? errors[0];
         if (primary.Reason == "SYNC_DEADLINE")
             return account with { SyncError = (partial ? "Partial sync. " : "Sync stopped. ") + primary.Guidance, SyncAction = null };
-        var operations = string.Join(", ", errors.Take(3).Select(e => e.Operation.Replace('-', ' ')));
-        if (errors.Count > 3) operations += $" and {errors.Count - 3} more";
+        var metrics = errors.Select(e => e.Operation).Distinct().ToArray();
+        var operations = string.Join(", ", metrics.Take(3).Select(type =>
+            type == GoogleHealthClient.SleepTemperatureType ? "skin temperature change" : type.Replace('-', ' ')));
+        if (metrics.Length > 3) operations += $" and {metrics.Length - 3} more";
         var prefix = partial ? "Partial sync. Could not update" : "Google Health could not update";
         var detail = errors.All(e => e.Reason == primary.Reason) ? primary.Reason : "see Sync history";
-        var status = primary.StatusCode is { } code ? $"HTTP {(int)code}, " : "";
+        var status = primary.StatusCode is { } code && (int)code >= 400 ? $"HTTP {(int)code}, " : "";
         var message = $"{prefix} {operations} ({status}{detail}). {primary.Guidance}";
         return account with { SyncError = message, SyncAction = primary.Action };
     }

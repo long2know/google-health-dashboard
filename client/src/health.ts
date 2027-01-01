@@ -157,6 +157,7 @@ export function isWorkoutMetric(metric: Metric) {
 }
 export type Day = SleepDetails & ExerciseDetails & Partial<Record<Metric, number | null>> & {
   date: string;
+  skinTemperatureUnavailable?: boolean;
   withings?: WithingsReading[] | null;
   withingsDaily?: Partial<Record<Metric, number>>;
   googleBody?: Partial<Record<BodyMetric, number | null>>;

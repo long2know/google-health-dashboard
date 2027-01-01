@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace HealthDashboard;
 
 internal sealed partial record HealthDay(
@@ -30,6 +32,8 @@ internal sealed partial record HealthDay(
     public double? OxygenPercent { get; init; }
     public double? RespiratoryRate { get; init; }
     public double? SkinTemperatureDelta { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SkinTemperatureUnavailable { get; init; }
     public double? TemperatureCelsius { get; init; }
     public double? WeightKg { get; init; }
     public double? BodyFatPercent { get; init; }
