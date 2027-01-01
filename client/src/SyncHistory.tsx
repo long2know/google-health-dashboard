@@ -271,7 +271,7 @@ export function HistoryImport(props: HistoryProps) {
         <p>{strava.imported.toLocaleString()} imported · {strava.matched.toLocaleString()} matched to Google
           {strava.lastImportedAt && ` · Last received ${timestamp(strava.lastImportedAt, dashboard.timeZone)}`}</p>
         <p>Sync now and scheduled syncs don’t fetch Strava workouts.
-          {' '}<a {...link({ panel: 'profile' }, { modal: true })}>Import a file or manage delivery in Profile</a>.</p>
+          {' '}<a {...link({ profile: true }, { scroll: 'top' })}>Import a file or manage delivery in Profile</a>.</p>
       </section>}
       <p>Resume continues missing dates. Re-sync reads the saved range again and updates records in place, without duplicates.</p>
       {!!runs.length && <details className="import-log" open={!!route.imports} onToggle={event => {

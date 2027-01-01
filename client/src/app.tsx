@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Avatar, Button, FluentProvider, Menu, MenuItem, MenuList, MenuPopover,
+  Avatar, Button, FluentProvider, Menu, MenuItem, MenuItemLink, MenuList, MenuPopover,
   MenuTrigger, Spinner, Switch,
 } from '@fluentui/react-components';
 import {
@@ -81,11 +81,11 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
-  const [profileVersion, setProfileVersion] = useState(0);
   const [live, setLive] = useState(readLiveUpdates);
   const [statusUpdate, setStatusUpdate] = useState<Awaited<ReturnType<typeof api.syncStatus>>>();
   const progress = statusUpdate?.historyProgress ?? null;
   const access = dashboard && !sample ? connectionState(dashboard) : null;
+  const profileLink = link({ profile: true }, { scroll: 'top' });
   const panel = route.panel;
   const dialog = panel === 'privacy' || panel === 'setup' ||
     (access?.linked && (panel === 'history' || panel === 'reconnect' || panel === 'disconnect')) ? panel : undefined;
@@ -153,7 +153,7 @@ function App() {
     };
   }, [dashboard, watchHistory, access?.linked, busy, live]);
 
-  function openPanel(panel: Panel | 'profile') {
+  function openPanel(panel: Panel) {
     setDeleteError(null);
     navigate({ panel }, { modal: true });
   }
@@ -209,7 +209,7 @@ function App() {
   function renderWorkout(workout: WorkoutEntry, compact: boolean) {
     const data = sample ?? dashboard!;
     return (
-      <WorkoutCard key={profileVersion} workout={workout} compact={compact} data={data} api={sample ? undefined : api}
+      <WorkoutCard workout={workout} compact={compact} data={data} api={sample ? undefined : api}
         saveLinks={saveLinks} reconnect={() => openPanel('reconnect')} />
     );
   }
@@ -313,7 +313,8 @@ function App() {
                 <MenuPopover>
                   <MenuList>
                     {access?.linked && (
-                      <MenuItem icon={<Person20Regular />} onClick={() => openPanel('profile')}>Profile</MenuItem>
+                      <MenuItemLink icon={<Person20Regular />} {...profileLink}
+                        aria-current={route.profile ? 'page' : undefined}>Profile</MenuItemLink>
                     )}
                     {access?.linked && dashboard.configured && (
                       <MenuItem icon={<ArrowSync20Regular />} onClick={() => openPanel('reconnect')}>Reconnect Google Health</MenuItem>
@@ -360,13 +361,13 @@ function App() {
             )}
             {deleted && <Notice tone="success">Disconnected. Your local tokens and chart data have been deleted.</Notice>}
             {dashboard.syncError && !dashboard.googleRunning && (
-              <Notice tone="error" action={syncErrorAction(access?.errorAction, reconnect)}>{dashboard.syncError}</Notice>
+              <Notice tone="error" action={syncErrorAction(access?.errorAction, route.profile ? null : reconnect)}>{dashboard.syncError}</Notice>
             )}
-            {dashboard.withings?.error && !dashboard.withingsRunning && (
-              <Notice tone="error" action={<Button onClick={() => openPanel('profile')}>Profile</Button>}>{dashboard.withings.error}</Notice>
+            {!route.profile && dashboard.withings?.error && !dashboard.withingsRunning && (
+              <Notice tone="error" action={<Button as="a" {...profileLink}>Profile</Button>}>{dashboard.withings.error}</Notice>
             )}
-            {dashboard.endurain?.error && !dashboard.endurainRunning && (
-              <Notice tone="error" action={<Button onClick={() => openPanel('profile')}>Profile</Button>}>{dashboard.endurain.error}</Notice>
+            {!route.profile && dashboard.endurain?.error && !dashboard.endurainRunning && (
+              <Notice tone="error" action={<Button as="a" {...profileLink}>Profile</Button>}>{dashboard.endurain.error}</Notice>
             )}
             {access?.linked ? (
               <>
@@ -374,12 +375,18 @@ function App() {
                   <Notice tone="info" action={<Button onClick={() => openPanel('setup')}>Setup guide</Button>}>
                     Google Health isn’t configured. Syncing is unavailable.
                   </Notice>
-                ) : access.reconnectHint && (
+                ) : !route.profile && access.reconnectHint && (
                   <Notice tone="info" action={reconnect}>{access.reconnectHint}</Notice>
                 )}
-                <Overview key={dashboard.userName} data={dashboard} api={api} controls={status} saveLayout={saveLayout} saveAndroid={saveAndroid}
-                  renderWorkout={renderWorkout}
-                  connect={() => openPanel('reconnect')} openProfile={() => openPanel('profile')} />
+                {route.profile ? (
+                  <Profile key={dashboard.userName} dashboard={dashboard} api={api} controls={status} busy={!!busy}
+                    signOut={() => run('logout')}
+                    changed={latest => setDashboard(current => current && current.userName === dashboard.userName ? latest : current)} />
+                ) : (
+                  <Overview key={dashboard.userName} data={dashboard} api={api} controls={status} saveLayout={saveLayout} saveAndroid={saveAndroid}
+                    renderWorkout={renderWorkout} connect={() => openPanel('reconnect')}
+                    openProfile={() => navigate({ profile: true }, { scroll: 'top' })} />
+                )}
               </>
             ) : (
               <Setup api={api} dashboard={dashboard} openSetup={() => openPanel('setup')}
@@ -392,16 +399,8 @@ function App() {
         <span>For personal tracking, not medical advice.</span>
         {dashboard && <span>Version {dashboard.version}</span>}
       </footer>
-      {panel === 'profile' && dashboard && access?.linked && (
-        <Profile key={dashboard.userName} dashboard={dashboard} api={api} close={closePanel}
-          updateDashboard={setDashboard}
-          changed={latest => {
-            setProfileVersion(version => version + 1);
-            setDashboard(current => current && current.userName === dashboard.userName ? latest : current);
-          }} />
-      )}
-      {dashboard && (sample || access?.linked) && route.workout && (
-        <WorkoutDialog key={`${profileVersion}:${route.workout}`} data={sample ?? dashboard} api={sample ? undefined : api}
+      {dashboard && !route.profile && (sample || access?.linked) && route.workout && (
+        <WorkoutDialog key={route.workout} data={sample ?? dashboard} api={sample ? undefined : api}
           saveLinks={saveLinks} reconnect={() => openPanel('reconnect')} />
       )}
       {dashboard && dialog && (

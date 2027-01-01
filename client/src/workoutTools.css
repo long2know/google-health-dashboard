@@ -61,25 +61,11 @@
   .workout-highlights, .workout-body .exercise-measurements .exercise-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workout-body .exercise-measurements { padding: 12px 8px; }
 }
-.endurain-profile h2 { margin-top: 16px; }
-.endurain-profile .panel-content { overflow-wrap: anywhere; grid-template-columns: minmax(0, 1fr); }
-.endurain-profile output { color: var(--teal); }
-.provider-settings, .strava-profile, .strava-profile form, .strava-inbox {
-  display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr);
-}
-.provider-settings, .strava-profile, .endurain-profile .endurain-form {
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
-}
-.provider-settings label, .strava-profile label { font-weight: 700; }
-.strava-profile summary { cursor: pointer; font-weight: 700; color: var(--teal); }
-.strava-inbox { padding-top: 10px; }
-.strava-profile input[type=file] { font-size: 13px; height: auto; }
 .activity-link-editor .panel-content { grid-template-columns: minmax(0, 1fr); min-width: 0; padding-inline: 3px; overflow-wrap: anywhere; }
-.activity-link-editor label, .endurain-profile label { display: grid; gap: 6px; min-width: 0; }
+.activity-link-editor label { display: grid; gap: 6px; min-width: 0; }
 .activity-link-editor label.activity-separate { display: flex; align-items: center; min-height: 40px; gap: 10px; font-weight: 700; }
 .activity-separate input { width: 18px; height: 18px; margin: 0; accent-color: var(--teal); }
-.activity-link-editor input:not([type='checkbox']), .activity-link-editor select, .endurain-profile :is(input, select) {
+.activity-link-editor input:not([type='checkbox']), .activity-link-editor select {
   width: 100%;
   min-width: 0;
   height: 42px;
@@ -90,4 +76,4 @@
   border-radius: 10px;
   font: inherit;
 }
-.activity-link-editor :is(input, select):focus-visible, .endurain-profile :is(input, select):focus-visible { outline: 2px solid var(--focus); }
+.activity-link-editor :is(input, select):focus-visible { outline: 2px solid var(--focus); }

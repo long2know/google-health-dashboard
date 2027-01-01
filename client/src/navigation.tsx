@@ -1,7 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type MouseEventHandler } from 'react';
-import { sections } from './dashboard.ts';
-import { metrics } from './health.ts';
-import { nextRoute, parseRoute, routePath, type DashboardRoute } from './routes.ts';
+import { connectionPath, nextRoute, parseRoute, routePath, routeTitle, type DashboardRoute } from './routes.ts';
 
 type Patch = Partial<DashboardRoute>;
 type Scroll = 'top' | 'trend' | 'library' | 'workouts' | 'none';
@@ -26,23 +24,17 @@ function returnKey(base: string, provider: string) {
   return `health-dashboard:${base}:${provider}:return`;
 }
 
-// The OAuth callbacks return to the mount root. Restore only recognized dashboard
-// state, never an arbitrary return URL, authorization parameter or form value.
 export function restoreConnection(base: string, connection: string | null) {
   if (!connection) return;
   const withings = connection.startsWith('withings-');
   const key = returnKey(base, withings ? 'withings' : 'google');
-  let saved;
+  let saved = null;
   try {
     saved = sessionStorage.getItem(key);
     sessionStorage.removeItem(key);
   } catch { /* Storage is optional. */ }
-  const url = saved && URL.canParse(saved, location.origin) ? new URL(saved, location.origin) : null;
-  const local = url?.origin === location.origin && url.pathname.startsWith(`${base}/`);
-  if (!local && connection !== 'withings-connected') return;
-  const route = parseRoute(local ? url : new URL(location.href), base);
-  if (connection === 'withings-connected') route.panel = 'profile';
-  history.replaceState(null, '', routePath(route, base));
+  const path = connectionPath(connection, saved, location.origin, base);
+  if (path) history.replaceState(null, '', path);
 }
 
 function align(scroll: Scroll | number | undefined, route: DashboardRoute) {
@@ -86,17 +78,14 @@ export function useBrowserNavigation(base: string, ready: boolean): Navigation {
   useLayoutEffect(() => {
     if (!ready) return;
     const path = routePath(route, base);
-    if (location.pathname !== `${base}/` && path !== location.pathname + location.search)
+    if ((route.profile || location.pathname !== `${base}/`) && path !== location.pathname + location.search)
       history.replaceState(history.state, '', path);
-    const title = route.workout ? 'Workout' : route.panel?.replaceAll('-', ' ') ??
-      (route.library ? 'All metrics' : route.metric ? metrics[route.metric].label : route.workouts?.all ? 'Workouts' : '');
-    document.title = [title && title[0]!.toUpperCase() + title.slice(1), sections[route.section], 'Health Dashboard']
-      .filter(Boolean).join(' · ');
+    document.title = routeTitle(route);
     const frame = requestAnimationFrame(() => align(entry.scroll, route));
     return () => cancelAnimationFrame(frame);
   }, [base, ready, entry, route]);
 
-  function navigate(patch: Patch, { replace, modal, scroll = 'none' }: Options = {}) {
+  function navigate(patch: Patch, { replace, modal, scroll = patch.profile ? 'top' : 'none' }: Options = {}) {
     const next = nextRoute(parseRoute(new URL(location.href), base), patch);
     const path = routePath(next, base);
     if (path !== location.pathname + location.search + location.hash) {
@@ -128,7 +117,7 @@ export function useBrowserNavigation(base: string, ready: boolean): Navigation {
     close(patch) {
       // A save can finish after Back already closed the dialog.
       const visible = parseRoute(new URL(location.href), base);
-      if (visible.panel !== route.panel || visible.workout !== route.workout) return;
+      if (visible.profile !== route.profile || visible.panel !== route.panel || visible.workout !== route.workout) return;
       // A pasted modal link has no dashboard entry behind it.
       if (history.state?.dashboardModal) history.back();
       else navigate(patch, { replace: true, scroll: route.library ? 'library' : route.metric ? 'trend' :

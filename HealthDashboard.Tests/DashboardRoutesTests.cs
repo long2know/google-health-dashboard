@@ -29,7 +29,7 @@ public sealed class DashboardRoutesTests : IDisposable
         Assert.Equal("body {}", await client.GetStringAsync(mount + "/app.css"));
         Assert.Equal("export {}", await client.GetStringAsync(mount + "/app.js"));
 
-        foreach (var route in new[] { "/today", "/fitness", "/fitness/workouts", "/sleep", "/health" })
+        foreach (var route in new[] { "/today", "/fitness", "/fitness/workouts", "/sleep", "/health", "/profile" })
         {
             using var page = await client.GetAsync(mount + route);
             Assert.Equal(HttpStatusCode.OK, page.StatusCode);
@@ -74,7 +74,7 @@ public sealed class DashboardRoutesTests : IDisposable
         await app.StartAsync();
         using var client = app.GetTestClient();
 
-        foreach (var path in new[] { "/workouts", "/fitness/other", "/fitness/workouts/42", "/missing.js",
+        foreach (var path in new[] { "/workouts", "/fitness/other", "/fitness/workouts/42", "/profile/other", "/missing.js",
             "/fitness/app.css", "/api/missing", "/oauth/missing" })
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(mount + path)).StatusCode);
 
@@ -82,6 +82,7 @@ public sealed class DashboardRoutesTests : IDisposable
         {
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(mount + "-other/fitness")).StatusCode);
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/fitness/workouts")).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/profile")).StatusCode);
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/app.js")).StatusCode);
         }
         using var version = await client.GetAsync(mount + "/api/version");

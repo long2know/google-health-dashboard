@@ -2,7 +2,8 @@ import { hasMetric, offsetDate, sections } from './dashboard.ts';
 import { workoutSources } from './exercise.ts';
 import { comparisonSource, metrics, type HealthData, type Metric, type Range, type Section, type TrendSource } from './health.ts';
 
-const panels = ['history', 'profile', 'privacy', 'setup', 'reconnect', 'disconnect', 'customize', 'log',
+const profilePanels = ['history', 'privacy', 'setup', 'reconnect', 'disconnect'] as const;
+const panels = [...profilePanels, 'customize', 'log',
   'board-create', 'board-join', 'board-invite', 'board-rename', 'board-leave'] as const;
 
 export interface WorkoutSelection {
@@ -18,6 +19,7 @@ export interface WorkoutSelection {
 
 export interface DashboardRoute {
   section: Section;
+  profile?: boolean;
   preview?: boolean;
   date?: string;
   metric?: Metric;
@@ -63,7 +65,7 @@ export function routeCorrections(route: DashboardRoute, data: HealthData) {
     if (!data.withings?.connected || !data.days.some(day => day.date >= first && day.date <= date &&
       day.withings?.some(group => group.at === route.scan && group.details?.segments?.length))) patch.scan = undefined;
   }
-  if (route.preview && (route.panel === 'profile' || route.panel === 'history' || route.panel === 'reconnect' ||
+  if (route.preview && (route.panel === 'history' || route.panel === 'reconnect' ||
     route.panel === 'disconnect' || route.panel?.startsWith('board-'))) patch.panel = undefined;
   if (route.date && route.date !== data.today || !data.grants.includes('activity')) {
     if (route.leaderboard) patch.leaderboard = undefined;
@@ -90,13 +92,32 @@ function metricKey(value: string | null) {
   return value && Object.hasOwn(metrics, value) ? value as Metric : undefined;
 }
 
+// Profile is a page, not a dashboard section. Only account dialogs belong to it.
+function profileRoute({ panel, imports, issues }: Partial<DashboardRoute>): DashboardRoute {
+  const route: DashboardRoute = { section: 'today', profile: true };
+  if (profilePanels.some(name => name === panel)) route.panel = panel;
+  if (panel === 'history') {
+    if (imports) route.imports = true;
+    if (issues) route.issues = true;
+  }
+  return route;
+}
+
 export function parseRoute(url: URL, base: string): DashboardRoute {
   const prefix = `${base}/`;
-  const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length).replace(/\/$/, '') : '';
+  if (url.pathname !== base && !url.pathname.startsWith(prefix)) return { section: 'today' };
+  const path = url.pathname.slice(prefix.length).replace(/\/$/, '');
   const all = path === 'fitness/workouts';
   const section = all ? 'fitness' : Object.hasOwn(sections, path) ? path as Section : 'today';
   const route: DashboardRoute = { section };
   const get = (name: string) => url.searchParams.get(name);
+  const panel = get('panel');
+  route.panel = oneOf(panel, panels);
+  if (route.panel === 'history') {
+    if (get('issues') === '1') route.issues = true;
+    if (get('imports') === '1') route.imports = true;
+  }
+  if (path === 'profile' || panel === 'profile') return profileRoute(route);
   if (get('preview') === '1') route.preview = true;
   route.date = validDate(get('date'));
   route.metric = metricKey(get('metric'));
@@ -109,13 +130,8 @@ export function parseRoute(url: URL, base: string): DashboardRoute {
     route.library = true;
     route.query = get('q')?.slice(0, 80) || undefined;
   }
-  route.panel = oneOf(get('panel'), panels);
   if (route.panel === 'log' || route.panel?.startsWith('board-')) {
     if (section !== 'today') route.panel = undefined;
-  }
-  if (route.panel === 'history') {
-    if (get('issues') === '1') route.issues = true;
-    if (get('imports') === '1') route.imports = true;
   }
   const id = get('workout');
   if (!route.panel && id && /^[\w:-]{1,96}$/.test(id) && (!id.startsWith('strava:') || /^strava:[1-9]\d{0,23}$/.test(id)))
@@ -148,7 +164,8 @@ export function parseRoute(url: URL, base: string): DashboardRoute {
   return route;
 }
 
-export function routePath(route: DashboardRoute, base: string) {
+export function routePath(input: DashboardRoute, base: string) {
+  const route = input.profile ? profileRoute(input) : input;
   const params = new URLSearchParams();
   const view = route.section === 'fitness' ? route.workouts : undefined;
   const set = (name: string, value?: string | number | boolean) => {
@@ -188,12 +205,30 @@ export function routePath(route: DashboardRoute, base: string) {
     set('imports', route.imports);
     set('issues', route.issues);
   }
-  return `${base}/${route.section}${view?.all ? '/workouts' : ''}${params.size ? `?${params}` : ''}`;
+  return `${base}/${route.profile ? 'profile' : route.section}${view?.all ? '/workouts' : ''}${params.size ? `?${params}` : ''}`;
+}
+
+export function routeTitle(route: DashboardRoute) {
+  const title = route.workout ? 'Workout' : route.panel?.replaceAll('-', ' ') ??
+    (route.library ? 'All metrics' : route.metric ? metrics[route.metric].label : route.workouts?.all ? 'Workouts' : '');
+  return [title && title[0]!.toUpperCase() + title.slice(1), route.profile ? 'Profile' : sections[route.section], 'Health Dashboard']
+    .filter(Boolean).join(' · ');
+}
+
+// OAuth callbacks land at the mount root. Restore only known, local route state.
+export function connectionPath(connection: string, saved: string | null, origin: string, base: string) {
+  if (connection === 'withings-connected') return routePath(profileRoute({}), base);
+  if (!saved || !URL.canParse(saved, origin)) return;
+  const url = new URL(saved, origin);
+  if (url.origin !== origin || !url.pathname.startsWith(`${base}/`)) return;
+  return routePath(parseRoute(url, base), base);
 }
 
 export function nextRoute(route: DashboardRoute, patch: Partial<DashboardRoute>): DashboardRoute {
+  if (patch.profile) return profileRoute(patch);
   const current = patch.section ? { section: patch.section, preview: route.preview, date: route.date } : route;
   const next = { ...current, ...patch };
+  if (next.profile) return profileRoute(next);
   if ('date' in patch && patch.date !== route.date) {
     next.workouts = next.workouts?.all ? { all: true } : undefined;
     next.scan = undefined;

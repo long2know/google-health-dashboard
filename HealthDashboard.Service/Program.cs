@@ -149,7 +149,7 @@ internal static class Program
               </body>
             </html>
             """;
-        foreach (var path in new[] { "/", "/today", "/fitness", "/fitness/workouts", "/sleep", "/health" })
+        foreach (var path in new[] { "/", "/today", "/fitness", "/fitness/workouts", "/sleep", "/health", "/profile" })
             app.MapMethods(path, [HttpMethods.Get, HttpMethods.Head], () => Results.Content(shell, "text/html; charset=utf-8"));
         app.MapGet("/api/version", () => new { version = HealthAccounts.Version });
         app.MapGet("/api/dashboard", (HttpContext context, HealthAccounts accounts, SyncWorker worker) =>

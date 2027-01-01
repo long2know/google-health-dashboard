@@ -7,7 +7,7 @@ import {
   LeafTwo24Regular, Map24Regular, PersonWalking24Regular, Settings20Regular, ShieldCheckmark20Regular, WeatherMoon24Regular,
 } from '@fluentui/react-icons';
 import type { Api } from './api.ts';
-import { connectionState, grants, permissions, optionalGrants, standardGrants, type Dashboard } from './health.ts';
+import { connectionState, grants, permissions, optionalGrants, standardGrants, type Dashboard, type Grant } from './health.ts';
 import { Landscape } from './Landscape.tsx';
 import { HistoryImport, SyncHistory, type HistoryControls } from './SyncHistory.tsx';
 import { useNavigation } from './navigation.tsx';
@@ -22,30 +22,50 @@ const titles = {
   history: 'Sync history',
 };
 
-function ConnectForm({ api, dashboard, optional = false }: { api: Api; dashboard: Dashboard; optional?: boolean }) {
+function GrantStatus({ dashboard, grant }: { dashboard: Dashboard; grant: Grant }) {
+  const shared = dashboard.grants.includes(grant);
+  const active = shared && dashboard.configured && dashboard.connected && !dashboard.reconnectRequired;
+  return <span className="grant-status" data-shared={active}>
+    {active ? 'Shared' : shared ? 'Previously shared' : 'Not shared'}
+  </span>;
+}
+
+function ConnectForm({ api, dashboard, mode = 'setup', busy = false }: {
+  api: Api; dashboard: Dashboard; mode?: 'setup' | 'reconnect' | 'profile'; busy?: boolean;
+}) {
   const { remember } = useNavigation();
   const action = !dashboard.signedIn ? 'Continue with Google'
     : connectionState(dashboard).linked ? 'Reconnect Google Health' : 'Connect Google Health';
   return (
-    <form method="post" action={api.connectAction} onSubmit={() => remember('google')}>
+    <form method="post" action={api.connectAction} onSubmit={event => {
+      if (busy) event.preventDefault();
+      else remember('google');
+    }}>
       <input type="hidden" name="timeZone" value={Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'} />
-      {optional && (
-        <fieldset className="optional-grants">
+      {mode !== 'setup' && (
+        <fieldset className="optional-grants" disabled={busy}>
           <legend>Additional read permissions</legend>
+          {mode === 'profile' && <p>Select the permissions to request or keep, then reconnect to apply them.</p>}
           {optionalGrants.map(grant => (
-            <label key={grant}>
+            <label key={grant} data-category={grant}>
               <input name="category" type="checkbox" value={grant} defaultChecked={dashboard.grants.includes(grant)} />
               <span><strong>{permissions[grant].name}</strong> · {permissions[grant].detail}</span>
+              {mode === 'profile' && <GrantStatus dashboard={dashboard} grant={grant} />}
             </label>
           ))}
-          <p>Only select categories enabled for this installation. Manage existing grants in your Google Account.{' '}
+          <p>Only select categories enabled for this installation.{' '}
             <Link href="https://github.com/long2know/health-dashboard#enable-gps-tracks" target="_blank" rel="noopener noreferrer">
               GPS setup guide
             </Link>
           </p>
+          <p>Reducing access can clear cached Google readings here, not the originals. Manage existing access in{' '}
+            <Link href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">
+              Google Account connections
+            </Link>.
+          </p>
         </fieldset>
       )}
-      <Button type="submit" appearance="primary" size="large" icon={<ArrowRight20Regular />} iconPosition="after">
+      <Button type="submit" disabled={busy} appearance="primary" size="large" icon={<ArrowRight20Regular />} iconPosition="after">
         {action}
       </Button>
     </form>
@@ -65,10 +85,11 @@ const permissionIcons = {
   withings: HeartPulse24Regular,
 };
 
-function Permissions({ dashboard }: { dashboard?: Dashboard }) {
+function Permissions({ dashboard, categories }: { dashboard?: Dashboard; categories?: Grant[] }) {
+  const visible = categories ?? (dashboard ? grants.filter(g => standardGrants.includes(g) || dashboard.grants.includes(g)) : standardGrants);
   return (
     <ul className="permissions">
-      {(dashboard ? grants.filter(g => standardGrants.includes(g) || dashboard.grants.includes(g)) : standardGrants).map(grant => {
+      {visible.map(grant => {
         const Icon = permissionIcons[grant];
         return (
           <li key={grant} data-category={grant}>
@@ -77,11 +98,32 @@ function Permissions({ dashboard }: { dashboard?: Dashboard }) {
               <strong>{permissions[grant].name}</strong>
               <p>{permissions[grant].detail}</p>
             </div>
-            {dashboard && <span>{dashboard.grants.includes(grant) ? 'Shared' : 'Not shared'}</span>}
+            {dashboard && <GrantStatus dashboard={dashboard} grant={grant} />}
           </li>
         );
       })}
     </ul>
+  );
+}
+
+export function GoogleProfile({ dashboard, api, busy }: { dashboard: Dashboard; api: Api; busy: boolean }) {
+  const { linked, canSync, errorAction } = connectionState(dashboard);
+  const status = !dashboard.configured ? 'Not configured' : !linked ? 'Not connected'
+    : !canSync ? 'Reconnect required' : errorAction === 'reconnect' ? 'Review permissions'
+    : !dashboard.connected ? 'Account not linked' : errorAction === 'enable-api' ? 'API disabled' : 'Connected';
+  return (
+    <section className="google-profile" aria-label="Google Health">
+      <div className="google-heading">
+        <h2>Google Health</h2>
+        <span className="connection-status" data-shared={canSync && dashboard.connected && !errorAction}
+          aria-live="polite">{status}</span>
+      </div>
+      <p>Google Health access is <strong>read-only</strong>.
+        {dashboard.configured && <> These three categories are always requested. Choose what to share
+          on Google’s consent screen using the same account.</>}</p>
+      <Permissions dashboard={dashboard} categories={dashboard.configured ? standardGrants : grants} />
+      {dashboard.configured && <ConnectForm api={api} dashboard={dashboard} mode="profile" busy={busy} />}
+    </section>
   );
 }
 
@@ -220,7 +262,7 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
                 <p>Switching workout sources keeps previous imports hidden. In Profile, select a source to disconnect Endurain or remove Strava imports. Removing Strava imports also revokes the delivery key.</p>
                 <p>The step leaderboard is private by default. Only when you create or join a board do other members see your nickname, step totals, recorded day counts and rank. Leave from Today to stop sharing.</p>
                 <p>Server logs include failed operations and safe error codes, not account names, tokens or readings. Browser local storage remembers only your appearance and live updates preferences.</p>
-                {panel === 'reconnect' && dashboard.configured && <ConnectForm api={api} dashboard={dashboard} optional />}
+                {panel === 'reconnect' && dashboard.configured && <ConnectForm api={api} dashboard={dashboard} mode="reconnect" />}
                 <p>This dashboard’s use of Google Health data adheres to the <Link
                   href="https://developers.google.com/health/policies/health-api-developer-user-data-policy"
                   target="_blank" rel="noopener noreferrer"

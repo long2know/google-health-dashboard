@@ -99,7 +99,7 @@ Google's [Testing status expires Health refresh tokens after seven days](https:/
 
 The original three permissions still cover activity, workout summaries, sleep, heart rate, vitals, weight, body measurements and [automatic estimates](#automatic-estimates). Longer Google history requires no extra Google scope. Withings is separate and optional.
 
-For additional widgets, the operator first adds the desired scopes in **Data Access** in the same project. Then the user opens the account menu → **Reconnect Google Health**, checks only the additional categories they want and approves Google's prompt. Keep the categories you still want selected when reconnecting. If Google rejects an optional scope in your project, leave that category unchecked. Existing Google grants can be revoked under [Google Account connections](https://myaccount.google.com/connections).
+For additional widgets, the operator first adds the desired scopes in **Data Access** in the same project. Open **Account → Profile → Google Health** to see which permissions are shared. Select the additional categories you want to request or keep, then choose **Reconnect Google Health** and approve Google's prompt. Changing a checkbox alone does not change your Google permissions. If Google rejects an optional scope in your project, leave that category unchecked. Existing Google grants can be revoked under [Google Account connections](https://myaccount.google.com/connections).
 
 | Optional category | Scope under `https://www.googleapis.com/auth/` | What is read |
 | --- | --- | --- |
@@ -111,9 +111,9 @@ For additional widgets, the operator first adds the desired scopes in **Data Acc
 
 ## Using the dashboard
 
-**Bookmark a view:** Today, Fitness, Sleep, Health and the full workout log have their own paths (`/today`, `/fitness`, `/sleep`, `/health`, `/fitness/workouts`) under the configured mount. For example, `/health-dashboard/sleep?date=2026-12-29&metric=mainSleepMinutes&range=30` opens a 30-day sleep trend ending on that date. Leave out `date` to follow today. A link opens only data available to the signed-in account.
+**Bookmark a view:** Today, Fitness, Sleep, Health, the full workout log and Profile have their own paths (`/today`, `/fitness`, `/sleep`, `/health`, `/fitness/workouts`, `/profile`) under the configured mount. For example, `/health-dashboard/sleep?date=2026-12-29&metric=mainSleepMinutes&range=30` opens a 30-day sleep trend ending on that date. Leave out `date` to follow today. A link opens only data available to the signed-in account.
 
-Back, Forward and refresh restore the selected view, chart range and source, workout calendar, filters, page and details. You can also bookmark panels such as **Profile**, **Customize** and **Sync history**. Browser Back closes a panel you opened in the dashboard. Sign-in returns to the selected view when tab storage is available. Form drafts, provider credentials and leaderboard invite codes are never part of dashboard links.
+Back, Forward and refresh restore the selected view, chart range and source, workout calendar, filters, page and details. Old `?panel=profile` links open the Profile page. You can also bookmark panels such as **Customize** and **Sync history**. Browser Back closes a panel you opened in the dashboard. Sign-in returns to the selected view when tab storage is available. Form drafts, provider credentials and leaderboard invite codes are never part of dashboard links.
 
 Choose **System**, **Light** or **Dark** in the header. System follows live changes to the device theme. Light and Dark are remembered in this browser when local storage is available. On small screens the three choices use monitor, sun and moon icons. Cards reflow as the window changes size; select one to see its trend, choose a date range, and explore individual days with touch, the pointer or arrow keys.
 

@@ -1,0 +1,95 @@
+.profile-page, .profile-column, .profile-card, .google-profile, .provider-settings,
+.strava-profile, .strava-profile form, .strava-inbox {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+main.wrap:has(.profile-page) { max-width: 1400px; }
+.profile-page {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.overview-head[data-view='profile'] { overflow-wrap: anywhere; }
+.profile-column { gap: 20px; }
+.profile-card {
+  padding: clamp(18px, 2vw, 30px);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  box-shadow: var(--shadow);
+  background: var(--surface);
+}
+.profile-card h2 { font-size: 21px; }
+.profile-card h2 + p { margin-top: 5px; }
+.profile-card output, .profile-card summary { color: var(--teal); }
+.profile-card summary { cursor: pointer; font-weight: 700; }
+.profile-card details.setup-guide { padding-left: 0; }
+.profile-card :is(.google-profile, .strava-profile, .endurain-form) {
+  padding-top: 20px;
+  margin-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.profile-card :is(.provider-settings, .strava-profile, .endurain-form) label {
+  display: grid; gap: 6px; min-width: 0; font-weight: 700;
+}
+.profile-card :is(input:not([type=checkbox]), select) {
+  width: 100%; min-width: 0; min-height: 42px;
+  padding: 8px 10px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font: inherit;
+}
+.profile-card :is(input, select):focus-visible { outline: 2px solid var(--focus); }
+.strava-inbox { padding-top: 10px; }
+.strava-profile input[type=file] { font-size: 13px; font-weight: 500; }
+.profile-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.profile-actions .delete-button { color: var(--danger); }
+.google-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.google-profile .permissions { gap: 12px; margin-block: 4px; }
+.google-profile .permissions li { gap: 12px; }
+.google-profile .permissions strong { font-size: 15px; }
+.google-profile .permissions p { font-size: 13px; margin-top: 1px; }
+.google-profile :is(.grant-status, .connection-status) {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--control-ink);
+  background: var(--control);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 15px;
+}
+.google-profile [data-shared='true'] {
+  background: color-mix(in srgb, var(--teal) 11%, var(--surface));
+  color: var(--teal);
+}
+.google-profile .optional-grants { margin-top: 6px; }
+.google-profile .optional-grants legend { font-size: 16px; letter-spacing: -.02em; }
+.google-profile .optional-grants label { font-size: 13px; padding: 10px 0; }
+.google-profile .optional-grants label:hover { background: var(--paper); }
+
+@media (max-width: 900px) {
+  .profile-page { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 540px) {
+  .overview-head[data-view='profile'] > div:first-child { display: contents; }
+  .overview-head[data-view='profile'] h1 { grid-area: 1 / 1; }
+  .overview-head[data-view='profile'] .profile-identity { display: block; grid-area: 3 / 1 / 4 / -1; margin-top: 0; }
+  .profile-page, .profile-column { gap: 14px; }
+  .profile-card { border-radius: 18px; padding: 16px; }
+  .profile-card h2 { font-size: 19px; }
+  .google-profile .permissions li, .google-profile .optional-grants label {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 5px 10px;
+    align-items: start;
+  }
+  .google-profile .grant-status { grid-column: 2; margin-left: 0; justify-self: start; }
+  .google-profile .permissions .tile { height: 34px; width: 34px; border-radius: 10px; }
+  .google-profile .fui-Button, .profile-actions .fui-Button { width: 100%; }
+}

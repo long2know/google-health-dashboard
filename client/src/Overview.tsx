@@ -27,6 +27,21 @@ import { routeCorrections, trendRoute } from './routes.ts';
 
 const sectionIcons = { today: Home20Regular, fitness: PersonRunning20Regular, sleep: WeatherMoon20Regular, health: HeartPulse20Regular };
 
+export function DashboardTabs() {
+  const { route, link } = useNavigation();
+  return (
+    <nav aria-label="Dashboard views">
+      {(Object.keys(sections) as Section[]).map(tab => {
+        const Icon = sectionIcons[tab];
+        return (
+          <a key={tab} aria-current={!route.profile && tab === route.section ? 'page' : undefined}
+            {...link({ section: tab }, { scroll: 'top' })}><span><Icon /></span>{sections[tab]}</a>
+        );
+      })}
+    </nav>
+  );
+}
+
 function Availability({ section }: { section: Section }) {
   const note = {
     today: 'Readiness here is a local comparison of HRV, resting heart rate and sleep. Google’s Readiness and Resilience results are not in the public API.',
@@ -105,15 +120,7 @@ export function Overview({ data, api, controls, renderWorkout, connect, openProf
   return (
     <>
       <div className="dashboard-bar">
-        <nav aria-label="Dashboard views">
-          {(Object.keys(sections) as Section[]).map(tab => {
-            const Icon = sectionIcons[tab];
-            return (
-              <a key={tab} aria-current={tab === section ? 'page' : undefined}
-                {...link({ section: tab }, { scroll: 'top' })}><span><Icon /></span>{sections[tab]}</a>
-            );
-          })}
-        </nav>
+        <DashboardTabs />
         <div className="date-picker">
           <Button icon={<ChevronLeft20Regular />} aria-label="Previous day" disabled={date === earliest}
             onClick={() => navigate({ date: offsetDate(date, -1) })} />

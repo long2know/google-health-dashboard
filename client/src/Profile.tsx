@@ -1,24 +1,31 @@
-import { useState, type FormEvent } from 'react';
-import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Link } from '@fluentui/react-components';
-import { Dismiss20Regular } from '@fluentui/react-icons';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { Button, Link } from '@fluentui/react-components';
+import { LinkDismiss20Regular, SignOut20Regular } from '@fluentui/react-icons';
 import { errorText, type Api } from './api.ts';
+import { GoogleProfile } from './Connection.tsx';
 import { endurainBaseUrl } from './exercise.ts';
 import { dateLabel, type Dashboard, type WorkoutProvider } from './health.ts';
+import { useNavigation } from './navigation.tsx';
+import { DashboardTabs } from './Overview.tsx';
 import { StravaProfile } from './Strava.tsx';
 import { WithingsProfile } from './Withings.tsx';
+import './profile.css';
 
 interface Props {
   api: Api;
   dashboard: Dashboard;
   changed: (latest: Dashboard) => void;
-  updateDashboard: (dashboard: Dashboard) => void;
-  close: () => void;
+  controls: ReactNode;
+  busy: boolean;
+  signOut: () => void;
 }
 
-export function Profile({ api, dashboard, changed, updateDashboard, close }: Props) {
+export function Profile({ api, dashboard, changed, controls, busy, signOut }: Props) {
+  const { link } = useNavigation();
   const connected = dashboard.endurainUrl;
   const history = dashboard.endurain;
-  const [pending, setPending] = useState(false);
+  const [saving, setPending] = useState(false);
+  const pending = saving || busy;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [primaryChoice, setPrimaryChoice] = useState<string>();
@@ -79,25 +86,34 @@ export function Profile({ api, dashboard, changed, updateDashboard, close }: Pro
   }
 
   return (
-    <Dialog open onOpenChange={(_, state) => { if (!state.open && !pending) close(); }}>
-      <DialogSurface className="connection-panel endurain-profile">
-        <DialogBody>
-          <DialogTitle action={<Button appearance="subtle" aria-label="Close" icon={<Dismiss20Regular />} disabled={pending} onClick={close} />}>
-            Profile
-          </DialogTitle>
-          <DialogContent className="panel-content">
-            <strong>{dashboard.userName}</strong>
-            <section className="provider-settings" aria-label="Data sources">
-              <label>Primary health provider
-                <select value={primary} disabled={pending} onChange={e => setPrimaryChoice(e.currentTarget.value)}>
-                  {dashboard.primaryProviders.map(provider => (
-                    <option key={provider.id} value={provider.id} disabled={!provider.available}>
-                      {provider.name}{!provider.available && ' (not available)'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <p>Google Health supplies daily readings and any workouts you share. It’s the only primary provider available today.</p>
+    <>
+      <div className="dashboard-bar"><DashboardTabs /></div>
+      <div className="overview-head" data-view="profile">
+        <div>
+          <h1>Profile</h1>
+          <p className="profile-identity">{dashboard.userName} · {dashboard.timeZone}</p>
+        </div>
+        {controls}
+      </div>
+      <div className="profile-page">
+        <div className="profile-card">
+          <div className="provider-settings">
+            <label>Primary health provider
+              <select value={primary} disabled={pending} onChange={e => setPrimaryChoice(e.currentTarget.value)}>
+                {dashboard.primaryProviders.map(provider => (
+                  <option key={provider.id} value={provider.id} disabled={!provider.available}>
+                    {provider.name}{!provider.available && ' (not available)'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <GoogleProfile api={api} dashboard={dashboard} busy={pending} />
+        </div>
+        <div className="profile-column">
+          <section className="profile-card" aria-labelledby="workout-sources">
+            <div className="provider-settings">
+              <h2 id="workout-sources">Workout source</h2>
               <label>Additional workouts
                 <select disabled={pending || dashboard.endurainRunning} value={workouts}
                   onChange={e => { setSelection(e.currentTarget.value as WorkoutProvider); setNotice(''); setError(null); }}>
@@ -106,7 +122,7 @@ export function Profile({ api, dashboard, changed, updateDashboard, close }: Pro
                   <option value="strava">Strava imports</option>
                 </select>
               </label>
-              <p>Switching sources hides the previous workouts and pauses imports without deleting saved data.</p>
+              <p>Google Health workouts stay visible. Switching the extra source pauses and hides its imports without deleting them.</p>
               {dashboard.endurainRunning && <p>Finish or stop the Endurain sync to switch sources.</p>}
               {switching && <>
                 {dashboard.strava?.receiving && <p>Switching away from Strava also revokes your delivery key.</p>}
@@ -118,7 +134,7 @@ export function Profile({ api, dashboard, changed, updateDashboard, close }: Pro
                 </div>
               </>}
               {error && switching && <p role="alert" className="error-text">{error}</p>}
-            </section>
+            </div>
             {!switching && dashboard.strava && (
               <StravaProfile api={api} status={dashboard.strava} timeZone={dashboard.timeZone}
                 changed={changed} pending={pending} setPending={setPending} />
@@ -159,13 +175,19 @@ export function Profile({ api, dashboard, changed, updateDashboard, close }: Pro
                 <Button type="submit" appearance="primary" disabled={pending}>{pending ? 'Working…' : 'Test and save'}</Button>
               </div>
             </form>}
-            <WithingsProfile dashboard={dashboard} api={api} changed={updateDashboard} />
-          </DialogContent>
-          <DialogActions>
-            <Button type="button" disabled={pending} onClick={close}>Done</Button>
-          </DialogActions>
-        </DialogBody>
-      </DialogSurface>
-    </Dialog>
+          </section>
+          <WithingsProfile dashboard={dashboard} api={api} changed={changed} />
+          <section className="profile-card" aria-label="Account actions">
+            <h2>Account</h2>
+            <p>Signing out leaves your connections and scheduled syncs running. Disconnecting removes all your data from this server.</p>
+            <div className="profile-actions">
+              <Button disabled={pending} icon={<SignOut20Regular />} onClick={signOut}>Sign out</Button>
+              <Button as="a" disabled={pending} icon={<LinkDismiss20Regular />} className="delete-button"
+                {...link({ panel: 'disconnect' }, { modal: true })}>Disconnect and delete data</Button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </>
   );
 }

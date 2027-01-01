@@ -1,11 +1,3 @@
-.withings-profile {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
-  overflow-wrap: anywhere;
-}
 .withings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .withings-panel { --accent: var(--distance); }

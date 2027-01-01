@@ -40,7 +40,7 @@ export function WithingsProfile({ dashboard, api, changed }: ProfileProps) {
   }
 
   return (
-    <section className="withings-profile">
+    <section className="profile-card withings-profile">
       <div>
         <h2>Withings</h2>
         <p aria-live="polite">{status}
