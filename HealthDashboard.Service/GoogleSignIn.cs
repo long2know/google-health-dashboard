@@ -101,8 +101,9 @@ internal static class GoogleSignIn
                 }
                 var tokens = (OpenIdConnectMessage)context.HttpContext.Items[typeof(OpenIdConnectMessage)]!;
                 var accounts = context.HttpContext.RequestServices.GetRequiredService<HealthAccounts>();
-                var result = await accounts.LinkAsync(user, properties.Items[Zone]!, tokens, context.HttpContext.RequestAborted);
-                if (result != "connected")
+                var result = await accounts.LinkAsync(user, properties.Items[Zone]!, tokens,
+                    properties.Items.ContainsKey(Owner), context.HttpContext.RequestAborted);
+                if (result is not ("connected" or "signed-in"))
                     LogFailure(context.HttpContext, result);
                 context.ReturnUri = root + "?connection=" + result;
                 properties.Items.Clear();

@@ -42,11 +42,11 @@ internal static class WithingsEndpoints
         {
             var user = DashboardUser.From(context.User, settings);
             if (user == null) return Results.Unauthorized();
-            if (options is { Valid: false })
-                return Results.BadRequest(new { error = "Match Google Health or choose 90–7,300 days." });
+            if (!accounts.ValidImport(user.Owner, options))
+                return Results.BadRequest(new { error = "Match Google Health or choose an import start between Jan 1, 1970 and today." });
             if (!accounts.CanSyncWithings(user.Owner))
                 return Results.Conflict(new { error = "Connect Withings in Profile first." });
-            var run = worker.TryStartWithings(user.Owner, options?.HistoryDays);
+            var run = worker.TryStartWithings(user.Owner, options);
             if (run == null)
                 return Results.Conflict(new { error = "Withings is already syncing. Change the range after it finishes." });
             var pending = !run.IsCompleted;

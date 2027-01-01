@@ -22,13 +22,25 @@ internal sealed partial class HealthAccounts(
     private DateOnly Today(string zone) => DateOnly.FromDateTime(
         TimeZoneInfo.ConvertTime(clock.GetUtcNow(), TimeZoneInfo.FindSystemTimeZoneById(zone)).DateTime);
 
+    internal bool ValidImport(string owner, SourceSyncRequest? request)
+    {
+        if (request is { ResumeHistory: true, ChangesRange: true } or { ResumeHistory: true, RestartHistory: true })
+            return false;
+        if (request?.HistoryFrom is not { } start)
+            return request?.HistoryDays is null or (>= DefaultDays and <= MaxDays) ||
+                request is { HistoryDays: 0 } and not SyncRequest;
+        return request.HistoryDays == null && start >= new DateOnly(1970, 1, 1) &&
+            start <= Today(store.ReadMetadata(owner)?.TimeZone ?? "UTC");
+    }
+
     internal sealed record HistoryBatch(DateOnly From, DateOnly Through, string[] Streams);
+    internal sealed record MetricProgress(string Type, int CheckedDays);
     internal sealed record HistoryProgress(int Checked, int Total, int WorkoutDays, int CompleteStreams, int Streams,
-        HistoryBatch? Current = null);
+        MetricProgress[] Metrics, HistoryBatch? Current = null);
 
     internal object SyncStatus(string? owner, SyncState sync)
     {
-        var account = owner == null || !sync.Active ? null : store.ReadMetadata(owner);
+        var account = owner == null ? null : store.ReadMetadata(owner);
         var today = Today(account?.TimeZone ?? "UTC");
         return new
         {
@@ -36,8 +48,9 @@ internal sealed partial class HealthAccounts(
             googleRunning = sync.Google,
             withingsRunning = sync.Withings,
             endurainRunning = sync.Endurain,
+            syncRuns = Runs(account, sync),
             historyProgress = Progress(account, today, owner),
-            withings = account?.Withings == null ? null : WithingsView(account.Withings, account.HistoryDays, today),
+            withings = account?.Withings == null ? null : WithingsView(account, today),
             endurain = EndurainView(account, null, today)
         };
     }
@@ -45,10 +58,12 @@ internal sealed partial class HealthAccounts(
     private HistoryProgress? Progress(HealthAccount? account, DateOnly today, string? owner = null)
     {
         if (account?.Coverage is not { Count: > 0 } coverage) return null;
-        int Checked(SyncRange[] ranges) => SyncRange.Progress(ranges, today, account.HistoryDays).Checked;
-        var counts = coverage.Values.Select(Checked).ToArray();
-        return new(counts.Sum(), account.HistoryDays * counts.Length,
-            Checked(coverage.GetValueOrDefault("exercise") ?? []), counts.Count(n => n == account.HistoryDays), counts.Length,
+        var days = account.GoogleHistory(today).Days;
+        int Checked(SyncRange[] ranges) => SyncRange.Progress(ranges, today, days).Checked;
+        var counts = coverage.Select(item => new MetricProgress(item.Key, Checked(item.Value)))
+            .OrderBy(metric => metric.Type, StringComparer.Ordinal).ToArray();
+        return new(counts.Sum(metric => metric.CheckedDays), days * counts.Length,
+            Checked(coverage.GetValueOrDefault("exercise") ?? []), counts.Count(metric => metric.CheckedDays == days), counts.Length, counts,
             owner == null ? null : googleBatches.GetValueOrDefault(owner));
     }
 
@@ -60,9 +75,8 @@ internal sealed partial class HealthAccounts(
     {
         if (!WorkoutSummary.IsId(id) || !account.Grant.Scopes.Contains(GoogleScopes.Activity)) return null;
         var today = Today(account.TimeZone);
-        var oldest = today.AddDays(1 - account.HistoryDays);
         foreach (var day in account.Days)
-            if (day.Date >= oldest && day.Date <= today && day.Workouts?.FirstOrDefault(w => w.Id == id) is { } workout)
+            if (day.Date <= today && day.Workouts?.FirstOrDefault(w => w.Id == id) is { } workout)
                 return (day.Date, workout);
         return null;
     }
@@ -127,7 +141,7 @@ internal sealed partial class HealthAccounts(
         using var client = http.CreateClient("endurain");
         var api = new EndurainClient(client);
         var today = Today(account.TimeZone);
-        var log = WorkoutLog.Build(account, today.AddDays(1 - account.HistoryDays), today);
+        var log = WorkoutLog.Build(account, today);
         if (log.Details.TryGetValue(id, out var session))
             return await api.ReadActivityAsync(connection, session, ct);
         // Existing links can still be opened before the first import after an upgrade.
@@ -178,12 +192,10 @@ internal sealed partial class HealthAccounts(
         var account = user == null ? null : store.ReadWithActivities(user.Owner);
         var zone = account?.TimeZone ?? "UTC";
         var today = Today(zone);
-        var historyDays = account?.HistoryDays ?? DefaultDays;
-        var oldest = today.AddDays(1 - historyDays);
-        var log = account == null ? null : WorkoutLog.Build(account, oldest, today);
+        var historyDays = account?.GoogleHistory(today).Days ?? DefaultDays;
+        var log = account == null ? null : WorkoutLog.Build(account, today);
         var days = log?.Days ?? [];
-        var calendarDays = account?.CalendarDays ?? historyDays;
-        var manualStart = today.AddDays(1 - (account?.ManualDays ?? historyDays));
+        var calendarDays = account?.CalendarDays(today) ?? historyDays;
         var exercise = account?.Coverage?.GetValueOrDefault("exercise")?.LastOrDefault();
         return new
         {
@@ -204,16 +216,17 @@ internal sealed partial class HealthAccounts(
             withingsRunning = account?.Withings != null && sync.Withings,
             endurainRunning = account?.Endurain != null && sync.Endurain,
             syncHistory = account?.SyncHistory ?? [],
+            syncRuns = Runs(account, sync),
             historyDays,
             calendarDays,
-            exerciseFrom = exercise?.Through >= oldest ? (exercise.From < oldest ? oldest : exercise.From) : (DateOnly?)null,
-            exerciseThrough = exercise?.Through >= oldest ? exercise.Through : (DateOnly?)null,
+            exerciseFrom = exercise?.From,
+            exerciseThrough = exercise?.Through,
             historyProgress = Progress(account, today, user?.Owner),
-            withings = WithingsView(account?.Withings, historyDays, today),
+            withings = WithingsView(account, today),
             layout = account?.Layout,
             endurainUrl = account?.Endurain?.BaseUrl,
             endurain = EndurainView(account, log, today),
-            androidDays = account?.AndroidDays?.Where(row => row.Date >= manualStart && row.Date <= today) ?? [],
+            androidDays = account?.AndroidDays?.Where(row => row.Date <= today) ?? [],
             today,
             timeZone = zone,
             days,
@@ -221,36 +234,41 @@ internal sealed partial class HealthAccounts(
         };
     }
 
-    internal async Task<string> LinkAsync(DashboardUser user, string zone, OpenIdConnectMessage message, CancellationToken ct)
+    internal async Task<string> LinkAsync(DashboardUser user, string zone, OpenIdConnectMessage message,
+        bool reconnect, CancellationToken ct)
     {
         var gate = Gate(user.Owner);
         await gate.WaitAsync(ct);
         try
         {
             var previous = store.ReadMetadata(user.Owner);
-            if (GoogleTokens.ReadScopes(message.Scope).Length == 0)
+            // A new browser requests only the standard scopes. Its sign-in is not a change
+            // to the server's grant, time zone or an import already using that grant.
+            if (!reconnect && previous != null)
             {
-                store.Delete(user.Owner);
-                return "no-scopes";
+                if (previous.Email != user.Email)
+                    store.SaveMetadata(user.Owner, previous with { Email = user.Email });
+                return "signed-in";
             }
+            if (GoogleTokens.ReadScopes(message.Scope).Length == 0)
+                return "no-scopes";
             var grant = tokens.FromSignIn(message, previous is { ReconnectRequired: false } ? previous.Grant : null);
             if (grant == null)
                 return "expired";
-            if (previous != null && previous.TimeZone == zone && RetainsCachedScopes(previous.Grant, grant))
+            if (previous != null && RetainsCachedScopes(previous.Grant, grant))
                 store.SaveMetadata(user.Owner, previous with
                 {
                     Grant = grant, Email = user.Email, ReconnectRequired = false, SyncError = null, SyncAction = null
                 });
             else
             {
-                var sameZone = previous?.TimeZone == zone;
-                var next = new HealthAccount(grant, user.Email, zone, [], SyncHistory: previous?.SyncHistory,
+                var next = new HealthAccount(grant, user.Email, previous?.TimeZone ?? zone, [], SyncHistory: previous?.SyncHistory,
                     Layout: previous?.Layout, AndroidDays: previous?.AndroidDays, ManualHistoryDays: previous?.ManualHistoryDays,
                     WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.WorkoutLinks : null,
-                    Endurain: previous?.Endurain, HistoryDays: previous?.HistoryDays ?? DefaultDays,
-                    Withings: sameZone ? previous?.Withings : previous?.Withings?.ResetHistory(), EndurainSync: previous?.EndurainSync,
-                    StepBoard: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.StepBoard : null);
-                if (sameZone) store.ResetGoogle(user.Owner, next);
+                    Endurain: previous?.Endurain, HistoryDays: previous?.HistoryDays ?? DefaultDays, HistoryFrom: previous?.HistoryFrom,
+                    Withings: previous?.Withings, EndurainSync: previous?.EndurainSync,
+                    StepBoard: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.StepBoard : null, SyncRuns: previous?.SyncRuns);
+                if (previous != null) store.ResetGoogle(user.Owner, next);
                 else store.Save(user.Owner, next);
             }
             return "connected";
@@ -269,16 +287,19 @@ internal sealed partial class HealthAccounts(
             if (readings != null)
             {
                 var today = Today(account.TimeZone);
-                var oldest = today.AddDays(1 - account.CalendarDays);
-                if (readings.Date < oldest || readings.Date > today) return false;
-                var entries = (account.AndroidDays ?? []).Where(row => row.Date != readings.Date &&
-                    row.Date >= today.AddDays(1 - account.ManualDays)).ToList();
+                if (readings.Date > today) return false;
+                var calendarDays = account.CalendarDays(today);
+                if (readings.Date < today.AddDays(1 - calendarDays))
+                {
+                    calendarDays = store.ReadWithActivities(owner)!.CalendarDays(today);
+                    if (readings.Date < today.AddDays(1 - calendarDays)) return false;
+                }
+                var entries = (account.AndroidDays ?? []).Where(row => row.Date != readings.Date).ToList();
                 var manualDays = account.ManualHistoryDays;
                 if (readings.Values.Count > 0)
                 {
                     entries.Add(readings);
-                    // An entry on an extended source date survives trimming or disconnecting that source.
-                    if (readings.Date < today.AddDays(1 - account.ManualDays)) manualDays = account.CalendarDays;
+                    if (readings.Date < account.GoogleHistory(today).From) manualDays = calendarDays;
                 }
                 account = account with { AndroidDays = entries, ManualHistoryDays = entries.Count == 0 ? null : manualDays };
             }
@@ -307,19 +328,23 @@ internal sealed partial class HealthAccounts(
         finally { gate.Release(); }
     }
 
-    internal async Task SyncAsync(string owner, bool scheduled, CancellationToken ct, SyncRequest? request = null)
+    internal async Task SyncAsync(string owner, bool scheduled, CancellationToken ct, SyncRequest? request = null, Guid? runId = null)
     {
-        // An explicit resume may span several bounded passes. Keep one quota across all of them.
+        // Keep one quota across passes. Never reapply a range change or clear workout coverage twice.
         using var quota = new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
         {
             TokenLimit = 100, TokensPerPeriod = 3, ReplenishmentPeriod = TimeSpan.FromSeconds(1),
             QueueLimit = 3, QueueProcessingOrder = QueueProcessingOrder.OldestFirst
         });
-        while (await SyncPassAsync(owner, scheduled, ct, request, quota))
+        while (await SyncPassAsync(owner, scheduled, ct, request, quota, runId))
+        {
             ct.ThrowIfCancellationRequested();
+            request = new(ResumeHistory: true);
+        }
     }
 
-    private async Task<bool> SyncPassAsync(string owner, bool scheduled, CancellationToken ct, SyncRequest? request, RateLimiter quota)
+    private async Task<bool> SyncPassAsync(string owner, bool scheduled, CancellationToken ct, SyncRequest? request,
+        RateLimiter quota, Guid? runId)
     {
         var gate = Gate(owner);
         await gate.WaitAsync(ct);
@@ -329,22 +354,28 @@ internal sealed partial class HealthAccounts(
             if (account == null || account.ReconnectRequired || !settings.Allows(account.Email))
                 return false;
             var now = clock.GetUtcNow();
-            if (scheduled && (settings.SyncMinutes == 0 || account.LastAttempt > now.AddMinutes(-settings.SyncMinutes)))
+            if (scheduled && (settings.SyncMinutes == 0 || Stopped(account, "google") ||
+                account.LastAttempt > now.AddMinutes(-settings.SyncMinutes)))
                 return false;
             var started = clock.GetTimestamp();
-            if (request is { ChangesHistory: true })
+            var today = Today(account.TimeZone);
+            var history = account.GoogleHistory(today);
+            if (account.HistoryFrom == null || request is { ChangesHistory: true })
             {
                 var coverage = account.Coverage?.ToDictionary();
-                if (request.RecheckWorkouts) coverage?.Remove("exercise");
+                if (request?.Range(today) is { } requested && (request.HistoryFrom != null || requested.From < history.From))
+                    history = requested;
+                if (coverage != null && request is { RestartHistory: true } or { RecheckWorkouts: true })
+                    foreach (var type in coverage.Keys)
+                        if (request.RestartHistory || type == "exercise") coverage[type] = history.Exclude(coverage[type]);
                 account = account with
                 {
-                    HistoryDays = Math.Max(account.HistoryDays, request.HistoryDays ?? DefaultDays),
+                    HistoryDays = history.Days, HistoryFrom = history.From,
                     Coverage = coverage
                 };
-                store.SaveMetadata(owner, account);
             }
-            var today = Today(account.TimeZone);
-            var history = new SyncRange(today.AddDays(1 - account.HistoryDays), today);
+            account = BeginRun(account, runId, "google", scheduled, request, history, request?.RecheckWorkouts == true);
+            store.SaveMetadata(owner, account);
             var previousChecks = Progress(account, today)?.Checked ?? 0;
             SyncRange? activeRange = null;
             var issues = new List<SyncIssue>();
@@ -414,20 +445,20 @@ internal sealed partial class HealthAccounts(
             foreach (var issue in issues)
                 logger.LogWarning("Health sync {Trigger} {Outcome}: {Operation}, HTTP {Status}, {Reason} ({DurationMs} ms, {Days} days, {Retries} retries)",
                     attempt.Trigger, outcome, issue.Operation, issue.Status, issue.Reason, attempt.DurationMs, windowDays, retries);
-            var oldest = Today(account.TimeZone).AddDays(1 - account.HistoryDays);
-            var manual = account.AndroidDays?.Where(row => row.Date >= today.AddDays(1 - account.ManualDays)).ToArray();
-            store.SaveChanges(owner, account with
+            store.SaveMetadata(owner, account with
             {
                 LastAttempt = clock.GetUtcNow(),
                 SyncHistory = [attempt, .. (account.SyncHistory ?? []).Take(HistoryLimit - 1)],
                 WorkoutLinks = account.WorkoutLinks is { Count: > 0 } && completed.Contains("exercise")
-                    ? LinksFor(account, store.ReadDays(owner, oldest, today)) : account.WorkoutLinks,
-                AndroidDays = manual, ManualHistoryDays = manual is { Length: > 0 } ? account.ManualHistoryDays : null
-            }, [], oldest);
-            return request?.ResumeHistory == true && paused && newChecks > 0 && issues.All(issue => issue.Reason == "INVALID_RESPONSE");
+                    ? LinksFor(account, store.ReadDays(owner, DateOnly.MinValue, today)) : account.WorkoutLinks
+            });
+            return !scheduled && paused && (newChecks > 0 || windowDays > 0) &&
+                issues.All(issue => issue.Reason == "INVALID_RESPONSE");
 
             void RecordFailure(GoogleHealthAccessException error)
             {
+                if (error.ErrorType != null)
+                    logger.LogWarning("Google Health {Operation} read failed: {ErrorType}", error.Operation, error.ErrorType);
                 failures.Add(error);
                 issues.Add(new(error.Operation, (int?)error.StatusCode, error.Reason, activeRange?.From, activeRange?.Through));
             }
@@ -445,7 +476,7 @@ internal sealed partial class HealthAccounts(
                 if (renewed) await RenewAsync();
                 // Calendar rows in older databases were also placeholders for failed reads.
                 // Verify once, then revisit only the overlap and uncovered stream/date pairs.
-                windowDays = account.Coverage == null ? 7 : 3;
+                windowDays = Math.Min(history.Days, account.Coverage == null ? 7 : 3);
                 var range = new SyncRange(today.AddDays(1 - windowDays.Value), today);
                 GoogleHistoryPlan? plan = null;
                 HashSet<string>? selected = null;
@@ -471,7 +502,7 @@ internal sealed partial class HealthAccounts(
                         {
                             plan = null;
                             selected = null;
-                            windowDays = account.Coverage == null ? 7 : 3;
+                            windowDays = Math.Min(history.Days, account.Coverage == null ? 7 : 3);
                             range = new(today.AddDays(1 - windowDays.Value), today);
                         }
                         continue;
@@ -480,16 +511,17 @@ internal sealed partial class HealthAccounts(
                     ct.ThrowIfCancellationRequested();
                     if (read.Completed > 0)
                     {
-                        completed.UnionWith(read.Succeeded);
-                        if (selected != null) historicalDates.UnionWith(read.Days.Select(day => day.Date));
                         var coverage = account.Coverage?.ToDictionary() ?? [];
                         foreach (var type in read.Requested)
                         {
                             var previous = coverage.GetValueOrDefault(type) ?? [];
-                            coverage[type] = read.Succeeded.Contains(type) ? range.Include(previous, history.From) : previous;
+                            coverage[type] = read.Succeeded.Contains(type) ? range.Include(previous) : previous;
                         }
-                        account = account with { Coverage = coverage };
-                        store.SaveChanges(owner, account, read.Days, history.From);
+                        var updated = account with { Coverage = coverage };
+                        store.SaveChanges(owner, updated, read.Days);
+                        account = updated;
+                        completed.UnionWith(read.Succeeded);
+                        if (selected != null) historicalDates.UnionWith(read.Days.Select(day => day.Date));
                     }
                     if (selected != null) plan!.Complete(range, selected, read);
                     foreach (var error in read.Denied)
@@ -558,8 +590,9 @@ internal sealed partial class HealthAccounts(
             : new HealthAccount(grant, account.Email, account.TimeZone, [], SyncHistory: account.SyncHistory,
                 Layout: account.Layout, AndroidDays: account.AndroidDays, ManualHistoryDays: account.ManualHistoryDays,
                 WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? account.WorkoutLinks : null,
-                Endurain: account.Endurain, HistoryDays: account.HistoryDays, Withings: account.Withings,
-                EndurainSync: account.EndurainSync, StepBoard: grant.Scopes.Contains(GoogleScopes.Activity) ? account.StepBoard : null);
+                Endurain: account.Endurain, HistoryDays: account.HistoryDays, HistoryFrom: account.HistoryFrom, Withings: account.Withings,
+                EndurainSync: account.EndurainSync, StepBoard: grant.Scopes.Contains(GoogleScopes.Activity) ? account.StepBoard : null,
+                SyncRuns: account.SyncRuns);
         // A rotated refresh token must survive even if the following data read fails.
         if (keepDays) store.SaveMetadata(owner, updated);
         else store.ResetGoogle(owner, updated);
@@ -567,52 +600,121 @@ internal sealed partial class HealthAccounts(
     }
 }
 
-internal readonly record struct SyncState(bool Google, bool Withings, bool Endurain)
+internal readonly record struct SyncState(Guid? GoogleId, Guid? WithingsId, Guid? EndurainId, Guid[]? Stopping)
 {
+    internal bool Google => GoogleId.HasValue;
+    internal bool Withings => WithingsId.HasValue;
+    internal bool Endurain => EndurainId.HasValue;
     internal bool Active => Google || Withings || Endurain;
+    internal bool Contains(Guid id) => GoogleId == id || WithingsId == id || EndurainId == id;
 }
 
 internal sealed class SyncWorker(HealthAccounts accounts, AccountStore store, DashboardSettings settings,
     IHostApplicationLifetime lifetime, ILogger<SyncWorker> logger) : BackgroundService
 {
-    private readonly ConcurrentDictionary<string, Lazy<Task>> running = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Lazy<Task>> withings = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Lazy<Task>> endurain = new(StringComparer.Ordinal);
+    private sealed class Job
+    {
+        internal readonly Guid Id = Guid.NewGuid();
+        internal readonly CancellationTokenSource Stop = new();
+        internal readonly Lazy<Task> Work;
 
-    internal SyncState State(string? owner) => owner == null ? default :
-        new(running.ContainsKey(owner), withings.ContainsKey(owner), endurain.ContainsKey(owner));
+        internal Job(Func<Job, Task> run) => Work = new(() => run(this));
+    }
+
+    private readonly ConcurrentDictionary<(string Owner, string Source), Job> jobs = new();
+
+    internal SyncState State(string? owner)
+    {
+        if (owner == null) return default;
+        var google = jobs.GetValueOrDefault((owner, "google"));
+        var withings = jobs.GetValueOrDefault((owner, "withings"));
+        var endurain = jobs.GetValueOrDefault((owner, "endurain"));
+        return new(google?.Id, withings?.Id, endurain?.Id, [.. new[] { google, withings, endurain }
+            .OfType<Job>().Where(job => job.Stop.IsCancellationRequested).Select(job => job.Id)]);
+    }
 
     internal bool IsRunning(string owner) => State(owner).Active;
 
-    internal Task? TryStartEndurain(string owner, int? historyDays)
+    internal bool Stop(string owner, StopSyncRequest request)
     {
-        var run = new Lazy<Task>(() => RunEndurainAsync(owner, false, false, historyDays));
-        return endurain.TryAdd(owner, run) ? run.Value : null;
+        if (!jobs.TryGetValue((owner, request.Source), out var job) || job.Id != request.Id) return false;
+        try { job.Stop.Cancel(); }
+        catch (ObjectDisposedException) { return false; }
+        return true;
     }
 
-    internal Task? TryStartWithings(string owner, int? historyDays)
+    private Task? Start(string owner, string source, bool scheduled, SourceSyncRequest? request = null,
+        bool recheck = false, bool join = true)
     {
-        var run = new Lazy<Task>(() => RunWithingsAsync(owner, false, historyDays));
-        return withings.TryAdd(owner, run) ? run.Value : null;
+        var key = (owner, source);
+        var candidate = new Job(RunAsync);
+        var job = jobs.GetOrAdd(key, candidate);
+        if (job != candidate)
+        {
+            candidate.Stop.Dispose();
+            if (!join) return null;
+        }
+        return job.Work.Value;
+
+        async Task RunAsync(Job current)
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping, current.Stop.Token);
+            string? outcome = null;
+            try
+            {
+                switch (source)
+                {
+                    case "google":
+                        await accounts.SyncAsync(owner, scheduled, cancel.Token, (SyncRequest?)request, current.Id);
+                        break;
+                    case "withings":
+                        await accounts.SyncWithingsAsync(owner, scheduled, cancel.Token, request, current.Id);
+                        break;
+                    case "endurain":
+                        await accounts.SyncEndurainAsync(owner, scheduled, recheck, cancel.Token, request, current.Id);
+                        break;
+                }
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                outcome = current.Stop.IsCancellationRequested ? "stopped" : "interrupted";
+            }
+            catch (Exception e)
+            {
+                outcome = "failed";
+                logger.LogWarning("{Source} sync failed: {ErrorType}", source, e.GetType().Name);
+            }
+            finally
+            {
+                try { await accounts.FinishRunAsync(owner, current.Id, outcome); }
+                catch (Exception e) { logger.LogWarning("Could not save {Source} sync result: {ErrorType}", source, e.GetType().Name); }
+                jobs.TryRemove(key, out _);
+                current.Stop.Dispose();
+            }
+        }
     }
+
+    internal Task? TryStartEndurain(string owner, SourceSyncRequest? request) =>
+        Start(owner, "endurain", false, request, join: false);
+
+    internal Task? TryStartWithings(string owner, SourceSyncRequest? request) =>
+        Start(owner, "withings", false, request, join: false);
 
     internal Task StartWithingsAsync(string owner, bool scheduled = false) =>
-        withings.GetOrAdd(owner, key => new Lazy<Task>(() => RunWithingsAsync(key, scheduled))).Value;
+        Start(owner, "withings", scheduled)!;
 
     internal Task StartEndurainAsync(string owner, bool scheduled = false, bool recheck = false) =>
-        endurain.GetOrAdd(owner, key => new Lazy<Task>(() => RunEndurainAsync(key, scheduled, recheck))).Value;
+        Start(owner, "endurain", scheduled, recheck: recheck)!;
 
     internal Task StartSyncAsync(string owner, bool scheduled = false) =>
-        Task.WhenAll(running.GetOrAdd(owner, key => new Lazy<Task>(() => RunGoogleAsync(key, scheduled))).Value,
+        Task.WhenAll(Start(owner, "google", scheduled)!,
             settings.WithingsConfigured ? StartWithingsAsync(owner, scheduled) : Task.CompletedTask,
             StartEndurainAsync(owner, scheduled));
 
     internal Task? TryStartHistory(string owner, SyncRequest request)
     {
-        var run = new Lazy<Task>(() => RunGoogleAsync(owner, false, request));
-        if (!running.TryAdd(owner, run)) return null;
-        var google = run.Value;
-        if (request.ResumeHistory) return google;
+        var google = Start(owner, "google", false, request, join: false);
+        if (google == null || request.ResumeHistory || request.RestartHistory) return google;
         var account = store.ReadMetadata(owner);
         var measurements = settings.WithingsConfigured && !request.RecheckWorkouts && account?.Withings is { HistoryDays: null }
             ? StartWithingsAsync(owner) : Task.CompletedTask;
@@ -621,38 +723,10 @@ internal sealed class SyncWorker(HealthAccounts accounts, AccountStore store, Da
         return Task.WhenAll(google, measurements, activities);
     }
 
-    private async Task RunGoogleAsync(string owner, bool scheduled, SyncRequest? request = null)
-    {
-        try { await accounts.SyncAsync(owner, scheduled, lifetime.ApplicationStopping, request); }
-        catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested) { }
-        catch (Exception e)
-        {
-            logger.LogWarning("Sync failed: {ErrorType}", e.GetType().Name);
-        }
-        finally { running.TryRemove(owner, out _); }
-    }
-
-    private async Task RunWithingsAsync(string owner, bool scheduled, int? historyDays = null)
-    {
-        try { await accounts.SyncWithingsAsync(owner, scheduled, lifetime.ApplicationStopping, historyDays); }
-        catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested) { }
-        catch (Exception e) { logger.LogWarning("Withings sync failed: {ErrorType}", e.GetType().Name); }
-        finally { withings.TryRemove(owner, out _); }
-    }
-
-    private async Task RunEndurainAsync(string owner, bool scheduled, bool recheck, int? historyDays = null)
-    {
-        try { await accounts.SyncEndurainAsync(owner, scheduled, recheck, lifetime.ApplicationStopping, historyDays); }
-        catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested) { }
-        catch (Exception e) { logger.LogWarning("Endurain sync failed: {ErrorType}", e.GetType().Name); }
-        finally { endurain.TryRemove(owner, out _); }
-    }
-
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         await base.StopAsync(cancellationToken);
-        await Task.WhenAll(running.Values.Concat(withings.Values).Concat(endurain.Values)
-            .Select(run => run.Value)).WaitAsync(cancellationToken);
+        await Task.WhenAll(jobs.Values.Select(job => job.Work.Value)).WaitAsync(cancellationToken);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

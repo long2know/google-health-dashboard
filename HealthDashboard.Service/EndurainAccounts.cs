@@ -9,7 +9,8 @@ internal sealed partial class HealthAccounts
     {
         if (account?.Endurain == null) return null;
         var sync = account.EndurainSync;
-        var range = SyncRange.Progress(sync?.Coverage, today, account.EndurainDays);
+        var historyDays = account.EndurainHistoryRange(today).Days;
+        var range = SyncRange.Progress(sync?.Coverage, today, historyDays);
         return new
         {
             lastSyncedAt = sync?.LastSyncedAt,
@@ -18,7 +19,7 @@ internal sealed partial class HealthAccounts
             through = range.Through,
             checkedDays = range.Checked,
             pending = sync?.HasMore ?? false,
-            historyDays = account.EndurainDays,
+            historyDays,
             followsGoogle = sync?.HistoryDays == null,
             imported = log?.Details.Count,
             matched = log?.Matched
@@ -27,7 +28,8 @@ internal sealed partial class HealthAccounts
 
     internal bool CanSyncEndurain(string owner) => store.ReadMetadata(owner)?.Endurain != null;
 
-    internal async Task SyncEndurainAsync(string owner, bool scheduled, bool recheck, CancellationToken ct, int? historyDays = null)
+    internal async Task SyncEndurainAsync(string owner, bool scheduled, bool recheck, CancellationToken ct,
+        SourceSyncRequest? request = null, Guid? runId = null)
     {
         var gate = Gate(owner);
         await gate.WaitAsync(ct);
@@ -37,15 +39,21 @@ internal sealed partial class HealthAccounts
             if (account?.Endurain is not { } connection || !settings.Allows(account.Email)) return;
             var now = clock.GetUtcNow();
             var source = account.EndurainSync ?? new EndurainHistory(Guid.NewGuid(), []);
-            if (scheduled && (settings.SyncMinutes == 0 || source.LastAttempt > now.AddMinutes(-settings.SyncMinutes))) return;
+            if (scheduled && (settings.SyncMinutes == 0 || Stopped(account, "endurain") ||
+                source.LastAttempt > now.AddMinutes(-settings.SyncMinutes))) return;
             // Older cursors won't return unchanged activities whose saved summaries omitted the peak.
-            if (recheck || !source.IncludesMaxBpm) source = source.Restart();
-            if (historyDays is { } requested) source = source with { HistoryDays = requested == 0 ? null : requested };
+            if (recheck || request?.RestartHistory == true || !source.IncludesMaxBpm) source = source.Restart();
+            var today = Today(account.TimeZone);
+            if (request?.ChangesRange == true || source is { HistoryDays: not null, HistoryFrom: null })
+            {
+                var selected = request?.ChangesRange == true ? request.Range(today) : account.EndurainHistoryRange(today);
+                source = source with { HistoryDays = selected?.Days, HistoryFrom = selected?.From };
+            }
             account = account with { EndurainSync = source };
+            var history = account.EndurainHistoryRange(today);
+            account = BeginRun(account, runId, "endurain", scheduled, request, history, recheck);
             store.SaveMetadata(owner, account);
             var start = clock.GetTimestamp();
-            var today = Today(account.TimeZone);
-            var history = new SyncRange(today.AddDays(1 - account.EndurainDays), today);
             var zone = TimeZoneInfo.FindSystemTimeZoneById(account.TimeZone);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(settings.SyncTimeoutSeconds));
@@ -82,30 +90,31 @@ internal sealed partial class HealthAccounts
                     if (!cursors.Add(page.Cursor)) throw new InvalidDataException();
                     var snapshot = initial ? history.From : source.RebuildingFrom;
                     var first = snapshot ?? source.Coverage.FirstOrDefault()?.From ?? history.From;
-                    if (first < history.From) first = history.From;
                     var next = source with
                     {
                         Cursor = page.Cursor, HasMore = page.HasMore, RebuildingFrom = page.HasMore ? snapshot : null,
                         Coverage = page.HasMore ? source.Coverage : [new(first, today)]
                     };
                     // A failed transaction must not advance the cursor in the error-status write below.
-                    store.SaveActivities(owner, account! with { EndurainSync = next }, history.From,
+                    store.SaveActivities(owner, account! with { EndurainSync = next },
                         page.Changes, initial, snapshot != null && !page.HasMore);
                     source = next;
                     pages++;
                     if (!page.HasMore || pages >= 80 || NearDeadline()) break;
                 }
-                // Older servers only offer date windows. A cursor also needs a bounded backfill if retention grows.
-                var range = source.UseList ? new SyncRange(today.AddDays(source.Coverage.Length == 0 ? -27 : -6), today)
+                // Older servers only offer date windows. A cursor also needs a bounded backfill for an earlier start.
+                var recent = Math.Min(history.Days, source.Coverage.Length == 0 ? 28 : 7);
+                var range = source.UseList && request?.ResumeHistory != true ? new SyncRange(today.AddDays(1 - recent), today)
+                    : source.UseList ? history.LatestGap(source.Coverage, 28)
                     : source.HasMore ? null : history.LatestGap(source.Coverage, 28);
                 while (range != null && pages < 80 && !NearDeadline())
                 {
                     var sessions = await FetchAsync(token => api.ReadHistoryAsync(connection, range.From, range.Through, zone, token));
                     if (!Current()) return;
-                    var coverage = range.Include(source.Coverage, history.From);
+                    var coverage = range.Include(source.Coverage);
                     var gap = history.LatestGap(coverage, 28);
                     var next = source with { Coverage = coverage, HasMore = gap != null };
-                    store.SaveActivities(owner, account! with { EndurainSync = next }, history.From,
+                    store.SaveActivities(owner, account! with { EndurainSync = next },
                         sessions.ToDictionary(s => s.Id, s => (EndurainSession?)s), true, true, range);
                     source = next;
                     range = gap;

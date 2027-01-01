@@ -32,13 +32,36 @@ internal sealed record HealthAccount(
     WithingsPending? PendingWithings = null,
     EndurainHistory? EndurainSync = null,
     StepMembership? StepBoard = null,
-    int? ManualHistoryDays = null)
+    int? ManualHistoryDays = null,
+    DateOnly? HistoryFrom = null,
+    IReadOnlyList<SyncRun>? SyncRuns = null)
 {
     internal IReadOnlyList<EndurainSession> ImportedActivities { get; init; } = [];
-    internal int WithingsDays => Withings?.HistoryDays ?? HistoryDays;
-    internal int EndurainDays => EndurainSync?.HistoryDays ?? HistoryDays;
-    internal int ManualDays => Math.Max(HistoryDays, ManualHistoryDays ?? 0);
-    internal int CalendarDays => Math.Max(ManualDays, Math.Max(WithingsDays, EndurainDays));
+
+    internal SyncRange GoogleHistory(DateOnly today)
+    {
+        if (HistoryFrom is { } from) return new(from, today);
+        // Older accounts only stored a day count. Preserve any earlier coverage on upgrade.
+        var start = today.AddDays(1 - HistoryDays);
+        foreach (var ranges in Coverage?.Values ?? [])
+            if (ranges.Length > 0 && ranges[0].From < start) start = ranges[0].From;
+        return new(start, today);
+    }
+
+    internal SyncRange WithingsHistory(DateOnly today) => Withings?.HistoryDays is int days
+        ? new(Withings.HistoryFrom ?? today.AddDays(1 - days), today) : GoogleHistory(today);
+
+    internal SyncRange EndurainHistoryRange(DateOnly today) => EndurainSync?.HistoryDays is int days
+        ? new(EndurainSync.HistoryFrom ?? today.AddDays(1 - days), today) : GoogleHistory(today);
+
+    internal int CalendarDays(DateOnly today)
+    {
+        var span = Math.Max(GoogleHistory(today).Days, ManualHistoryDays ?? 0);
+        span = Math.Max(span, Math.Max(WithingsHistory(today).Days, EndurainHistoryRange(today).Days));
+        var earliest = Days.Select(day => day.Date).Concat(ImportedActivities.Select(session => session.Date))
+            .Concat((AndroidDays ?? []).Select(entry => entry.Date)).DefaultIfEmpty(today).Min();
+        return Math.Max(span, today.DayNumber - earliest.DayNumber + 1);
+    }
 }
 
 internal sealed partial class AccountStore
@@ -213,18 +236,18 @@ internal sealed partial class AccountStore
     }
 
     internal void Save(string owner, HealthAccount account) =>
-        Save(owner, account, account.Days, DateOnly.MinValue, replace: true);
+        Save(owner, account, account.Days, replace: true);
 
     internal void ResetGoogle(string owner, HealthAccount account) =>
-        Save(owner, account, [], DateOnly.MinValue, replace: true, keepWithings: true);
+        Save(owner, account, [], replace: true, keepWithings: true);
 
     internal void SaveMetadata(string owner, HealthAccount account) =>
-        Save(owner, account, [], DateOnly.MinValue, replace: false);
+        Save(owner, account, [], replace: false);
 
-    internal void SaveChanges(string owner, HealthAccount account, IReadOnlyList<HealthDay> changedDays, DateOnly oldest) =>
-        Save(owner, account, changedDays, oldest, replace: false);
+    internal void SaveChanges(string owner, HealthAccount account, IReadOnlyList<HealthDay> changedDays) =>
+        Save(owner, account, changedDays, replace: false);
 
-    private void Save(string owner, HealthAccount account, IReadOnlyList<HealthDay> changedDays, DateOnly oldest, bool replace,
+    private void Save(string owner, HealthAccount account, IReadOnlyList<HealthDay> changedDays, bool replace,
         Action<SqliteTransaction, AesGcm>? saveSource = null, bool keepWithings = false)
     {
         using var db = Open();
@@ -234,7 +257,7 @@ internal sealed partial class AccountStore
         var legacy = WriteMetadata(transaction, owner, aes, identity, account);
         var days = new Dictionary<int, HealthDay>();
         foreach (var day in replace ? changedDays : legacy.Concat(changedDays))
-            if (day.Date >= oldest) days[day.Date.DayNumber] = day.Withings == null ? day : day with { Withings = null };
+            days[day.Date.DayNumber] = day.Withings == null ? day : day with { Withings = null };
 
         if (replace)
         {
@@ -246,14 +269,8 @@ internal sealed partial class AccountStore
             if (!keepWithings)
             {
                 var measurements = account.Days.Where(day => day.Withings != null).ToDictionary(day => day.Date.DayNumber, day => day.Withings!);
-                WriteMeasurements(transaction, owner, aes, measurements, new(DateOnly.MinValue, DateOnly.MaxValue), DateOnly.MinValue);
+                WriteMeasurements(transaction, owner, aes, measurements, new(DateOnly.MinValue, DateOnly.MaxValue));
             }
-        }
-        else if (oldest != DateOnly.MinValue)
-        {
-            using var prune = Command(transaction, owner, "DELETE FROM account_days WHERE owner = $owner AND day < $oldest");
-            prune.Parameters.AddWithValue("$oldest", oldest.DayNumber);
-            prune.ExecuteNonQuery();
         }
         if (days.Count > 0) WriteDays(transaction, owner, aes, identity, days);
         saveSource?.Invoke(transaction, aes);

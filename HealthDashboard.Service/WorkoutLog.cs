@@ -2,16 +2,11 @@ namespace HealthDashboard;
 
 internal sealed record WorkoutLog(HealthDay[] Days, Dictionary<string, EndurainSession> Details, int Matched)
 {
-    internal static WorkoutLog Build(HealthAccount account, DateOnly oldest, DateOnly today)
+    internal static WorkoutLog Build(HealthAccount account, DateOnly today)
     {
-        var firstScale = today.AddDays(1 - account.WithingsDays);
-        var days = account.Days.Where(day => day.Date <= today &&
-            (day.Date >= oldest || day.Date >= firstScale && day.Withings != null))
-            .Select(day => day.Date < oldest ? new HealthDay(day.Date) { Withings = day.Withings }
-                : day.Date < firstScale && day.Withings != null ? day with { Withings = null } : day).ToArray();
+        var days = account.Days.Where(day => day.Date <= today).ToArray();
         if (account.Endurain is not { } connection || account.EndurainSync == null) return new(days, [], 0);
-        var firstActivity = today.AddDays(1 - account.EndurainDays);
-        var source = account.ImportedActivities.Where(s => s.Date >= firstActivity && s.Date <= today).ToDictionary(s => s.Id);
+        var source = account.ImportedActivities.Where(s => s.Date <= today).ToDictionary(s => s.Id);
         var details = new Dictionary<string, EndurainSession>(StringComparer.Ordinal);
         var claims = new Dictionary<string, (EndurainSession Session, string Method)>(StringComparer.Ordinal);
         var claimed = new HashSet<Guid>();

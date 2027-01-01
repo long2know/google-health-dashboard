@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  connectionState, datesEndingOn, historyPercent, reading, segments, seriesFor, syncLabel, trendAxis, weeklyRate,
+  connectionState, datesEndingOn, historyPercent, importStatus, reading, segments, seriesFor, syncLabel, trendAxis, weeklyRate,
   type Dashboard, type Day, type HealthData,
 } from '../src/health.ts';
 import { mileMeters } from '../src/workoutFormat.ts';
@@ -58,6 +58,17 @@ test('small history increments are visible without rounding an outstanding check
   assert.equal(historyPercent(progress), 21.1);
   assert.equal(historyPercent({ ...progress, checked: 24819 }), 99.9);
   assert.equal(historyPercent({ ...progress, checked: 24820 }), 100);
+});
+
+test('completed passes and completed history have distinct statuses even when all workouts are checked', () => {
+  const historyProgress = { checked: 7970, total: 62050, workoutDays: 1825, completeStreams: 2, streams: 34 };
+  const synced = { ...dashboard, lastSyncedAt: '2024-03-02T01:00:00Z', historyProgress };
+  assert.equal(syncLabel(synced), 'History paused · 12.8%');
+  assert.match(syncLabel({ ...synced, syncError: 'Retry' }), /needs attention/);
+  assert.match(syncLabel({ ...synced, historyProgress: { ...historyProgress, checked: 62050, completeStreams: 34 } }), /History complete/);
+  assert.equal(importStatus(true, true, 62050, 62050), 'Running');
+  assert.equal(importStatus(false, true, 62050, 62050), 'Needs attention');
+  assert.equal(importStatus(false, false, 0, 0), 'Not started');
 });
 
 test('calendar windows include leap days and cross DST without skipping dates', () => {

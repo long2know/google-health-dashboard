@@ -1,13 +1,18 @@
 namespace HealthDashboard;
 
-internal sealed record SourceSyncRequest(int? HistoryDays = null)
+internal record SourceSyncRequest(int? HistoryDays = null, DateOnly? HistoryFrom = null, bool RestartHistory = false,
+    bool ResumeHistory = false)
 {
-    internal bool Valid => HistoryDays is null or 0 or (>= HealthAccounts.DefaultDays and <= HealthAccounts.MaxDays);
+    internal bool ChangesRange => HistoryDays != null || HistoryFrom != null;
+
+    internal SyncRange? Range(DateOnly today) => HistoryFrom is { } from ? new(from, today)
+        : HistoryDays is > 0 ? new(today.AddDays(1 - HistoryDays.Value), today) : null;
 }
 
-internal sealed record SyncRequest(int? HistoryDays = null, bool RecheckWorkouts = false, bool ResumeHistory = false)
+internal sealed record SyncRequest(int? HistoryDays = null, bool RecheckWorkouts = false, bool ResumeHistory = false,
+    DateOnly? HistoryFrom = null, bool RestartHistory = false) : SourceSyncRequest(HistoryDays, HistoryFrom, RestartHistory, ResumeHistory)
 {
-    internal bool ChangesHistory => HistoryDays != null || RecheckWorkouts;
+    internal bool ChangesHistory => ChangesRange || RecheckWorkouts || RestartHistory;
 }
 
 // Closed intervals of calendar dates, including successful reads with no data.
@@ -30,15 +35,31 @@ internal sealed record SyncRange(DateOnly From, DateOnly Through)
         return result;
     }
 
-    internal SyncRange[] Include(IEnumerable<SyncRange> previous, DateOnly oldest)
+    internal SyncRange[] Include(IEnumerable<SyncRange> previous)
     {
         var result = new List<SyncRange>();
-        foreach (var range in previous.Append(this).Where(r => r.Through >= oldest).OrderBy(r => r.From))
+        foreach (var range in previous.Append(this).OrderBy(r => r.From))
         {
             if (result.Count == 0 || result[^1].Through.AddDays(1) < range.From)
-                result.Add(range.From < oldest ? range with { From = oldest } : range);
+                result.Add(range);
             else if (range.Through > result[^1].Through)
                 result[^1] = result[^1] with { Through = range.Through };
+        }
+        return [.. result];
+    }
+
+    // Re-sync invalidates checks, not readings. Keep checks outside the requested interval.
+    internal SyncRange[] Exclude(IEnumerable<SyncRange> previous)
+    {
+        var result = new List<SyncRange>();
+        foreach (var range in previous)
+        {
+            if (range.Through < From || range.From > Through) result.Add(range);
+            else
+            {
+                if (range.From < From) result.Add(new(range.From, From.AddDays(-1)));
+                if (range.Through > Through) result.Add(new(Through.AddDays(1), range.Through));
+            }
         }
         return [.. result];
     }

@@ -3,11 +3,12 @@ using System.Text.Json;
 
 namespace HealthDashboard;
 
-internal sealed class GoogleHealthAccessException(HttpStatusCode? status, string operation, string reason)
+internal sealed class GoogleHealthAccessException(HttpStatusCode? status, string operation, string reason, string? errorType = null)
     : HttpRequestException($"Google Health {operation}: {reason}.", null, status)
 {
     internal string Operation { get; } = operation;
     internal string Reason { get; } = reason;
+    internal string? ErrorType { get; } = errorType;
     internal bool Global => Reason is "SERVICE_DISABLED" or "ACCOUNT_NOT_LINKED" or "DISALLOWED_OAUTH_SCOPES"
         or "API_PRIVATE_PREVIEW_ACCESS_DENIED" or "RATE_LIMIT_EXCEEDED";
 
@@ -32,6 +33,7 @@ internal sealed class GoogleHealthAccessException(HttpStatusCode? status, string
         "NETWORK_ERROR" or "HTTP_ERROR" => "Google Health was temporarily unavailable. Previously synced readings were kept.",
         "UNAVAILABLE_STREAM" => "Google did not accept this data request. Other supported metrics can still sync.",
         "INVALID_RESPONSE" => "This metric returned an unexpected format. Check Sync history and try again later.",
+        "READ_FAILED" => "This metric could not be processed. Its saved readings were kept. Check the server log for the error type.",
         _ => "Check that the same personal account is active in the Google Health mobile app and that Google Health API is enabled for this OAuth client."
     };
 

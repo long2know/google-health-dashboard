@@ -74,6 +74,8 @@ function App() {
   const [profileVersion, setProfileVersion] = useState(0);
   const [statusUpdate, setStatusUpdate] = useState<Awaited<ReturnType<typeof api.syncStatus>>>();
   const progress = statusUpdate?.historyProgress ?? null;
+  const watchHistory = dialog.open && dialog.panel === 'history' && !!dashboard?.signedIn;
+  const latestRun = dashboard?.syncRuns?.[0]?.id;
 
   useEffect(() => {
     initial.then(result => {
@@ -83,7 +85,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!dashboard?.syncRunning) return;
+    if (!dashboard?.syncRunning && !watchHistory) return;
     const controller = new AbortController();
     let timer: number;
     let failures = 0;
@@ -91,8 +93,9 @@ function App() {
       try {
         const status = await api.syncStatus(controller.signal);
         if (controller.signal.aborted) return;
-        setStatusUpdate(status);
-        if (!status.syncRunning || !!dashboard?.googleRunning !== !!status.googleRunning ||
+        if (status.syncRunning) setStatusUpdate(status);
+        if (!!dashboard?.syncRunning !== status.syncRunning || latestRun !== status.syncRuns?.[0]?.id ||
+            !!dashboard?.googleRunning !== !!status.googleRunning ||
             !!dashboard?.withingsRunning !== !!status.withingsRunning ||
             !!dashboard?.endurainRunning !== !!status.endurainRunning) {
           const next = await api.dashboard();
@@ -100,18 +103,19 @@ function App() {
             setDashboard(next);
             setError(error => error === waitingForServer ? null : error);
           }
-          if (!next.syncRunning) return;
+          if (!next.syncRunning && !watchHistory) return;
         }
         failures = 0;
       } catch {
         if (controller.signal.aborted) return;
         if (++failures === 3) setError(waitingForServer);
       }
-      if (!controller.signal.aborted) timer = window.setTimeout(check, failures ? 6000 : 2500);
+      if (!controller.signal.aborted) timer = window.setTimeout(check, failures ? 6000 : dashboard?.syncRunning ? 2500 : 10000);
     }
-    timer = window.setTimeout(check, 1000);
+    timer = window.setTimeout(check, dashboard?.syncRunning ? 1000 : 10000);
     return () => { controller.abort(); window.clearTimeout(timer); setStatusUpdate(undefined); };
-  }, [dashboard?.syncRunning, dashboard?.googleRunning, dashboard?.withingsRunning, dashboard?.endurainRunning, dashboard?.userName]);
+  }, [dashboard?.syncRunning, dashboard?.googleRunning, dashboard?.withingsRunning, dashboard?.endurainRunning,
+    dashboard?.userName, watchHistory, latestRun]);
 
   function openPanel(panel: Panel) {
     setDialog({ panel, open: true });
@@ -185,7 +189,7 @@ function App() {
         return;
       }
       if (action === 'withings' || action === 'endurain') {
-        setDashboard(action === 'withings' ? await api.syncWithings(options?.historyDays) : await api.syncEndurain(options?.historyDays));
+        setDashboard(action === 'withings' ? await api.syncWithings(options) : await api.syncEndurain(options));
         return;
       }
       setDashboard(action === 'sync' ? await api.sync(options) : await api.disconnect());
@@ -351,7 +355,12 @@ function App() {
         <ConnectionPanel {...dialog} dashboard={dashboard} api={api} close={closePanel}
           progress={progress} sync={options => run('sync', options)} busy={!!busy} syncError={error}
           withingsProgress={statusUpdate?.withings ?? undefined} endurainProgress={statusUpdate?.endurain}
-          syncSource={(source, historyDays) => run(source, { historyDays })}
+          syncSource={(source, range) => run(source, range)}
+          runs={statusUpdate?.syncRuns ?? dashboard.syncRuns ?? []}
+          stop={job => api.stopSync(job).then(next => {
+            setStatusUpdate(undefined);
+            setDashboard(next);
+          }).catch(cause => setError(errorText(cause)))}
           disconnect={() => run('disconnect')} deleting={busy === 'disconnect'} deleteError={deleteError} />
       )}
     </FluentProvider>

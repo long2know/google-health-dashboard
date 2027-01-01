@@ -128,6 +128,15 @@ internal static class Program
             var user = DashboardUser.From(context.User, settings);
             return accounts.SyncStatus(user?.Owner, worker.State(user?.Owner));
         });
+        app.MapPost("/api/sync/stop", IResult (HttpContext context, SyncWorker worker, HealthAccounts accounts, StopSyncRequest request) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            if (user == null) return SignInRequired();
+            if (request.Source is not ("google" or "withings" or "endurain") || request.Id == Guid.Empty)
+                return Results.BadRequest(new { error = "Choose a running sync." });
+            worker.Stop(user.Owner, request);
+            return Results.Json(accounts.View(user, sync: worker.State(user.Owner)));
+        });
         app.MapPost("/api/google/connect", GoogleSignIn.Start);
         WithingsEndpoints.Map(app, settings);
         StepLeaderboard.Map(app, settings);
@@ -156,11 +165,11 @@ internal static class Program
         {
             var user = DashboardUser.From(context.User, settings);
             if (user == null) return SignInRequired();
-            if (options is { Valid: false })
-                return Results.BadRequest(new { error = "Match Google Health or choose 90–7,300 days." });
+            if (!accounts.ValidImport(user.Owner, options))
+                return Results.BadRequest(new { error = "Match Google Health or choose an import start between Jan 1, 1970 and today." });
             if (!accounts.CanSyncEndurain(user.Owner))
                 return Results.Conflict(new { error = "Connect Endurain in Profile first." });
-            var task = worker.TryStartEndurain(user.Owner, options?.HistoryDays);
+            var task = worker.TryStartEndurain(user.Owner, options);
             if (task == null)
                 return Results.Conflict(new { error = "Endurain is already syncing. Change the range after it finishes." });
             var pending = !task.IsCompleted;
@@ -217,10 +226,10 @@ internal static class Program
             var user = DashboardUser.From(context.User, settings);
             if (user == null)
                 return SignInRequired();
-            if (request?.HistoryDays is < HealthAccounts.DefaultDays or > HealthAccounts.MaxDays)
-                return Results.BadRequest(new { error = $"Choose between {HealthAccounts.DefaultDays} and {HealthAccounts.MaxDays} days." });
-            if (request is { ResumeHistory: true, ChangesHistory: true })
-                return Results.BadRequest(new { error = "Resume history separately from extending it or rechecking workouts." });
+            if (!accounts.ValidImport(user.Owner, request))
+                return Results.BadRequest(new { error = "Choose an import start between Jan 1, 1970 and today." });
+            if (request is { ResumeHistory: true, ChangesHistory: true } or { RestartHistory: true, RecheckWorkouts: true })
+                return Results.BadRequest(new { error = "Choose one history action at a time." });
             var run = request is { ChangesHistory: true } or { ResumeHistory: true }
                 ? worker.TryStartHistory(user.Owner, request) : worker.StartSyncAsync(user.Owner);
             if (run == null)

@@ -330,6 +330,31 @@ public sealed partial class SignInTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ReturningSignInKeepsTheSavedZoneAndPermissionsUntilExplicitReconnect()
+    {
+        google.IncludeActivity = google.IncludeLocation = true;
+        Assert.Equal("?connection=connected", await SignIn("alice", "America/Los_Angeles"));
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        store.SaveMetadata(owner, store.ReadMetadata(owner)! with
+        {
+            ReconnectRequired = true, SyncAction = "reconnect", SyncError = "Access expired."
+        });
+        await Send("api/logout", HttpMethod.Post);
+        google.IncludeLocation = false;
+        Assert.Equal("?connection=signed-in", await SignIn("alice"));
+        var returning = await Dashboard();
+        Assert.True(returning.GetProperty("reconnectRequired").GetBoolean());
+        Assert.Contains("location", returning.GetProperty("grants").Deserialize<string[]>()!);
+        Assert.Equal("America/Los_Angeles", returning.GetProperty("timeZone").GetString());
+
+        Assert.Equal("?connection=connected", await SignIn("alice", "America/Los_Angeles"));
+        var changed = await Dashboard();
+        Assert.False(changed.GetProperty("reconnectRequired").GetBoolean());
+        Assert.DoesNotContain("location", changed.GetProperty("grants").Deserialize<string[]>()!);
+    }
+
+    [Fact]
     public async Task OptionalPermissionsAreExplicitAndCannotRequestArbitraryGoogleScopes()
     {
         using var form = new FormUrlEncodedContent([
@@ -820,9 +845,10 @@ public sealed partial class SignInTests : IAsyncLifetime
         }
     }
 
-    private async Task<string> SignIn(string account)
+    private async Task<string> SignIn(string account, string timeZone = "UTC")
     {
-        var challenge = await Send("api/google/connect", HttpMethod.Post);
+        var challenge = await Send("api/google/connect", HttpMethod.Post,
+            content: new FormUrlEncodedContent([new("timeZone", timeZone)]));
         Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
         var values = QueryHelpers.ParseQuery(challenge.Headers.Location!.Query);
         Assert.Equal(Callback, values["redirect_uri"].ToString());

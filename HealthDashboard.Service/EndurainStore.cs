@@ -7,10 +7,10 @@ namespace HealthDashboard;
 internal sealed record EndurainHistory(Guid ConnectionId, SyncRange[] Coverage,
     DateTimeOffset? LastAttempt = null, DateTimeOffset? LastSyncedAt = null, string? Error = null,
     string? Cursor = null, bool UseList = false, DateOnly? RebuildingFrom = null, bool HasMore = false,
-    int? HistoryDays = null, bool IncludesMaxBpm = false)
+    int? HistoryDays = null, bool IncludesMaxBpm = false, DateOnly? HistoryFrom = null)
 {
     internal EndurainHistory Restart() => new(ConnectionId, [], LastSyncedAt: LastSyncedAt,
-        HistoryDays: HistoryDays, IncludesMaxBpm: true);
+        HistoryDays: HistoryDays, IncludesMaxBpm: true, HistoryFrom: HistoryFrom);
 }
 
 internal sealed partial class AccountStore
@@ -41,20 +41,17 @@ internal sealed partial class AccountStore
     }
 
     internal void ReplaceEndurain(string owner, HealthAccount account) =>
-        Save(owner, account, [], DateOnly.MinValue, false, (transaction, _) =>
+        Save(owner, account, [], false, (transaction, _) =>
         {
             using var remove = Command(transaction, owner, "DELETE FROM endurain_activities WHERE owner=$owner");
             remove.ExecuteNonQuery();
         });
 
-    internal void SaveActivities(string owner, HealthAccount account, DateOnly oldest,
+    internal void SaveActivities(string owner, HealthAccount account,
         IReadOnlyDictionary<Guid, EndurainSession?> changes, bool beginSnapshot, bool finishSnapshot, SyncRange? range = null) =>
-        Save(owner, account, [], DateOnly.MinValue, false, (transaction, aes) =>
+        Save(owner, account, [], false, (transaction, aes) =>
         {
             var connectionId = account.EndurainSync!.ConnectionId;
-            using var prune = Command(transaction, owner, "DELETE FROM endurain_activities WHERE owner=$owner AND day < $oldest");
-            prune.Parameters.AddWithValue("$oldest", oldest.DayNumber);
-            prune.ExecuteNonQuery();
             // A fresh cursor walks the whole inventory. Don't infer deletions until the final page.
             if (beginSnapshot) Mark("UPDATE endurain_activities SET seen=0 WHERE owner=$owner");
             using var remove = Command(transaction, owner, "DELETE FROM endurain_activities WHERE owner=$owner AND activity=$id");
@@ -69,7 +66,7 @@ internal sealed partial class AccountStore
             foreach (var (id, session) in changes)
             {
                 var key = ActivityKey(connectionId, id);
-                if (session == null || session.Date < oldest)
+                if (session == null)
                 {
                     deleteKey.Value = key;
                     remove.ExecuteNonQuery();

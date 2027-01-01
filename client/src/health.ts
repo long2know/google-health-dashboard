@@ -259,7 +259,35 @@ export interface HistoryProgress {
   workoutDays: number;
   completeStreams: number;
   streams: number;
+  metrics?: { type: string; checkedDays: number }[];
   current?: { from: string; through: string; streams: string[] } | null;
+}
+
+export type SyncSource = 'google' | 'withings' | 'endurain';
+
+export interface SyncRun {
+  id: string;
+  source: SyncSource;
+  action: 'scheduled' | 'sync' | 'resume' | 'restart' | 'workouts' | 'import';
+  from: string;
+  through: string;
+  startedAt: string;
+  finishedAt?: string | null;
+  checked?: number | null;
+  total?: number | null;
+  outcome: 'running' | 'stopping' | 'stopped' | 'interrupted' | 'complete' | 'paused' | 'failed';
+  reason?: string | null;
+}
+
+export function importStatus(running: boolean | undefined, error: boolean, checked: number, total: number,
+  started = false, run?: SyncRun) {
+  if (run?.outcome === 'stopping') return 'Stopping';
+  if (running) return 'Running';
+  if (run?.outcome === 'stopped') return 'Stopped';
+  if (run?.outcome === 'interrupted') return 'Interrupted';
+  if (error || run?.outcome === 'failed') return 'Needs attention';
+  if (total > 0 && checked >= total) return 'Complete';
+  return checked || started ? 'Paused' : 'Not started';
 }
 
 export function historyPercent(progress: HistoryProgress) {
@@ -322,6 +350,7 @@ export interface Dashboard extends HealthData {
   endurainRunning?: boolean;
   historyProgress?: HistoryProgress | null;
   syncHistory?: SyncAttempt[];
+  syncRuns?: SyncRun[];
 }
 
 export function connectionState(dashboard: Dashboard) {
@@ -489,15 +518,22 @@ export function syncLabel(dashboard: Dashboard): string {
     return providers.length ? `Syncing ${providers.join(' and ')}…` : 'Finishing sync…';
   }
   if (dashboard.syncRunning) return lastSyncedAt ? 'Syncing · Showing saved readings' : 'Syncing your Google Health data…';
+  const progress = dashboard.historyProgress;
+  const run = dashboard.syncRuns?.find(item => item.source === 'google');
+  if (run?.outcome === 'stopped') return 'Google sync stopped · Resume in Sync history';
+  if (run?.outcome === 'interrupted') return 'Google sync interrupted · See Sync history';
+  if (progress && progress.checked < progress.total) {
+    const state = importStatus(false, !!dashboard.syncError || !!partialSync || dashboard.reconnectRequired,
+      progress.checked, progress.total, true, run);
+    return `History ${state.toLowerCase()} · ${historyPercent(progress)}%`;
+  }
   if (!lastSyncedAt) return partialSync ? 'Partial sync · No full sync yet' : 'Not synced yet';
   const date = new Date(lastSyncedAt);
   const prefix = partialSync ? 'Partial sync · Last full sync ' : 'Last synced ';
-  const progress = dashboard.historyProgress;
-  const remaining = progress && progress.checked < progress.total && !partialSync
-    ? ` · History ${historyPercent(progress)}%` : '';
+  const completed = progress && !partialSync && !dashboard.syncError ? ' · History complete' : '';
   return prefix + date.toLocaleString('en-US', {
     timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
-  }) + remaining;
+  }) + completed;
 }
 
 export function sampleData(today: string, timeZone: string): HealthData {

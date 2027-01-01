@@ -45,6 +45,16 @@ test('OAuth success syncs once; reloading the cleaned URL only reads the dashboa
   assert.deepEqual(requests, ['/api/sync', '/api/dashboard']);
 });
 
+test('a returning browser reads the existing import without submitting another sync', async () => {
+  const api = createApi('', async (url, options) => {
+    assert.equal(`${options?.method} ${url}`, 'GET /api/dashboard');
+    return Response.json({ connected: true, googleRunning: true });
+  });
+  const result = await initialDashboard(api, 'signed-in');
+  assert.equal(result.error, null);
+  assert.equal(result.dashboard.googleRunning, true);
+});
+
 test('background sync requests use a short status read without submitting more syncs', async () => {
   const methods: string[] = [];
   const api = createApi('/mounted', async (url, init) => {
@@ -80,16 +90,18 @@ test('history requests and Withings authorization use mounted, dashboard-only PO
     return Response.json({ url: 'https://account.withings.com/example', withings: { connected: false } });
   });
   await api.sync({ historyDays: 730 });
+  await api.sync({ historyFrom: '2019-07-23' });
   await api.sync({ resumeHistory: true });
   await api.sync({ recheckWorkouts: true });
-  await api.syncWithings(1825);
-  await api.syncEndurain(0);
+  await api.syncWithings({ historyFrom: '2012-12-01' });
+  await api.syncEndurain({ historyDays: 0 });
   assert.equal(await api.connectWithings(), 'https://account.withings.com/example');
   assert.equal((await api.disconnectWithings()).withings?.connected, false);
   assert.deepEqual(requests, [
-    ['/mounted/api/sync', { historyDays: 730 }], ['/mounted/api/sync', { resumeHistory: true }],
+    ['/mounted/api/sync', { historyDays: 730 }], ['/mounted/api/sync', { historyFrom: '2019-07-23' }],
+    ['/mounted/api/sync', { resumeHistory: true }],
     ['/mounted/api/sync', { recheckWorkouts: true }],
-    ['/mounted/api/withings/sync', { historyDays: 1825 }], ['/mounted/api/endurain/sync', { historyDays: 0 }],
+    ['/mounted/api/withings/sync', { historyFrom: '2012-12-01' }], ['/mounted/api/endurain/sync', { historyDays: 0 }],
     ['/mounted/api/withings/connect', {}], ['/mounted/api/withings/disconnect', {}],
   ]);
 });

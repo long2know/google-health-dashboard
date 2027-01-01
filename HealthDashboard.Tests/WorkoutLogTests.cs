@@ -29,7 +29,7 @@ public sealed class WorkoutLogTests
         var account = new HealthAccount(new("access", "refresh", Start, [GoogleScopes.Activity]), "alex@example.test",
             "UTC", [day], WorkoutLinks: links, Endurain: new(Site, "sample"), EndurainSync: new(Guid.NewGuid(), []))
             { ImportedActivities = imported };
-        return WorkoutLog.Build(account, Today.AddDays(-89), Today);
+        return WorkoutLog.Build(account, Today);
     }
 
     [Fact]

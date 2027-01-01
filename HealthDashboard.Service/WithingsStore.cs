@@ -37,19 +37,18 @@ internal sealed partial class AccountStore
         return calendar.Values.OrderBy(day => day.Date).ToArray();
     }
 
-    internal void SaveMeasurements(string owner, HealthAccount account, SyncRange range, DateOnly oldest,
+    internal void SaveMeasurements(string owner, HealthAccount account, SyncRange range,
         Dictionary<int, WithingsReading[]> readings) =>
-        Save(owner, account, [], DateOnly.MinValue, false,
-            (transaction, aes) => WriteMeasurements(transaction, owner, aes, readings, range, oldest));
+        Save(owner, account, [], false,
+            (transaction, aes) => WriteMeasurements(transaction, owner, aes, readings, range));
 
     private static void WriteMeasurements(SqliteTransaction transaction, string owner, AesGcm aes,
-        Dictionary<int, WithingsReading[]> readings, SyncRange range, DateOnly oldest)
+        Dictionary<int, WithingsReading[]> readings, SyncRange range)
     {
         using var prune = Command(transaction, owner, """
-            DELETE FROM withings_days WHERE owner=$owner AND
-              (day < $oldest OR (day BETWEEN $from AND $through AND day NOT IN (SELECT value FROM json_each($days))))
+            DELETE FROM withings_days WHERE owner=$owner AND day BETWEEN $from AND $through
+              AND day NOT IN (SELECT value FROM json_each($days))
             """);
-        prune.Parameters.AddWithValue("$oldest", oldest.DayNumber);
         prune.Parameters.AddWithValue("$from", range.From.DayNumber);
         prune.Parameters.AddWithValue("$through", range.Through.DayNumber);
         prune.Parameters.AddWithValue("$days", JsonSerializer.Serialize(readings.Keys));

@@ -30,7 +30,316 @@ public sealed partial class SignInTests
     }
 
     [Fact]
-    public async Task OneResumeContinuesAcrossPlannedPausesWithoutRestartingTheRecentWindow()
+    public async Task AnInterruptedWorkerIsNotShownAsRunningAndCanResumeFromItsStoredCheckpoint()
+    {
+        await SignIn("alice");
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        store.SaveMetadata(owner, store.ReadMetadata(owner)! with
+        {
+            SyncRuns = [new(Guid.NewGuid(), "google", "import", today.AddDays(-89), today, DateTimeOffset.UtcNow)],
+            Coverage = new Dictionary<string, SyncRange[]> { ["sleep"] = [new(today.AddDays(-81), today)] }
+        });
+        var idle = await (await Send("api/sync/status")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(idle.GetProperty("syncRunning").GetBoolean());
+        Assert.Equal("interrupted", idle.GetProperty("syncRuns")[0].GetProperty("outcome").GetString());
+        var resumed = await ResumeGoogle();
+        Assert.Single(google.SleepFilters);
+        Assert.Equal("complete", resumed.GetProperty("syncRuns")[0].GetProperty("outcome").GetString());
+        Assert.Equal("interrupted", resumed.GetProperty("syncRuns")[1].GetProperty("outcome").GetString());
+        Assert.Equal(8, resumed.GetProperty("syncHistory")[0].GetProperty("newChecks").GetInt32());
+    }
+
+    [Fact]
+    public async Task StopIsScopedToTheActiveRunAndResumeKeepsCommittedBatches()
+    {
+        await SignIn("alice");
+        var before = await Dashboard(sync: true);
+        var previous = before.GetProperty("days").GetRawText();
+        var today = before.GetProperty("today").Deserialize<DateOnly>();
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new List<SyncRange>();
+        google.ReadHealth = async (request, ct) =>
+        {
+            var range = SleepRange(request);
+            requests.Add(range);
+            if (requests.Count == 2)
+            {
+                blocked.SetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            return Reply(new { });
+        };
+        browser.DefaultRequestHeaders.Add("Prefer", "respond-async");
+        Task<HttpResponseMessage> Start(object options) => Send("api/sync", HttpMethod.Post, content: JsonContent.Create(options));
+        Task<HttpResponseMessage> Stop(string source, Guid id) =>
+            Send("api/sync/stop", HttpMethod.Post, content: JsonContent.Create(new { source, id }));
+        using var restart = await Start(new { restartHistory = true });
+        await blocked.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var active = (await Dashboard()).GetProperty("syncRuns")[0];
+        Assert.Equal("restart", active.GetProperty("action").GetString());
+        Assert.Equal("running", active.GetProperty("outcome").GetString());
+        Assert.Equal(3, (await Dashboard()).GetProperty("historyProgress").GetProperty("checked").GetInt32());
+        var id = active.GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.Conflict, (await Start(new { restartHistory = true })).StatusCode);
+        await Stop("withings", id);
+        await Stop("google", Guid.NewGuid());
+        Assert.True((await Dashboard()).GetProperty("googleRunning").GetBoolean());
+        await Send("api/logout", HttpMethod.Post);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Stop("google", id)).StatusCode);
+        await SignIn("bob");
+        Assert.Empty((await Dashboard()).GetProperty("syncRuns").EnumerateArray());
+        await Stop("google", id);
+        Assert.True(app.Services.GetRequiredService<SyncWorker>().IsRunning(owner));
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("alice");
+        await Stop("google", id);
+        await WaitForImports();
+        var stopped = new AccountStore(app.Services.GetRequiredService<DashboardSettings>()).Read(owner)!;
+        Assert.Equal("stopped", stopped.SyncRuns![0].Outcome);
+        Assert.Equal(3, stopped.SyncRuns[0].Checked);
+        Assert.NotNull(stopped.SyncRuns[0].FinishedAt);
+        Assert.Equal(90, stopped.Days.Count);
+        Assert.Equal(3, Assert.Single(stopped.Coverage!["sleep"]).Days);
+        var scheduled = ActivatorUtilities.CreateInstance<HealthAccounts>(app.Services, new DashboardSettings(
+            new Microsoft.Extensions.Configuration.ConfigurationManager { ["HealthDashboard:Google:AllowedEmails"] = stopped.Email }));
+        store.SaveMetadata(owner, stopped with { LastAttempt = DateTimeOffset.UnixEpoch });
+        await scheduled.SyncAsync(owner, true, default);
+        Assert.Equal(2, requests.Count);
+        var resumed = await ResumeGoogle();
+        Assert.Equal(requests[1], requests[2]);
+        Assert.Equal(90, resumed.GetProperty("historyProgress").GetProperty("checked").GetInt32());
+        var completed = resumed.GetProperty("syncRuns")[0];
+        Assert.Equal("resume", completed.GetProperty("action").GetString());
+        Assert.Equal("complete", completed.GetProperty("outcome").GetString());
+        Assert.Equal(90, completed.GetProperty("checked").GetInt32());
+        Assert.Equal(90, resumed.GetProperty("days").GetArrayLength());
+        Assert.NotEqual(previous, resumed.GetProperty("days").GetRawText());
+        var repeated = await ResumeGoogle();
+        Assert.Equal(resumed.GetProperty("days").GetRawText(), repeated.GetProperty("days").GetRawText());
+        Assert.Equal(6, requests.Count);
+        Assert.Equal(today, requests[0].Through);
+    }
+
+    [Fact]
+    public async Task StoppingWithingsDoesNotStopGoogleAndRestartUpdatesTheSameMeasurement()
+    {
+        await SignIn("alice");
+        google.WithingsRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        google.SleepRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        browser.DefaultRequestHeaders.Add("Prefer", "respond-async");
+        Assert.EndsWith("withings-connected", (await Send(await WithingsChallenge())).Headers.Location!.OriginalString);
+        await google.WithingsStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        using var start = await Send("api/sync", HttpMethod.Post);
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var worker = app.Services.GetRequiredService<SyncWorker>();
+        try
+        {
+            var pending = worker.StartWithingsAsync(owner);
+            var active = (await Dashboard()).GetProperty("syncRuns").Deserialize<SyncRun[]>(JsonSerializerOptions.Web)!;
+            var withings = Assert.Single(active, run => run.Source == "withings");
+            Assert.Equal(2, active.Count(run => run.Outcome == "running"));
+            using var stop = await Send("api/sync/stop", HttpMethod.Post,
+                content: JsonContent.Create(new { withings.Source, withings.Id }));
+            stop.EnsureSuccessStatusCode();
+            await pending.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.True(worker.State(owner).Google);
+            Assert.False(worker.State(owner).Withings);
+        }
+        finally
+        {
+            google.WithingsRelease.SetResult();
+            google.SleepRelease.SetResult();
+        }
+        await WaitForImports();
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-95);
+        foreach (var restartHistory in new[] { false, true })
+        {
+            using var sync = await Send("api/withings/sync", HttpMethod.Post,
+                content: JsonContent.Create(new { historyFrom = date, restartHistory }));
+            sync.EnsureSuccessStatusCode();
+            await WaitForImports();
+            var saved = store.Read(owner)!;
+            Assert.Equal(96, saved.SyncRuns![0].Checked);
+            Assert.Equal("complete", saved.SyncRuns[0].Outcome);
+            Assert.Single(saved.Days.SelectMany(day => day.Withings ?? []));
+        }
+    }
+
+    [Fact]
+    public async Task ACustomStartChecksTheSelectedDatesWithoutErasingAnEarlierArchive()
+    {
+        await SignIn("alice");
+        var today = (await Dashboard()).GetProperty("today").Deserialize<DateOnly>();
+        var start = today.AddDays(-102);
+        Task<HttpResponseMessage> Change(object request) =>
+            Send("api/sync", HttpMethod.Post, content: JsonContent.Create(request));
+        foreach (var invalid in new object[] { new { historyFrom = today.AddDays(1) }, new { historyFrom = "1969-01-01" },
+            new { historyFrom = start, historyDays = 120 }, new { historyFrom = start, resumeHistory = true } })
+            Assert.Equal(HttpStatusCode.BadRequest, (await Change(invalid)).StatusCode);
+        Assert.Empty(google.SleepFilters);
+        using var response = await Change(new { historyFrom = start });
+        response.EnsureSuccessStatusCode();
+        await WaitForImports();
+        var view = await Dashboard();
+        var progress = view.GetProperty("historyProgress");
+        Assert.Equal(103, progress.GetProperty("total").GetInt32());
+        Assert.Equal(103, Assert.Single(progress.GetProperty("metrics").EnumerateArray()).GetProperty("checkedDays").GetInt32());
+        using var smaller = await Change(new { historyFrom = today.AddDays(-4) });
+        smaller.EnsureSuccessStatusCode();
+        await WaitForImports();
+        view = await Dashboard();
+        Assert.Equal(5, view.GetProperty("historyDays").GetInt32());
+        Assert.Equal(103, view.GetProperty("calendarDays").GetInt32());
+        Assert.Equal(start, view.GetProperty("days")[0].GetProperty("date").Deserialize<DateOnly>());
+        google.SleepFilters.Clear();
+        using var restored = await Change(new { historyFrom = start });
+        restored.EnsureSuccessStatusCode();
+        await WaitForImports();
+        Assert.Single(google.SleepFilters);
+    }
+
+    [Fact]
+    public async Task NewDatesExtendTheArchiveWithoutLosingTheOldestWorkoutLinksOrManualReadings()
+    {
+        google.IncludeActivity = true;
+        google.WorkoutDaysAgo = 729;
+        await SignIn("alice");
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+        var start = today.AddDays(-729);
+        var workout = new SyncRange(start, today);
+        using var http = google.CreateClient("health");
+        var result = await new GoogleHealthClient(http).ReadAsync("test", new HashSet<string> { GoogleScopes.Activity },
+            start, start, default, selected: new HashSet<string> { "exercise" });
+        var original = Assert.Single(result.Days);
+        Assert.Contains(original.Workouts!, row => row.Id == FakeGoogle.RunId);
+        store.Save(owner, store.ReadMetadata(owner)! with
+        {
+            HistoryDays = 730, Days = [original],
+            Coverage = new Dictionary<string, SyncRange[]> { ["exercise"] = [workout], ["sleep"] = [workout] },
+            WorkoutLinks = new Dictionary<string, WorkoutLinks> { [FakeGoogle.RunId] = new("https://www.strava.com/activities/987", null) },
+            AndroidDays = [new(start, new() { ["readiness"] = 71 })]
+        });
+        var clock = new WeightClock(now.AddDays(1));
+        var accounts = ActivatorUtilities.CreateInstance<HealthAccounts>(app.Services, clock);
+        google.ReadHealth = (_, _) => Task.FromResult(Reply(new { }));
+        await accounts.SyncAsync(owner, false, default, new(ResumeHistory: true));
+        var saved = new AccountStore(app.Services.GetRequiredService<DashboardSettings>()).Read(owner)!;
+        Assert.Equal(start, saved.HistoryFrom);
+        Assert.Equal(731, Assert.Single(saved.Coverage!["exercise"]).Days);
+        Assert.Equal(731, saved.CalendarDays(today.AddDays(1)));
+        Assert.Equal(start, saved.Days[0].Date);
+        Assert.Equal(start, Assert.Single(saved.AndroidDays!).Date);
+        Assert.Contains(FakeGoogle.RunId, saved.WorkoutLinks!.Keys);
+    }
+
+    [Fact]
+    public async Task SigningInFromAnotherBrowserDoesNotReplaceTheGrantOrInterruptAnImport()
+    {
+        google.IncludeActivity = google.IncludeMetrics = true;
+        await SignIn("alice");
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var account = store.ReadMetadata(owner)!;
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var grant = account.Grant with { AccessToken = "earlier-access", Scopes = [.. GoogleScopes.Names.Keys] };
+        store.SaveMetadata(owner, account with
+        {
+            Grant = grant, HistoryDays = 730,
+            Coverage = new Dictionary<string, SyncRange[]>
+            {
+                ["sleep"] = [new(today.AddDays(-701), today)],
+                ["exercise"] = [new(today.AddDays(-729), today)],
+                ["electrocardiogram"] = [new(today.AddDays(-729), today)]
+            }
+        });
+        google.SleepRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        browser.DefaultRequestHeaders.Add("Prefer", "respond-async");
+        using var response = await Send("api/sync", HttpMethod.Post, content: JsonContent.Create(new { resumeHistory = true }));
+        try
+        {
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            await Send("api/logout", HttpMethod.Post);
+            var redirect = await SignIn("alice");
+            var current = store.ReadMetadata(owner)!;
+            Assert.NotNull(current.Coverage);
+            Assert.Equal(grant.AccessToken, current.Grant.AccessToken);
+            Assert.Equal(grant.Scopes, current.Grant.Scopes);
+            Assert.Equal("?connection=signed-in", redirect);
+        }
+        finally { google.SleepRelease.SetResult(); }
+        await WaitForImports();
+        var finished = await Dashboard();
+        Assert.Equal(3 * 730, finished.GetProperty("historyProgress").GetProperty("checked").GetInt32());
+        Assert.Equal(28, finished.GetProperty("syncHistory")[0].GetProperty("newChecks").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("NETWORK_ERROR")]
+    [InlineData("READ_FAILED")]
+    public async Task BrokenHistoricalReadDoesNotLoseTheBatchOrLeaveTheLastAttemptBlank(string reason)
+    {
+        google.IncludeActivity = google.IncludeMetrics = true;
+        await SignIn("alice");
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        google.ReadHealth = (_, _) => Task.FromResult(Reply(new { }));
+        using var client = google.CreateClient("health");
+        var catalog = await new GoogleHealthClient(client).ReadAsync("test-access", GoogleScopes.Standard.ToHashSet(),
+            today, today, default);
+        var daily = 0;
+        var coverage = catalog.Requested.ToDictionary(type => type, type =>
+        {
+            var days = type switch
+            {
+                "exercise" => 730,
+                "cardio estimate" => 7,
+                _ => ++daily <= 18 ? 147 : 119
+            };
+            return new[] { new SyncRange(today.AddDays(1 - days), today) };
+        });
+        store.SaveMetadata(owner, store.ReadMetadata(owner)! with { Coverage = coverage, HistoryDays = 730 });
+        var before = (await Dashboard()).GetProperty("historyProgress");
+        Assert.Equal(4335, before.GetProperty("checked").GetInt32());
+        Assert.Equal(20440, before.GetProperty("total").GetInt32());
+        var requests = 0;
+        google.ReadHealth = (request, _) =>
+        {
+            if (Interlocked.Increment(ref requests) > 24)
+            {
+                var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                limited.Headers.RetryAfter = new(TimeSpan.FromMinutes(1));
+                return Task.FromResult(limited);
+            }
+            if (request.RequestUri!.AbsolutePath.Contains("/daily-heart-rate-zones/"))
+                throw reason == "NETWORK_ERROR" ? new IOException("private upstream details")
+                    : new InvalidOperationException("private upstream details");
+            return Task.FromResult(Reply(new { }));
+        };
+        var after = await ResumeGoogle();
+        var attempt = Assert.Single(after.GetProperty("syncHistory").EnumerateArray());
+        Assert.Equal("partial", attempt.GetProperty("outcome").GetString());
+        Assert.True(attempt.GetProperty("newChecks").GetInt32() > 0);
+        var issue = Assert.Single(attempt.GetProperty("issues").EnumerateArray(),
+            item => item.GetProperty("operation").GetString() == "daily-heart-rate-zones");
+        Assert.Equal(reason, issue.GetProperty("reason").GetString());
+        Assert.Equal(today.AddDays(-119), issue.GetProperty("through").Deserialize<DateOnly>());
+        Assert.Equal(119, Assert.Single(store.ReadMetadata(owner)!.Coverage!["daily-heart-rate-zones"]).Days);
+        Assert.DoesNotContain("private upstream details", after.GetRawText());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExplicitImportsContinueAcrossPlannedPausesWithoutRestartingTheRecentWindow(bool resume)
     {
         await SignIn("alice");
         var store = app.Services.GetRequiredService<AccountStore>();
@@ -49,9 +358,11 @@ public sealed partial class SignInTests
             requests.Add(SleepRange(request));
             return Task.FromResult(Reply(new { }));
         };
-        await accounts.SyncAsync(owner, false, default, new(ResumeHistory: true));
-        Assert.Equal([28, 28, 28, 3], requests.Select(range => range.Days));
-        Assert.Equal(today.AddDays(-3), requests[0].Through);
+        await accounts.SyncAsync(owner, false, default, resume ? new(ResumeHistory: true) : new(HistoryFrom: today.AddDays(-89)));
+        if (!resume) Assert.Equal(new SyncRange(today.AddDays(-2), today), requests.First());
+        var batches = requests.Skip(resume ? 0 : 1).ToArray();
+        Assert.Equal([28, 28, 28, 3], batches.Select(range => range.Days));
+        Assert.Equal(today.AddDays(-3), batches[0].Through);
         Assert.Equal(today.AddDays(-89), requests[^1].From);
         var saved = store.ReadMetadata(owner)!;
         Assert.Equal(90, Assert.Single(saved.Coverage!["sleep"]).Days);

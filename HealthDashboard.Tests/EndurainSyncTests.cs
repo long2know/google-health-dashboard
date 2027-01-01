@@ -288,7 +288,7 @@ public sealed partial class SignInTests
     }
 
     [Fact]
-    public async Task OlderEndurainHistoryIsIndependentOfGoogleAndCanBeShortenedAgain()
+    public async Task OlderEndurainHistoryRemainsAvailableWhenTheImportRangeIsShortened()
     {
         await SignIn("alice");
         await Dashboard(sync: true);
@@ -314,11 +314,61 @@ public sealed partial class SignInTests
         using var reset = await Send("api/endurain/sync", HttpMethod.Post, content: JsonContent.Create(new { historyDays = 0 }));
         reset.EnsureSuccessStatusCode();
         await WaitForImports();
-        var trimmed = await Dashboard();
-        Assert.Equal(90, trimmed.GetProperty("calendarDays").GetInt32());
-        Assert.True(trimmed.GetProperty("endurain").GetProperty("followsGoogle").GetBoolean());
-        Assert.DoesNotContain(SecondId, trimmed.GetRawText());
-        Assert.Contains(ImportedId, trimmed.GetRawText());
+        var retained = await Dashboard();
+        Assert.Equal(146, retained.GetProperty("calendarDays").GetInt32());
+        Assert.Equal(90, retained.GetProperty("endurain").GetProperty("historyDays").GetInt32());
+        Assert.True(retained.GetProperty("endurain").GetProperty("followsGoogle").GetBoolean());
+        Assert.Contains(SecondId, retained.GetRawText());
+        Assert.Contains(ImportedId, retained.GetRawText());
+    }
+
+    [Fact]
+    public async Task RestartingEndurainKeepsTheSavedSnapshotUntilItFinishesAndUpsertsById()
+    {
+        await SignIn("alice");
+        var pages = 0;
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        google.ReadEndurain = async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/activities")) return Reply(new { items = Array.Empty<object>() });
+            var cursor = QueryHelpers.ParseQuery(request.RequestUri.Query).GetValueOrDefault("cursor").ToString();
+            switch (++pages)
+            {
+                case 1: return Changes("original", false, (ImportedId, 4), (SecondId, 300));
+                case 2:
+                    Assert.Empty(cursor);
+                    return Changes("new", true, (ImportedId, 3));
+                case 3:
+                    blocked.SetResult();
+                    await Task.Delay(Timeout.Infinite, ct);
+                    throw new InvalidOperationException();
+                default:
+                    Assert.Equal("new", cursor);
+                    return Changes("finished", false, (SecondId, 300));
+            }
+        };
+        await ConnectEndurain();
+        var before = await Dashboard();
+        Assert.Equal(301, before.GetProperty("calendarDays").GetInt32());
+        var start = before.GetProperty("today").Deserialize<DateOnly>().AddDays(-400);
+        using var restart = await Send("api/endurain/sync", HttpMethod.Post,
+            content: JsonContent.Create(new { historyFrom = start, restartHistory = true }));
+        await blocked.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var running = await Dashboard();
+        var id = running.GetProperty("syncRuns")[0].GetProperty("id").GetGuid();
+        Assert.Equal(2, running.GetProperty("endurain").GetProperty("imported").GetInt32());
+        using var stop = await Send("api/sync/stop", HttpMethod.Post, content: JsonContent.Create(new { source = "endurain", id }));
+        await WaitForImports();
+        Assert.Equal("stopped", (await Dashboard()).GetProperty("syncRuns")[0].GetProperty("outcome").GetString());
+        using var resume = await Send("api/endurain/sync", HttpMethod.Post, content: JsonContent.Create(new { resumeHistory = true }));
+        await WaitForImports();
+        var complete = await Dashboard();
+        var latest = complete.GetProperty("syncRuns")[0];
+        Assert.Equal("complete", latest.GetProperty("outcome").GetString());
+        Assert.Equal(401, latest.GetProperty("checked").GetInt32());
+        Assert.Equal(2, complete.GetProperty("endurain").GetProperty("imported").GetInt32());
+        Assert.Equal(2, complete.GetProperty("days").GetArrayLength());
+        Assert.Equal(4, pages);
     }
 
     [Fact]

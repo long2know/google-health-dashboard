@@ -64,14 +64,14 @@ public sealed class AccountStoreTests : IDisposable
         if (metadataOnly)
             store.SaveMetadata("alice", updated);
         else
-            store.SaveChanges("alice", updated, [Day(3), Day(2, 42)], Start.AddDays(1));
+            store.SaveChanges("alice", updated, [Day(3), Day(2, 42)]);
 
         var reopened = Open(key);
         var metadata = reopened.ReadMetadata("alice")!;
         Assert.Empty(metadata.Days);
         Assert.Equal(365, metadata.HistoryDays);
         Assert.Equal(range, Assert.Single(metadata.Coverage!["sample-stream"]));
-        HealthDay[] expected = metadataOnly ? [Day(0), Day(1), Day(2)] : [Day(1), Day(2, 42), Day(3)];
+        HealthDay[] expected = metadataOnly ? [Day(0), Day(1), Day(2)] : [Day(0), Day(1), Day(2, 42), Day(3)];
         Assert.Equal(expected, reopened.Read("alice")!.Days);
         Assert.Equal(expected.Select(day => day.Date), DayPayloads().Keys);
         Assert.DoesNotContain("sample-stream", Encoding.UTF8.GetString(File.ReadAllBytes(db.DataSource)));
@@ -102,14 +102,14 @@ public sealed class AccountStoreTests : IDisposable
         var migrated = Assert.Single(store.Read("alice")!.Days);
         Assert.Equal(70, migrated.WeightKg);
         Assert.Equal(prior, Assert.Single(migrated.Withings!));
-        store.SaveChanges("alice", store.ReadMetadata("alice")!, [], day.Date.AddDays(1));
+        store.SaveChanges("alice", store.ReadMetadata("alice")!, []);
         var after = Assert.Single(Open(key).Read("alice")!.Days);
-        Assert.Null(after.WeightKg);
+        Assert.Equal(70, after.WeightKg);
         Assert.Equal(prior, Assert.Single(after.Withings!));
     }
 
     [Fact]
-    public void ChangesOnlyRewriteDifferentValuesAndPruneBeforeTheInclusiveCutoff()
+    public void ChangesOnlyRewriteDifferentValuesAndKeepEarlierDays()
     {
         var store = Open(key);
         var detailed = Day(1) with { HourlySteps = [null, 12, 14], CardioFitnessLevel = "sample-fitness" };
@@ -117,14 +117,13 @@ public sealed class AccountStoreTests : IDisposable
         store.Save("alice", original);
         var before = DayPayloads();
         var metadata = AccountPayload();
-        var cutoff = Start.AddDays(1);
         store.SaveChanges("alice", store.ReadMetadata("alice")!,
-            [Day(4), Day(0, 88), Day(2, 99), detailed with { HourlySteps = [null, 12, 14] }], cutoff);
+            [Day(4), Day(0, 88), Day(2, 99), detailed with { HourlySteps = [null, 12, 14] }]);
 
         var after = DayPayloads();
         Assert.Equal(metadata, AccountPayload());
-        Assert.DoesNotContain(Start, after.Keys);
-        Assert.Equal(before[cutoff], after[cutoff]);
+        Assert.Equal(Day(0, 88), Assert.Single(store.ReadDays("alice", Start, Start)));
+        Assert.Equal(before[detailed.Date], after[detailed.Date]);
         Assert.NotEqual(before[Start.AddDays(2)], after[Start.AddDays(2)]);
         Assert.Equal(before[Start.AddDays(3)], after[Start.AddDays(3)]);
         Assert.Equal([Day(2, 99), Day(3)], store.ReadDays("alice", Start.AddDays(2), Start.AddDays(3)));
@@ -140,15 +139,15 @@ public sealed class AccountStoreTests : IDisposable
         Assert.DoesNotContain("sample-refresh", disk);
         Assert.DoesNotContain("sample-fitness", disk);
 
-        store.SaveChanges("alice", original with { LastAttempt = DateTimeOffset.UnixEpoch }, [], Start.AddDays(3));
+        store.SaveChanges("alice", original with { LastAttempt = DateTimeOffset.UnixEpoch }, []);
         Assert.Equal(DateTimeOffset.UnixEpoch, store.ReadMetadata("alice")!.LastAttempt);
-        Assert.Equal([Day(3), Day(4)], store.Read("alice")!.Days);
+        Assert.Equal(after, DayPayloads());
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void FailedWriteRollsBackPruningMetadataAndMigration(bool legacy)
+    public void FailedWriteRollsBackMetadataAndMigration(bool legacy)
     {
         if (legacy) SeedLegacy();
         var store = Open(key);
@@ -161,7 +160,7 @@ public sealed class AccountStoreTests : IDisposable
             """);
 
         Assert.Throws<SqliteException>(() => store.SaveChanges("alice", Account() with { LastAttempt = DateTimeOffset.UnixEpoch },
-            [Day(3)], Start.AddDays(1)));
+            [Day(3)]));
         Assert.Equal(metadata, AccountPayload());
         Assert.Equal(rows, DayPayloads());
         Assert.Equal([Day(0), Day(1), Day(2)], Open(key).Read("alice")!.Days);
@@ -182,7 +181,7 @@ public sealed class AccountStoreTests : IDisposable
         var reopened = Open(key);
         var metadata = reopened.ReadMetadata("alice")!;
         reopened.SaveMetadata("alice", metadata with { SyncError = "retry" });
-        reopened.SaveChanges("alice", metadata, [Day(2, 25)], Start);
+        reopened.SaveChanges("alice", metadata, [Day(2, 25)]);
         Assert.Equal([Day(2, 25)], reopened.ReadDays("alice", Start.AddDays(2), Start.AddDays(2)));
         Assert.ThrowsAny<CryptographicException>(() => reopened.ReadDays("alice", Start, Start));
         Assert.ThrowsAny<CryptographicException>(() => reopened.Read("alice"));

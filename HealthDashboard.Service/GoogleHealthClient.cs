@@ -96,6 +96,10 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
                 Issue(e.StatusCode, e.StatusCode is null ? "NETWORK_ERROR" :
                     e.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout ? "TIMEOUT" : "HTTP_ERROR");
             }
+            catch (IOException) when (!token.IsCancellationRequested)
+            {
+                Issue(null, "NETWORK_ERROR");
+            }
             catch (HttpRequestException e) when ((isolateFailures || stream.Supplemental) && e is not GoogleHealthAccessException &&
                 e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound)
             {
@@ -104,6 +108,12 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
             catch (Exception e) when ((isolateFailures || stream.Supplemental) && e is JsonException or InvalidDataException)
             {
                 Issue(HttpStatusCode.OK, "INVALID_RESPONSE");
+            }
+            catch (Exception e) when (isolateFailures && !token.IsCancellationRequested &&
+                e is not (HttpRequestException or OperationCanceledException or OutOfMemoryException))
+            {
+                // A bad metric must not discard its successful siblings or abort every subsequent resume.
+                lock (result) result.Denied.Add(new GoogleHealthAccessException(null, stream.Type, "READ_FAILED", e.GetType().Name));
             }
             catch (Exception) when (!token.IsCancellationRequested)
             {
@@ -204,6 +214,10 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
                     result.Denied.Add(new GoogleHealthAccessException(null, Operation, "TIMEOUT"));
+                }
+                catch (IOException) when (!ct.IsCancellationRequested)
+                {
+                    result.Denied.Add(new GoogleHealthAccessException(null, Operation, "NETWORK_ERROR"));
                 }
                 catch (HttpRequestException e) when (e.StatusCode != HttpStatusCode.Unauthorized)
                 {

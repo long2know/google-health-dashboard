@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Button, Checkbox } from '@fluentui/react-components';
 import { CheckmarkCircle20Regular, ErrorCircle20Regular, Warning20Regular } from '@fluentui/react-icons';
-import { connectionState, dateLabel, historyPercent, type Dashboard, type EndurainProgress, type HistoryProgress } from './health.ts';
+import { connectionState, dateLabel, historyPercent, importStatus, type Dashboard, type EndurainProgress, type HistoryProgress, type SyncRun } from './health.ts';
 import { offsetDate } from './dashboard.ts';
-import type { Api } from './api.ts';
+import type { Api, ImportRange } from './api.ts';
 
 const outcomes = {
   success: { label: 'Succeeded', Icon: CheckmarkCircle20Regular },
@@ -20,67 +20,117 @@ export interface HistoryControls {
   endurainProgress?: EndurainProgress | null;
   busy: boolean;
   sync: (options?: Parameters<Api['sync']>[0]) => void;
-  syncSource: (source: 'endurain' | 'withings', historyDays: number) => void;
+  syncSource: (source: 'endurain' | 'withings', range?: ImportRange) => void;
+  runs: SyncRun[];
+  stop: (job: SyncRun) => void;
   syncError: string | null;
 }
 
-const historyOptions = [365, 730, 1825, 3650, 7300];
 const calendarDate = (date: string) => dateLabel(date, { dateStyle: 'medium' });
 const interval = (from: string, through: string) => from === through ? calendarDate(from) : `${calendarDate(from)} – ${calendarDate(through)}`;
+const timestamp = (at: string, timeZone: string) => new Date(at).toLocaleString('en-US', {
+  timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+});
+const earliest = '1970-01-01';
+const providers = { google: 'Google Health', withings: 'Withings', endurain: 'Endurain' };
+const actions = {
+  scheduled: 'Scheduled sync', sync: 'Sync', import: 'Import', resume: 'Resume', restart: 'Full re-sync', workouts: 'Recheck workouts',
+};
+const states = {
+  running: 'Running', stopping: 'Stopping', stopped: 'Stopped', interrupted: 'Interrupted',
+  complete: 'Complete', paused: 'Paused', failed: 'Needs attention',
+};
 
 type HistoryProps = HistoryControls & { dashboard: Dashboard };
 
-function SourceImport({ provider, dashboard, withingsProgress, endurainProgress, busy, syncSource }: HistoryProps & { provider: 'withings' | 'endurain' }) {
+function HistoryHeading({ name, status }: { name: string; status: ReturnType<typeof importStatus> }) {
+  return (
+    <div className="history-heading">
+      <h2>{name} history</h2>
+      <output data-state={status}>{status}</output>
+    </div>
+  );
+}
+
+function ActiveRun({ run, zone, stop }: { run?: SyncRun; zone: string; stop: HistoryControls['stop'] }) {
+  if (!run) return null;
+  if (run.outcome === 'stopped') return <p>Saved progress kept. Automatic sync is paused until you resume or sync again.</p>;
+  if (run.outcome === 'interrupted') return <p>The server stopped before this import finished. Resume from the last saved batch.</p>;
+  if (run.outcome !== 'running' && run.outcome !== 'stopping') return null;
+  return (
+    <div className="history-actions">
+      <Button disabled={run.outcome === 'stopping'} onClick={() => stop(run)}>Stop {providers[run.source]}</Button>
+      <span>{actions[run.action]} started {timestamp(run.startedAt, zone)}</span>
+    </div>
+  );
+}
+
+function SourceImport({ provider, dashboard, withingsProgress, endurainProgress, busy, syncSource, runs, stop }: HistoryProps & { provider: 'withings' | 'endurain' }) {
   const withings = provider === 'withings' ? withingsProgress ?? dashboard.withings : null;
   const endurain = provider === 'endurain' ? dashboard.endurain : null;
   const source = withings ?? (endurain && (endurainProgress ?? endurain));
-  const [selection, setSelection] = useState<number>();
+  const [selection, setSelection] = useState<string>();
+  const [follow, setFollow] = useState<boolean>();
   if (!source || (withings && !withings.connected)) return null;
   const label = withings ? 'Withings' : 'Endurain';
   const google = dashboard.historyDays ?? 90;
   const saved = source.historyDays ?? google;
-  const selected = selection ?? (source.followsGoogle ? 0 : saved);
-  const days = selected || google;
+  const match = follow ?? source.followsGoogle ?? true;
+  const start = offsetDate(dashboard.today, 1 - saved);
+  const date = match ? offsetDate(dashboard.today, 1 - google) : selection ?? start;
+  const range: ImportRange | undefined = match ? (source.followsGoogle ? undefined : { historyDays: 0 })
+    : source.followsGoogle || date !== start ? { historyFrom: date } : undefined;
   const checked = source.checkedDays ?? 0;
   const active = withings ? dashboard.withingsRunning : dashboard.endurainRunning;
+  const run = runs.find(item => item.source === provider);
+  const pending = !!(endurainProgress ?? endurain)?.pending && !!endurain;
+  const status = importStatus(active, !!(source.error || withings?.reconnectRequired),
+    checked, pending ? 0 : saved, pending || !!source.lastSyncedAt, run);
   return (
     <section className="history-import" aria-label={`${label} history`}>
-      <h2>{label} history</h2>
+      <HistoryHeading name={label} status={status} />
       {withings && <p>Weight, body composition, blood pressure and heart measurements</p>}
       {withings?.coreOnly && <p>Withings only accepted the core measurements. Advanced readings may need a different API plan.</p>}
       {endurain && <p>{endurain.imported.toLocaleString()} imported · {endurain.matched.toLocaleString()} matched
-        {(endurainProgress ?? endurain).pending && ' · More history pending'}</p>}
+        {pending && ' · More history pending'}</p>}
       <progress aria-label={`${label} history checked`} value={checked} max={saved} />
       <p aria-live="polite">{checked.toLocaleString()} of {saved.toLocaleString()} days checked
-        {!!checked && source.from && source.through && ` · ${calendarDate(source.from)} – ${calendarDate(source.through)}`}</p>
+        {!!checked && source.from && source.through && ` · ${interval(source.from, source.through)}`}
+        {status === 'Complete' && source.lastSyncedAt && ` · Last synced ${timestamp(source.lastSyncedAt, dashboard.timeZone)}`}</p>
+      <ActiveRun run={run} zone={dashboard.timeZone} stop={stop} />
       {(!withings || withings.configured && !withings.reconnectRequired) && <>
+        {!active && <div className="history-actions">
+          {(checked < saved || pending || status === 'Stopped' || status === 'Interrupted') &&
+            <Button appearance="primary" disabled={busy} onClick={() => syncSource(provider,
+              checked < saved || pending ? { resumeHistory: true } : undefined)}>Resume {label}</Button>}
+          <Button disabled={busy} onClick={() => syncSource(provider, { restartHistory: true })}>Re-sync {label}</Button>
+        </div>}
+        <Checkbox label={`Use Google Health start date for ${label}`} checked={match} disabled={busy || active}
+          onChange={(_, data) => setFollow(!!data.checked)} />
         <div className="history-actions">
-          <label>{label} range
-            <select disabled={busy || active} value={selected} onChange={e => setSelection(Number(e.target.value))}>
-              <option value={0}>Match Google Health ({google.toLocaleString()} days)</option>
-              {[...new Set([90, ...historyOptions, saved])].sort((a, b) => a - b).map(n =>
-                <option key={n} value={n}>{n.toLocaleString()} days · {calendarDate(offsetDate(dashboard.today, 1 - n))}</option>)}
-            </select>
+          <label>{label} import start
+            <input type="date" min={earliest} max={dashboard.today} value={date} disabled={busy || active || match}
+              onChange={e => setSelection(e.target.value)} />
           </label>
-          <Button appearance="primary" disabled={busy || active} onClick={() => syncSource(provider, selected)}>
+          <Button appearance="primary" disabled={busy || active || date < earliest || date > dashboard.today}
+            onClick={() => syncSource(provider, range)}>
             {active ? `Syncing ${label}…` : `Sync ${label}`}
           </Button>
         </div>
-        <p>Only {label} will sync. {days < saved
-          ? `This removes local ${label} records before ${calendarDate(offsetDate(dashboard.today, 1 - days))}.`
-          : 'Choose a different range without changing Google history.'}</p>
+        <p>Only {label} will sync. Changing the start date keeps previously imported records.</p>
       </>}
-      {source.error && <p className="error-text">{source.error}</p>}
+      {!active && (source.error || run?.reason) && <p className="error-text">{source.error ?? run?.reason}</p>}
     </section>
   );
 }
 
 function GoogleImport(props: HistoryProps) {
-  const { dashboard, progress, busy, sync, syncError } = props;
+  const { dashboard, progress, busy, sync, syncError, runs, stop } = props;
+  const run = runs.find(item => item.source === 'google');
   const saved = dashboard.historyDays ?? 90;
-  const [selection, setSelection] = useState(0);
-  const choices = historyOptions.filter(days => days > saved);
-  const days = selection > saved ? selection : choices[0];
+  const start = offsetDate(dashboard.today, 1 - saved);
+  const [selection, setSelection] = useState<string>();
+  const date = selection ?? start;
   const checked = progress ?? dashboard.historyProgress;
   const active = !!dashboard.googleRunning;
   const allowed = connectionState(dashboard).canSync;
@@ -88,47 +138,82 @@ function GoogleImport(props: HistoryProps) {
   const activity = dashboard.grants.includes('activity');
   const current = active && checked?.current;
   const last = dashboard.syncHistory?.[0];
+  const issue = last?.issues[0];
+  const error = syncError ?? dashboard.syncError ?? run?.reason;
+  const status = importStatus(active, !!error || dashboard.reconnectRequired || !!dashboard.partialSync,
+    checked?.checked ?? 0, checked?.total ?? 0, !!last, run);
   return (
     <section className="history-import" aria-label="Google Health history">
-      <h2>Google Health history</h2>
-      <p>Keep the last <strong>{saved.toLocaleString()} days</strong> on this server, starting {calendarDate(offsetDate(dashboard.today, 1 - saved))}.</p>
+      <HistoryHeading name="Google Health" status={status} />
+      <p><strong>{interval(start, dashboard.today)}</strong> · All imported history is kept.</p>
       {checked && <>
         <progress aria-label="History checked" value={checked.checked} max={checked.total} />
-        <p aria-live="polite">Google Health: {historyPercent(checked)}% · {checked.checked.toLocaleString()} of {checked.total.toLocaleString()} checks
-          {' '}· {checked.completeStreams} of {checked.streams} metrics up to date
-          {activity && ` · Workouts checked for ${checked.workoutDays.toLocaleString()} days`}</p>
-        {current && <p><strong>Checking {interval(current.from, current.through)}</strong>
-          {' · '}{current.streams.length ? current.streams.map(type => type.replaceAll('-', ' ')).join(', ') : 'Recent metrics'}</p>}
-        {!active && incomplete && last?.newChecks != null && <p>
-          Last sync: {last.newChecks.toLocaleString()} new checks{last.issues.length > 0 && ' · See issues below'}.
-        </p>}
+        <p aria-live="polite"><strong>{historyPercent(checked)}%</strong> · {checked.checked.toLocaleString()} of {checked.total.toLocaleString()} checks
+          {incomplete && ` · ${(checked.total - checked.checked).toLocaleString()} left`}</p>
+        {active && <p>{current ? <><strong>Checking {interval(current.from, current.through)}</strong>
+          {' · '}{current.streams.length ? current.streams.map(type => type.replaceAll('-', ' ')).join(', ') : 'Recent metrics'}</>
+          : 'Google Health sync in progress…'}</p>}
+        {status === 'Complete' && <p>All {checked.streams} metrics checked through {calendarDate(dashboard.today)}.
+          {dashboard.lastSyncedAt && ` Last synced ${timestamp(dashboard.lastSyncedAt, dashboard.timeZone)}.`}</p>}
+        {!active && incomplete && last?.newChecks != null && <p>Last pass: {last.newChecks.toLocaleString()} new checks.</p>}
       </>}
-      {activity && dashboard.exerciseFrom && !active && <p>Google workout check: {calendarDate(dashboard.exerciseFrom)} – {calendarDate(dashboard.exerciseThrough ?? dashboard.today)}.
-        {' '}Dates without a workout count as checked.</p>}
-      {allowed && days && (
-        <div className="history-actions">
-          <label>Extend history to
-            <select disabled={active || busy} value={days} onChange={e => setSelection(Number(e.target.value))}>
-              {choices.map(n => <option key={n} value={n}>{n.toLocaleString()} days · {calendarDate(offsetDate(dashboard.today, 1 - n))}</option>)}
-            </select>
-          </label>
-          <Button appearance="primary" disabled={active || busy} onClick={() => sync({ historyDays: days })}>Import older history</Button>
-        </div>
-      )}
-      <p>Each check covers one metric for one date. Resume import continues missing Google checks in the background.
-        {' '}Use Recheck workouts only to refresh older workouts.</p>
-      {allowed && <div className="history-actions">
-        {incomplete && <Button disabled={active || busy} onClick={() => sync({ resumeHistory: true })}>Resume import</Button>}
-        {(activity || dashboard.endurainUrl) && <Button disabled={active || busy} onClick={() => sync({ recheckWorkouts: true })}>Recheck workouts</Button>}
+      {!active && issue && status === 'Needs attention' && <p>{issue.operation.replaceAll('-', ' ')}
+        {issue.from && issue.through && ` · ${interval(issue.from, issue.through)}`} · <code>{issue.reason}</code></p>}
+      {!active && error && <p role="alert" className="error-text">{error}</p>}
+      <ActiveRun run={run} zone={dashboard.timeZone} stop={stop} />
+      {allowed && !active && <div className="history-actions">
+        {(incomplete || status === 'Stopped' || status === 'Interrupted') &&
+          <Button appearance="primary" disabled={busy} onClick={() => sync({ resumeHistory: true })}>Resume import</Button>}
+        <Button disabled={busy} onClick={() => sync({ restartHistory: true })}>Re-sync Google Health</Button>
       </div>}
-      {(syncError || (!active && dashboard.syncError)) && <p role="alert" className="error-text">{syncError ?? dashboard.syncError}</p>}
+      {checked && <details className="metric-progress">
+        <summary>{checked.completeStreams} of {checked.streams} metrics complete</summary>
+        <p>One check covers one metric on one date, even if there was no reading.</p>
+        {checked.metrics?.map(metric => <div key={metric.type}>
+          <span>{metric.type === 'exercise' ? 'Workouts' : metric.type.replaceAll('-', ' ')}</span>
+          <span>{metric.checkedDays.toLocaleString()} / {saved.toLocaleString()} days</span>
+        </div>)}
+      </details>}
+      {allowed && <>
+        <div className="history-actions">
+          <label>Google Health import start
+            <input type="date" min={earliest} max={dashboard.today} value={date} disabled={active || busy}
+              onChange={e => setSelection(e.target.value)} />
+          </label>
+          <Button disabled={active || busy || date === start || date < earliest || date > dashboard.today}
+            onClick={() => sync({ historyFrom: date })}>Apply date and sync</Button>
+        </div>
+        <p>Choose any start date through today. A later start doesn’t delete older readings.</p>
+        {(activity || dashboard.endurainUrl) && <div className="history-actions">
+          <Button disabled={active || busy} onClick={() => sync({ recheckWorkouts: true })}>Recheck workouts</Button>
+          {activity && <span>{checked?.workoutDays.toLocaleString() ?? 0} of {saved.toLocaleString()} days checked</span>}
+        </div>}
+      </>}
     </section>
   );
 }
 
 export function HistoryImport(props: HistoryProps) {
+  const { runs, dashboard } = props;
   return (
     <>
+      <p>Resume continues missing dates. Re-sync reads the saved range again and updates records in place, without duplicates.</p>
+      {!!runs.length && <details className="import-log">
+        <summary>Recent imports · {runs.filter(run => run.outcome === 'running' || run.outcome === 'stopping').length} active</summary>
+        <ol className="sync-history">
+          {runs.map(run => <li key={run.id}>
+            <div className="attempt">
+              <strong>{providers[run.source]} · {actions[run.action]}</strong>
+              <span>{states[run.outcome]}</span>
+            </div>
+            <p>{interval(run.from, run.through)}
+              {!!run.total && ` · ${run.checked?.toLocaleString()} / ${run.total.toLocaleString()} ${run.source === 'google' && run.action !== 'workouts' ? 'checks' : 'days'}`}</p>
+            <p className="attempt-detail">Started {timestamp(run.startedAt, dashboard.timeZone)}
+              {run.finishedAt && ` · Ended ${timestamp(run.finishedAt, dashboard.timeZone)}`}</p>
+            {run.reason && <p className="error-text">{run.reason}</p>}
+          </li>)}
+        </ol>
+      </details>}
       <GoogleImport {...props} />
       <SourceImport {...props} provider="withings" />
       <SourceImport {...props} provider="endurain" />
@@ -149,6 +234,7 @@ export function SyncHistory({ dashboard }: { dashboard: Dashboard }) {
   });
   return (
     <>
+      <h2>Google Health sync attempts</h2>
       <div className="sync-counts">
         {Object.entries(outcomes).map(([outcome, { label, Icon }]) => (
           <div key={outcome} data-outcome={outcome}>

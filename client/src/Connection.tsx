@@ -103,7 +103,7 @@ export function Setup({ api, dashboard, preview, openSetup }: SetupProps) {
             <ShieldCheckmark20Regular />
             <p>
               {dashboard.configured ? (
-                <><strong>Read-only access.</strong> Choose what to share with this dashboard. It stores 90 days of encrypted readings on this server by default. You can import older history after sign-in.</>
+                <><strong>Read-only access.</strong> The first import starts 90 days back. This server keeps imported history encrypted without an age limit. You can import older history after sign-in.</>
               ) : (
                 <><strong>Google sign-in isn’t set up yet.</strong> Explore with fictional readings, or configure read-only Google Health access to see your own data.</>
               )}{' '}
@@ -210,7 +210,7 @@ export function ConnectionPanel({ api, dashboard, open, panel, close, disconnect
               <>
                 <p>Google identifies your account for sign-in. This dashboard requests <strong>read-only access</strong> to show your personal trends. Choose at least one data category on Google’s consent screen.</p>
                 <Permissions dashboard={linked ? dashboard : undefined} />
-                <p>This server encrypts your Google tokens, personal layout and goals, {dashboard.historyDays ?? 90} days of readings (including any Android values you enter), workout summaries and sleep stages, and the last 20 Google sync attempts. You can extend retention to 7,300 days in Sync history. Signing out leaves scheduled syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
+                <p>This server encrypts your Google tokens, personal layout and goals, readings (including any Android values you enter), workout summaries, sleep stages and the last 20 Google sync attempts. Readings don’t expire. Import dates control what to fetch, not what to delete. Signing out leaves scheduled syncing on. Disconnect to stop syncing and delete the local copy without changing Google Health.</p>
                 <p>Connecting Withings in Profile stores encrypted tokens and a separate history of available body composition, heart, nerve, blood pressure, glucose and temperature readings with measurement times and device models. Disconnect Withings to remove its imports without affecting Google readings or manual entries.</p>
                 <p>Minute heart rate and steps are used during sync for estimated load. Only day totals and coverage are saved. Local estimates aren’t Google scores.</p>
                 <p>Opening workout details or enabling map previews loads available GPS and sensor samples in memory. Locations aren’t saved. If you enable streets, your browser requests tiles from OpenStreetMap, revealing the displayed area, your IP and this site’s origin. Tiles may be cached.</p>

@@ -9,7 +9,7 @@ namespace HealthDashboard.Tests;
 public sealed partial class SignInTests
 {
     [Fact]
-    public async Task WithingsCanReachFartherBackThanGoogleAndThenFollowItAgain()
+    public async Task WithingsKeepsOlderMeasurementsAfterReturningToTheGoogleImportRange()
     {
         Task<HttpResponseMessage> Range(int days) => Send("api/withings/sync", HttpMethod.Post,
             content: JsonContent.Create(new { historyDays = days }));
@@ -41,17 +41,21 @@ public sealed partial class SignInTests
         using var follow = await Range(0);
         follow.EnsureSuccessStatusCode();
         await WaitForImports();
-        var trimmed = await Dashboard();
-        Assert.True(trimmed.GetProperty("withings").GetProperty("followsGoogle").GetBoolean());
-        Assert.Equal(90, trimmed.GetProperty("calendarDays").GetInt32());
-        Assert.Equal(90, trimmed.GetProperty("days").GetArrayLength());
-        Assert.Contains(trimmed.GetProperty("days").EnumerateArray(), day => day.GetProperty("sleepMinutes").ToString() == "412");
-        var store = app.Services.GetRequiredService<AccountStore>();
-        Assert.All(store.Read(Assert.Single(store.Owners()))!.Days, day => Assert.Null(day.Withings));
+        var retained = await Dashboard();
+        Assert.True(retained.GetProperty("withings").GetProperty("followsGoogle").GetBoolean());
+        Assert.Equal(90, retained.GetProperty("withings").GetProperty("historyDays").GetInt32());
+        Assert.Equal(821, retained.GetProperty("calendarDays").GetInt32());
+        Assert.Equal(first.GetRawText(), retained.GetProperty("days")[0].GetRawText());
+        Assert.Contains(retained.GetProperty("days").EnumerateArray(), day => day.GetProperty("sleepMinutes").ToString() == "412");
+        var store = new AccountStore(app.Services.GetRequiredService<DashboardSettings>());
+        Assert.Single(store.Read(Assert.Single(store.Owners()))!.Days, day => day.Withings != null);
+        using var manual = await Send("api/android-readings", HttpMethod.Post, content: JsonContent.Create(
+            new AndroidReadings(first.GetProperty("date").Deserialize<DateOnly>(), new() { ["sleepScore"] = 80 })));
+        Assert.Equal(HttpStatusCode.NoContent, manual.StatusCode);
     }
 
     [Fact]
-    public async Task TrimmingWithingsDoesNotTrimAPhoneScoreEnteredOnAnOlderScaleDate()
+    public async Task ChangingWithingsRangeKeepsAPhoneScoreEnteredOnAnOlderScaleDate()
     {
         await SignIn("alice");
         var store = app.Services.GetRequiredService<AccountStore>();
