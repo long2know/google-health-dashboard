@@ -31,6 +31,52 @@ public sealed partial class SignInTests
     }
 
     [Fact]
+    public async Task RegularSyncLookbackIsAccountScopedAndCatchesAnActivityAFullWeekLate()
+    {
+        Task<HttpResponseMessage> Settings(object value) =>
+            Send("api/sync/settings", HttpMethod.Post, content: JsonContent.Create(value));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Settings(new { lookbackDays = 1 })).StatusCode);
+        google.IncludeActivity = google.HideWorkouts = true;
+        google.WorkoutDaysAgo = 7;
+        await SignIn("alice");
+        var before = await Dashboard(sync: true);
+        var today = before.GetProperty("today").Deserialize<DateOnly>();
+        Assert.DoesNotContain(FakeGoogle.RunId, before.GetRawText());
+        Assert.Equal(7, before.GetProperty("defaultSyncLookbackDays").GetInt32());
+        foreach (var bad in new object[] { new { }, new { lookbackDays = -1 }, new { lookbackDays = 31 }, new { lookbackDays = 1.5 } })
+            Assert.Equal(HttpStatusCode.BadRequest, (await Settings(bad)).StatusCode);
+        google.ExerciseFilters.Clear();
+        google.HideWorkouts = false;
+        Assert.Equal(HttpStatusCode.NoContent, (await Settings(new { lookbackDays = 0 })).StatusCode);
+        Assert.Empty(google.ExerciseFilters);
+        var recent = await Dashboard(sync: true);
+        Assert.DoesNotContain(FakeGoogle.RunId, recent.GetRawText());
+        Assert.Contains(today.ToString("yyyy-MM-dd"), Assert.Single(google.ExerciseFilters));
+        Assert.Equal(1, recent.GetProperty("syncHistory")[0].GetProperty("windowDays").GetInt32());
+        Assert.Equal(0, recent.GetProperty("syncHistory")[0].GetProperty("historyDaysRead").GetInt32());
+
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("bob");
+        Assert.Equal(JsonValueKind.Null, (await Dashboard()).GetProperty("syncLookbackDays").ValueKind);
+        await Send("api/logout", HttpMethod.Post);
+        await SignIn("alice");
+        Assert.Equal(0, (await Dashboard()).GetProperty("syncLookbackDays").GetInt32());
+        Assert.Equal(HttpStatusCode.NoContent, (await Settings(new { lookbackDays = (int?)null })).StatusCode);
+        google.ExerciseFilters.Clear();
+        var caught = await Dashboard(sync: true);
+        Assert.Equal(JsonValueKind.Null, caught.GetProperty("syncLookbackDays").ValueKind);
+        Assert.Contains(today.AddDays(-7).ToString("yyyy-MM-dd"), Assert.Single(google.ExerciseFilters));
+        Assert.Contains(FakeGoogle.RunId, caught.GetRawText());
+        Assert.Equal(before.GetProperty("historyDays").GetInt32(), caught.GetProperty("historyDays").GetInt32());
+        Assert.Equal(0, caught.GetProperty("syncHistory")[0].GetProperty("newChecks").GetInt32());
+        var status = await (await Send("api/sync/status?brief=true")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(caught.GetProperty("syncRuns")[0].GetProperty("id").GetGuid(), status.GetProperty("latestRunId").GetGuid());
+        Assert.Equal(today, status.GetProperty("today").Deserialize<DateOnly>());
+        Assert.False(status.TryGetProperty("syncRuns", out _));
+        Assert.False(status.TryGetProperty("days", out _));
+    }
+
+    [Fact]
     public async Task AnInterruptedWorkerIsNotShownAsRunningAndCanResumeFromItsStoredCheckpoint()
     {
         await SignIn("alice");
@@ -83,7 +129,7 @@ public sealed partial class SignInTests
         var active = (await Dashboard()).GetProperty("syncRuns")[0];
         Assert.Equal("restart", active.GetProperty("action").GetString());
         Assert.Equal("running", active.GetProperty("outcome").GetString());
-        Assert.Equal(3, (await Dashboard()).GetProperty("historyProgress").GetProperty("checked").GetInt32());
+        Assert.Equal(8, (await Dashboard()).GetProperty("historyProgress").GetProperty("checked").GetInt32());
         var id = active.GetProperty("id").GetGuid();
         Assert.Equal(HttpStatusCode.Conflict, (await Start(new { restartHistory = true })).StatusCode);
         await Stop("withings", id);
@@ -101,10 +147,10 @@ public sealed partial class SignInTests
         await WaitForImports();
         var stopped = new AccountStore(app.Services.GetRequiredService<DashboardSettings>()).Read(owner)!;
         Assert.Equal("stopped", stopped.SyncRuns![0].Outcome);
-        Assert.Equal(3, stopped.SyncRuns[0].Checked);
+        Assert.Equal(8, stopped.SyncRuns[0].Checked);
         Assert.NotNull(stopped.SyncRuns[0].FinishedAt);
         Assert.Equal(90, stopped.Days.Count);
-        Assert.Equal(3, Assert.Single(stopped.Coverage!["sleep"]).Days);
+        Assert.Equal(8, Assert.Single(stopped.Coverage!["sleep"]).Days);
         var scheduled = ActivatorUtilities.CreateInstance<HealthAccounts>(app.Services, new DashboardSettings(
             new Microsoft.Extensions.Configuration.ConfigurationManager { ["HealthDashboard:Google:AllowedEmails"] = stopped.Email }));
         store.SaveMetadata(owner, stopped with { LastAttempt = DateTimeOffset.UnixEpoch });
@@ -121,7 +167,7 @@ public sealed partial class SignInTests
         Assert.NotEqual(previous, resumed.GetProperty("days").GetRawText());
         var repeated = await ResumeGoogle();
         Assert.Equal(resumed.GetProperty("days").GetRawText(), repeated.GetProperty("days").GetRawText());
-        Assert.Equal(6, requests.Count);
+        Assert.Equal(5, requests.Count);
         Assert.Equal(today, requests[0].Through);
     }
 
@@ -547,6 +593,7 @@ public sealed partial class SignInTests
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         store.SaveMetadata(owner, store.ReadMetadata(owner)! with
         {
+            SyncLookbackDays = 2,
             Coverage = new Dictionary<string, SyncRange[]> { ["sleep"] = [new(today.AddDays(-2), today)] }
         });
         var requests = new List<SyncRange>();

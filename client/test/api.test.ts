@@ -70,6 +70,29 @@ test('background sync requests use a short status read without submitting more s
   assert.deepEqual(methods, ['POST /mounted/api/sync', 'GET /mounted/api/sync/status']);
 });
 
+test('saving and resetting the lookback use only the mounted settings endpoint and accept an empty response', async () => {
+  const changes: unknown[] = [];
+  const api = createApi('/mounted/', async (url, init) => {
+    assert.equal(url, '/mounted/api/sync/settings');
+    assert.equal(init?.method, 'POST');
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('Content-Type'), 'application/json');
+    assert.equal(headers.get('X-Dashboard-Request'), '1');
+    assert.equal(headers.has('Prefer'), false);
+    changes.push(JSON.parse(String(init.body)));
+    return new Response(null, { status: 204 });
+  });
+  await api.saveSyncSettings(7);
+  await api.saveSyncSettings(0);
+  await api.saveSyncSettings(null);
+  assert.deepEqual(changes, [{ lookbackDays: 7 }, { lookbackDays: 0 }, { lookbackDays: null }]);
+});
+
+test('a rejected lookback change exposes the server error', async () => {
+  const api = createApi('', async () => Response.json({ error: 'Sign in again.' }, { status: 401 }));
+  await assert.rejects(api.saveSyncSettings(7), /Sign in again/);
+});
+
 test('a failed first sync keeps the server’s error and loads cached data', async () => {
   const api = createApi('/', async url => String(url) === '/api/sync'
     ? Response.json({ error: 'Connect again.' }, { status: 403 })

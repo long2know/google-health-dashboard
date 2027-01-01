@@ -201,6 +201,9 @@
 @media (max-width: 850px) {
   .dashboard-bar nav { width: 100%; gap: 2px; }
   .dashboard-bar nav a { flex: 1; padding-inline: 4px; }
+  .sync-controls .sync-caption { display: none; }
+  .overview-head .sync-controls .fui-Button { min-width: 40px; width: 40px; height: 40px; padding: 0; border-radius: 22px; }
+  .sync-controls .fui-Button__icon { margin: 0; }
 }
 @media (max-width: 700px) {
   html:has(.dashboard-bar) { scroll-padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
@@ -238,11 +241,6 @@
   .metric-head .fui-Button { font-size: 13px; min-width: auto; padding-inline: 10px; }
   .overview-head { flex-direction: row; align-items: center; flex-wrap: nowrap; gap: 8px; }
   .overview-head > div:first-child { min-width: 0; }
-  .overview-head .sync-controls { display: flex; align-items: center; width: auto; flex: none; gap: 7px; }
-  .sync-controls .sync-caption { display: none; }
-  .overview-head .sync-controls .fui-Button { min-width: 40px; width: 40px; height: 40px; padding: 0; border-radius: 22px; }
-  .sync-controls .fui-Button__icon { margin: 0; }
-  .overview-head .sync-controls output { max-width: 156px; flex: 0 1 auto; text-align: right; }
   .dashboard-sections:not(:empty) { gap: 14px; margin-top: 16px; }
   .widget-columns, .widget-fields { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .widget-list, .widget-order { max-height: 27vh; }
@@ -256,10 +254,11 @@
   .page:has(.dashboard-bar) .account, .page:has(.dashboard-bar) .privacy-button { min-width: 36px; padding-inline: 3px; }
   .page:has(.dashboard-bar) main { padding-block: 12px; }
   .overview-head { gap: 7px; margin-bottom: 10px; }
-  .overview-head:has(.sync-controls) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 6px; }
+  .overview-head:has(.sync-controls) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 3px 6px; }
   .overview-head > div:first-child { grid-area: 1 / 1; }
   .overview-head .sync-controls { display: contents; }
-  .overview-head .sync-controls output { max-width: none; grid-area: 2 / 1 / 3 / 4; text-align: left; font-size: 12px; }
+  .overview-head .sync-controls output { grid-area: 2 / 1; text-align: left; font-size: 12px; }
+  .overview-head .live-updates { grid-area: 2 / 2 / 3 / -1; justify-self: end; }
   .overview-head .sync-controls .fui-Button { grid-row: 1; }
   .overview-head h1 { font-size: 26px; }
   .overview-head p { font-size: 12px; margin-top: 2px; }

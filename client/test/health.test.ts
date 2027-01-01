@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  connectionState, datesEndingOn, historyPercent, importStatus, reading, segments, seriesFor, syncLabel, trendAxis, weeklyRate,
+  connectionState, datesEndingOn, historyPercent, importStatus, reading, segments, seriesFor, syncLabel, syncLookbackInput, trendAxis, weeklyRate,
   type Dashboard, type Day, type HealthData,
 } from '../src/health.ts';
 import { mileMeters } from '../src/workoutFormat.ts';
@@ -22,7 +22,22 @@ const data: HealthData = {
 const dashboard: Dashboard = {
   ...data, signedIn: true, userName: 'Test', version: '1', configured: true,
   connected: false, reconnectRequired: false, lastSyncedAt: null, syncError: null,
+  syncLookbackDays: null, defaultSyncLookbackDays: 7,
 };
+
+test('regular syncs include today in addition to the lookback and honor account overrides including zero', () => {
+  assert.equal(syncLookbackInput(dashboard).range, 'today and the previous 7 calendar days');
+  assert.equal(syncLookbackInput({ ...dashboard, defaultSyncLookbackDays: 1 }).range, 'today and yesterday');
+  assert.equal(syncLookbackInput({ ...dashboard, syncLookbackDays: 0 }).range, 'today only');
+  assert.equal(syncLookbackInput({ ...dashboard, syncLookbackDays: 14 }, '0').days, 0);
+  assert.equal(syncLookbackInput(dashboard, '30').days, 30);
+});
+
+test('blank, fractional and out-of-range lookbacks cannot be saved as today or a reset', () => {
+  for (const value of ['', ' ', 'abc', '-1', '3.5', '31']) {
+    assert.equal(syncLookbackInput(dashboard, value).days, undefined);
+  }
+});
 
 test('pending grants keep the account manageable and sync retryable until reconnect is required', () => {
   const pending = connectionState({ ...dashboard, syncError: 'Link your account.', syncAction: 'link-account' });

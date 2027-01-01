@@ -43,7 +43,10 @@ internal sealed partial class AccountStore
     internal void ReplaceEndurain(string owner, HealthAccount account) =>
         Save(owner, account, [], false, (transaction, _) =>
         {
-            using var remove = Command(transaction, owner, "DELETE FROM endurain_activities WHERE owner=$owner");
+            using var remove = Command(transaction, owner, """
+                DELETE FROM endurain_activities WHERE owner=$owner;
+                DELETE FROM endurain_tombstones WHERE owner=$owner;
+                """);
             remove.ExecuteNonQuery();
         });
 
@@ -51,13 +54,25 @@ internal sealed partial class AccountStore
         IReadOnlyDictionary<Guid, EndurainSession?> changes, bool beginSnapshot, bool finishSnapshot, SyncRange? range = null) =>
         Save(owner, account, [], false, (transaction, aes) =>
         {
-            var connectionId = account.EndurainSync!.ConnectionId;
+            var source = account.EndurainSync!;
+            // A cursor server's list can lag the feed. It can add missing IDs but never replace or prune them.
+            var authoritative = range == null || source.UseList;
             // A fresh cursor walks the whole inventory. Don't infer deletions until the final page.
-            if (beginSnapshot) Mark("UPDATE endurain_activities SET seen=0 WHERE owner=$owner");
-            using var remove = Command(transaction, owner, "DELETE FROM endurain_activities WHERE owner=$owner AND activity=$id");
-            using var write = Command(transaction, owner, """
+            if (authoritative && beginSnapshot) Mark("UPDATE endurain_activities SET seen=0 WHERE owner=$owner");
+            using var remove = Command(transaction, owner, """
+                DELETE FROM endurain_activities WHERE owner=$owner AND activity=$id;
+                INSERT INTO endurain_tombstones(owner, activity) VALUES ($owner,$id)
+                ON CONFLICT(owner,activity) DO NOTHING;
+                """);
+            using var write = Command(transaction, owner, authoritative ? """
+                DELETE FROM endurain_tombstones WHERE owner=$owner AND activity=$id;
                 INSERT INTO endurain_activities(owner,activity,day,payload,seen) VALUES ($owner,$id,$day,$payload,1)
                 ON CONFLICT(owner,activity) DO UPDATE SET day=excluded.day,payload=excluded.payload,seen=1
+                """ : """
+                INSERT INTO endurain_activities(owner,activity,day,payload,seen)
+                SELECT $owner,$id,$day,$payload,1
+                WHERE NOT EXISTS (SELECT 1 FROM endurain_tombstones WHERE owner=$owner AND activity=$id)
+                ON CONFLICT(owner,activity) DO NOTHING
                 """);
             var deleteKey = remove.Parameters.Add("$id", SqliteType.Blob);
             var writeKey = write.Parameters.Add("$id", SqliteType.Blob);
@@ -65,9 +80,10 @@ internal sealed partial class AccountStore
             var payload = write.Parameters.Add("$payload", SqliteType.Blob);
             foreach (var (id, session) in changes)
             {
-                var key = ActivityKey(connectionId, id);
+                var key = ActivityKey(source.ConnectionId, id);
                 if (session == null)
                 {
+                    if (range != null) throw new InvalidDataException();
                     deleteKey.Value = key;
                     remove.ExecuteNonQuery();
                     continue;
@@ -80,7 +96,15 @@ internal sealed partial class AccountStore
                 payload.Value = EncryptIfChanged(aes, ActivityIdentity(owner, key, index), session, null)!;
                 write.ExecuteNonQuery();
             }
-            if (finishSnapshot) Mark("DELETE FROM endurain_activities WHERE owner=$owner AND seen=0");
+            if (authoritative && finishSnapshot)
+            {
+                if (range == null)
+                    Mark("""
+                        INSERT OR IGNORE INTO endurain_tombstones(owner, activity)
+                        SELECT owner, activity FROM endurain_activities WHERE owner=$owner AND seen=0
+                        """);
+                Mark("DELETE FROM endurain_activities WHERE owner=$owner AND seen=0");
+            }
 
             void Mark(string sql)
             {

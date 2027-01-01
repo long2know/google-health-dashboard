@@ -2,10 +2,10 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Avatar, Button, FluentProvider, Menu, MenuItem, MenuList, MenuPopover,
-  MenuTrigger, Spinner,
+  MenuTrigger, Spinner, Switch,
 } from '@fluentui/react-components';
 import {
-  ArrowSync20Regular, CheckmarkCircle20Regular, ChevronDown16Regular, Dismiss20Regular,
+  ArrowClockwise20Regular, ArrowSync20Regular, CheckmarkCircle20Regular, ChevronDown16Regular, Dismiss20Regular,
   Eye20Regular, History20Regular, Info20Regular, LinkDismiss20Regular, ShieldCheckmark20Regular,
   Person20Regular, SignOut20Regular, Warning20Regular,
 } from '@fluentui/react-icons';
@@ -18,6 +18,7 @@ import { initialLayout } from './dashboard.ts';
 import { Profile } from './Profile.tsx';
 import { WorkoutCard, WorkoutDialog } from './WorkoutCard.tsx';
 import { NavigationContext, restoreConnection, useBrowserNavigation } from './navigation.tsx';
+import { dashboardChanged, readLiveUpdates, saveLiveUpdates } from './liveUpdates.ts';
 import type { WorkoutEntry, WorkoutLinks } from './exercise.ts';
 import './app.css';
 import './dashboard.css';
@@ -62,7 +63,7 @@ function syncErrorAction(action: Dashboard['syncAction'], reconnect: ReactNode) 
   }
 }
 
-type Action = 'sync' | 'withings' | 'endurain' | 'disconnect' | 'logout';
+type Action = 'sync' | 'withings' | 'endurain' | 'disconnect' | 'logout' | 'refresh';
 
 function App() {
   const appearance = useAppearance();
@@ -81,6 +82,7 @@ function App() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
   const [profileVersion, setProfileVersion] = useState(0);
+  const [live, setLive] = useState(readLiveUpdates);
   const [statusUpdate, setStatusUpdate] = useState<Awaited<ReturnType<typeof api.syncStatus>>>();
   const progress = statusUpdate?.historyProgress ?? null;
   const access = dashboard && !sample ? connectionState(dashboard) : null;
@@ -88,7 +90,6 @@ function App() {
   const dialog = panel === 'privacy' || panel === 'setup' ||
     (access?.linked && (panel === 'history' || panel === 'reconnect' || panel === 'disconnect')) ? panel : undefined;
   const watchHistory = dialog === 'history';
-  const latestRun = dashboard?.syncRuns?.[0]?.id;
 
   useEffect(() => {
     initial.then(result => {
@@ -98,37 +99,59 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!dashboard?.syncRunning && !watchHistory) return;
-    const controller = new AbortController();
-    let timer: number;
+    if (!dashboard || !access?.linked || busy || (!live && !dashboard.syncRunning && !watchHistory)) return;
+    const current = dashboard;
+    const brief = !current.syncRunning && !watchHistory;
+    const interval = current.syncRunning ? 2500 : watchHistory ? 10000 : 15000;
+    let controller: AbortController | undefined;
+    let timer: number | undefined;
     let failures = 0;
+    function pause() {
+      window.clearTimeout(timer);
+      controller?.abort();
+      controller = undefined;
+    }
+    function wake() {
+      if (document.hidden) pause();
+      else if (!controller) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(check, 0);
+      }
+    }
     async function check() {
+      if (document.hidden || controller) return;
+      controller = new AbortController();
+      const { signal } = controller;
       try {
-        const status = await api.syncStatus(controller.signal);
-        if (controller.signal.aborted) return;
-        if (status.syncRunning) setStatusUpdate(status);
-        if (!!dashboard?.syncRunning !== status.syncRunning || latestRun !== status.syncRuns?.[0]?.id ||
-            !!dashboard?.googleRunning !== !!status.googleRunning ||
-            !!dashboard?.withingsRunning !== !!status.withingsRunning ||
-            !!dashboard?.endurainRunning !== !!status.endurainRunning) {
-          const next = await api.dashboard();
-          if (!controller.signal.aborted) {
-            setDashboard(next);
-            setError(error => error === waitingForServer ? null : error);
-          }
-          if (!next.syncRunning && !watchHistory) return;
+        const status = await api.syncStatus(signal, brief);
+        if (signal.aborted) return;
+        if (!brief && status.syncRunning) setStatusUpdate(status);
+        if (dashboardChanged(current, status)) {
+          const next = await api.dashboard(signal);
+          if (signal.aborted) return;
+          setDashboard(previous => previous === current ? next : previous);
         }
+        setError(error => error === waitingForServer ? null : error);
         failures = 0;
       } catch {
-        if (controller.signal.aborted) return;
-        if (++failures === 3) setError(waitingForServer);
+        if (signal.aborted) return;
+        if (++failures === 3 && !brief) setError(waitingForServer);
       }
-      if (!controller.signal.aborted) timer = window.setTimeout(check, failures ? 6000 : dashboard?.syncRunning ? 2500 : 10000);
+      controller = undefined;
+      timer = window.setTimeout(check, failures ? Math.min(60000, Math.max(6000, interval) * failures) : interval);
     }
-    timer = window.setTimeout(check, dashboard?.syncRunning ? 1000 : 0);
-    return () => { controller.abort(); window.clearTimeout(timer); setStatusUpdate(undefined); };
-  }, [dashboard?.syncRunning, dashboard?.googleRunning, dashboard?.withingsRunning, dashboard?.endurainRunning,
-    dashboard?.userName, watchHistory, latestRun]);
+    if (!document.hidden) timer = window.setTimeout(check, current.syncRunning ? 1000 : watchHistory ? 0 : interval);
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    window.addEventListener('focus', wake);
+    return () => {
+      pause();
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
+      window.removeEventListener('focus', wake);
+      setStatusUpdate(undefined);
+    };
+  }, [dashboard, watchHistory, access?.linked, busy, live]);
 
   function openPanel(panel: Panel | 'profile') {
     setDeleteError(null);
@@ -138,6 +161,12 @@ function App() {
   function closePanel() {
     navigation.close({ panel: undefined });
     setDeleteError(null);
+  }
+
+  async function saveSyncSettings(lookbackDays: number | null) {
+    await api.saveSyncSettings(lookbackDays);
+    setDashboard(current => current && current.userName === dashboard?.userName
+      ? { ...current, syncLookbackDays: lookbackDays } : current);
   }
 
   async function saveLayout(layout: Layout) {
@@ -196,6 +225,10 @@ function App() {
         window.location.reload();
         return;
       }
+      if (action === 'refresh') {
+        setDashboard(await api.dashboard());
+        return;
+      }
       if (action === 'withings' || action === 'endurain') {
         setDashboard(action === 'withings' ? await api.syncWithings(options) : await api.syncEndurain(options));
         return;
@@ -228,6 +261,14 @@ function App() {
       <output>{dashboard && syncLabel(dashboard)}
         {dashboard?.googleRunning && progress && progress.checked < progress.total &&
           ` · History ${historyPercent(progress)}%`}</output>
+      <Switch className="live-updates" label="Live updates" checked={live} onChange={(_, { checked }) => {
+        setLive(checked);
+        saveLiveUpdates(checked);
+      }} />
+      <Button disabled={!!busy} icon={busy === 'refresh' ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />}
+        onClick={() => run('refresh')} title="Refresh saved readings from the server" aria-label="Refresh" aria-busy={busy === 'refresh'}>
+        <span className="sync-caption">Refresh</span>
+      </Button>
       <Button as="a" {...link({ panel: 'history' }, { modal: true })} disabled={!!busy} icon={<History20Regular />}
         aria-label="Sync history" title="Sync history">
         <span className="sync-caption">Sync history</span>
@@ -366,6 +407,7 @@ function App() {
       {dashboard && dialog && (
         <ConnectionPanel open panel={dialog} dashboard={dashboard} api={api} close={closePanel}
           progress={progress} sync={options => run('sync', options)} busy={!!busy} syncError={error}
+          saveSyncSettings={saveSyncSettings}
           withingsProgress={statusUpdate?.withings ?? undefined} endurainProgress={statusUpdate?.endurain}
           syncSource={(source, range) => run(source, range)}
           runs={statusUpdate?.syncRuns ?? dashboard.syncRuns ?? []}

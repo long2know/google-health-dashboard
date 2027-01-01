@@ -17,6 +17,8 @@ internal sealed class DashboardSettings
     internal string? ClientSecret { get; }
     internal byte[]? EncryptionKey { get; }
     internal int SyncMinutes { get; }
+    internal const int MaxSyncLookbackDays = 30;
+    internal int SyncLookbackDays { get; }
     internal int SyncTimeoutSeconds { get; }
     internal int GoogleTimeoutSeconds { get; }
     internal string WithingsRedirectUri => Origin + Mount + "/oauth/withings/callback";
@@ -63,6 +65,9 @@ internal sealed class DashboardSettings
         SyncMinutes = Number("SyncMinutes", 60);
         if (SyncMinutes != 0 && SyncMinutes is < 15 or > 1440)
             throw new InvalidOperationException("SyncMinutes must be 0 (manual only) or between 15 and 1440.");
+        SyncLookbackDays = Number("SyncLookbackDays", 7);
+        if (SyncLookbackDays is < 0 or > MaxSyncLookbackDays)
+            throw new InvalidOperationException($"SyncLookbackDays must be between 0 and {MaxSyncLookbackDays}.");
         SyncTimeoutSeconds = Number("SyncTimeoutSeconds", 240);
         GoogleTimeoutSeconds = Number("Google:TimeoutSeconds", 30);
         if (SyncTimeoutSeconds is < 30 or > 900 || GoogleTimeoutSeconds is < 5 or > 120 || GoogleTimeoutSeconds >= SyncTimeoutSeconds)

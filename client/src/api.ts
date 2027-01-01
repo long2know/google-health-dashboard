@@ -24,15 +24,15 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     return response;
   }
 
-  async function load(path: string, method: 'GET' | 'POST', payload?: object): Promise<Dashboard> {
-    const response = await request(path, method, payload);
+  async function load(path: string, method: 'GET' | 'POST', payload?: object, signal?: AbortSignal): Promise<Dashboard> {
+    const response = await request(path, method, payload, signal);
     return response.json();
   }
 
   return {
     connectAction: `${base}/api/google/connect`,
     callbackPath: `${base}/oauth/google/callback`,
-    dashboard: () => load('dashboard', 'GET'),
+    dashboard: (signal?: AbortSignal) => load('dashboard', 'GET', undefined, signal),
     async stepLeaderboard(signal?: AbortSignal): Promise<Leaderboard> {
       return (await request('leaderboard', 'GET', undefined, signal)).json();
     },
@@ -61,14 +61,16 @@ export function createApi(basePath: string, send: typeof fetch = fetch) {
     async workoutRoute(id: string, signal?: AbortSignal): Promise<WorkoutRoute> {
       return (await request('workouts/route', 'POST', { id }, signal)).json();
     },
+    saveSyncSettings: (lookbackDays: number | null) => request('sync/settings', 'POST', { lookbackDays }),
     sync: (options?: ImportRange & { recheckWorkouts?: boolean }) => load('sync', 'POST', options),
     stopSync: ({ source, id }: SyncRun) => load('sync/stop', 'POST', { source, id }),
-    async syncStatus(signal: AbortSignal): Promise<{
+    async syncStatus(signal: AbortSignal, brief = false): Promise<{
+      today?: string; signedIn?: boolean; latestRunId?: string | null; syncLookbackDays?: number | null;
       syncRunning: boolean; googleRunning?: boolean; withingsRunning?: boolean; endurainRunning?: boolean;
       withings?: WithingsStatus | null; endurain?: EndurainProgress | null; historyProgress?: HistoryProgress | null;
       syncRuns?: SyncRun[];
     }> {
-      const response = await request('sync/status', 'GET', undefined, signal);
+      const response = await request(brief ? 'sync/status?brief=true' : 'sync/status', 'GET', undefined, signal);
       return response.json();
     },
     disconnect: () => load('google/disconnect', 'POST'),

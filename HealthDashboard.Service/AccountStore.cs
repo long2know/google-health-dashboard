@@ -35,7 +35,8 @@ internal sealed record HealthAccount(
     StepMembership? StepBoard = null,
     int? ManualHistoryDays = null,
     DateOnly? HistoryFrom = null,
-    IReadOnlyList<SyncRun>? SyncRuns = null)
+    IReadOnlyList<SyncRun>? SyncRuns = null,
+    int? SyncLookbackDays = null)
 {
     internal IReadOnlyList<EndurainSession> ImportedActivities { get; init; } = [];
 
@@ -101,6 +102,11 @@ internal sealed partial class AccountStore
                 PRIMARY KEY (owner, activity)
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS endurain_by_day ON endurain_activities(owner, day);
+            CREATE TABLE IF NOT EXISTS endurain_tombstones (
+                owner TEXT NOT NULL REFERENCES accounts(owner) ON DELETE CASCADE,
+                activity BLOB NOT NULL,
+                PRIMARY KEY (owner, activity)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS withings_days (
                 owner TEXT NOT NULL REFERENCES accounts(owner) ON DELETE CASCADE,
                 day INTEGER NOT NULL,

@@ -125,10 +125,10 @@ internal static class Program
             var user = DashboardUser.From(context.User, settings);
             return accounts.View(user, sync: worker.State(user?.Owner));
         });
-        app.MapGet("/api/sync/status", (HttpContext context, SyncWorker worker, HealthAccounts accounts) =>
+        app.MapGet("/api/sync/status", (HttpContext context, SyncWorker worker, HealthAccounts accounts, bool? brief) =>
         {
             var user = DashboardUser.From(context.User, settings);
-            return accounts.SyncStatus(user?.Owner, worker.State(user?.Owner));
+            return accounts.SyncStatus(user?.Owner, worker.State(user?.Owner), brief == true);
         });
         app.MapPost("/api/sync/stop", IResult (HttpContext context, SyncWorker worker, HealthAccounts accounts, StopSyncRequest request) =>
         {
@@ -138,6 +138,16 @@ internal static class Program
                 return Results.BadRequest(new { error = "Choose a running sync." });
             worker.Stop(user.Owner, request);
             return Results.Json(accounts.View(user, sync: worker.State(user.Owner)));
+        });
+        app.MapPost("/api/sync/settings", async Task<IResult> (HttpContext context, HealthAccounts accounts, SyncSettingsRequest request) =>
+        {
+            var user = DashboardUser.From(context.User, settings);
+            if (user == null) return SignInRequired();
+            if (request.LookbackDays is < 0 or > DashboardSettings.MaxSyncLookbackDays)
+                return Results.BadRequest(new { error = $"Choose 0 to {DashboardSettings.MaxSyncLookbackDays} days back." });
+            if (!await accounts.SaveSyncLookbackAsync(user.Owner, request.LookbackDays, context.RequestAborted))
+                return Results.Conflict(new { error = "Connect Google Health before saving sync settings." });
+            return Results.NoContent();
         });
         app.MapPost("/api/google/connect", GoogleSignIn.Start);
         WithingsEndpoints.Map(app, settings);
@@ -259,6 +269,7 @@ internal static class Program
 
     private sealed record WorkoutRequest(string Id);
     private sealed record LinkRequest(string Id, WorkoutLinks Links);
+    private sealed record SyncSettingsRequest([property: System.Text.Json.Serialization.JsonRequired] int? LookbackDays);
 
     private static async Task<IResult> EndurainAsync(HttpContext context, Func<CancellationToken, Task<IResult>> action)
     {

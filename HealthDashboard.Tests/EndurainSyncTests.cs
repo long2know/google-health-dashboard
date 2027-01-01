@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace HealthDashboard.Tests;
@@ -20,6 +21,9 @@ public sealed partial class SignInTests
         id, activity_type = "ride", start_time = DateTime.UtcNow.Date.AddDays(-ago).AddHours(10),
         distance = 4200, total_elapsed_time = 1200, name = "Private bike ride", city = "Private city"
     };
+
+    private static HttpResponseMessage ActivityPage(params object[] items) =>
+        Reply(new { items, page = 1, total = items.Length, num_records = 200 });
 
     private static HttpResponseMessage Changes(string cursor, bool more, params (string Id, int? Ago)[] rows) =>
         Reply(new
@@ -135,6 +139,163 @@ public sealed partial class SignInTests
     }
 
     [Fact]
+    public async Task CursorSyncFindsAWeekLateActivityWithoutDuplicatingItOrReplacingCommittedSummaries()
+    {
+        await SignIn("alice");
+        await ConnectEndurain();
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var original = store.ReadMetadata(owner)!.EndurainSync!;
+        Assert.NotNull(original.Cursor);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var cursors = new List<string>();
+        var filters = new List<(DateOnly Start, DateOnly End)>();
+        google.ReadEndurain = (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            var query = QueryHelpers.ParseQuery(uri.Query);
+            if (uri.AbsolutePath == "/api/v1/sync")
+            {
+                cursors.Add(query["cursor"].ToString());
+                return Task.FromResult(Changes($"delta-{cursors.Count}", false));
+            }
+            filters.Add((DateOnly.Parse(query["start_date"].ToString()), DateOnly.Parse(query["end_date"].ToString())));
+            return Task.FromResult(ActivityPage(Activity(SecondId, 7),
+                filters.Count == 1 ? Activity(Guid.NewGuid().ToString(), 8) : Activity(ImportedId, 3)));
+        };
+
+        Assert.Equal(2, (await SyncActivities()).GetProperty("endurain").GetProperty("imported").GetInt32());
+        await Dashboard(sync: true);
+        var saved = store.ReadWithActivities(owner)!;
+        Assert.Equal([original.Cursor, "delta-1"], cursors);
+        Assert.Equal(2, filters.Count);
+        Assert.All(filters, window => Assert.Equal((today.AddDays(-8), today.AddDays(1)), window));
+        Assert.Null(saved.EndurainSync!.Error);
+        Assert.Equal("delta-2", saved.EndurainSync.Cursor);
+        Assert.Equal(original.Coverage, saved.EndurainSync.Coverage);
+        Assert.Equal(2, saved.ImportedActivities.Count);
+        Assert.Contains(saved.ImportedActivities, a => a.Id.ToString() == ImportedId && a.Sport == "run");
+        Assert.Contains(saved.ImportedActivities, a => a.Id.ToString() == SecondId && a.Date == today.AddDays(-7));
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(10, 10)]
+    [InlineData(30, 14)]
+    public async Task ScheduledEndurainLookbackUsesLocalDatesAndStopsAtItsOwnImportStart(int lookback, int expected)
+    {
+        await SignIn("alice", "America/Los_Angeles");
+        var now = new DateTimeOffset(2026, 3, 9, 5, 30, 0, TimeSpan.Zero);
+        var today = new DateOnly(2026, 3, 8);
+        var history = new SyncRange(today.AddDays(-14), today);
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var account = store.ReadMetadata(owner)!;
+        google.ExpectedKey = "test-only-activity-access";
+        store.SaveMetadata(owner, account with
+        {
+            SyncLookbackDays = lookback, Endurain = new(Site, google.ExpectedKey),
+            EndurainSync = new(Guid.NewGuid(), [history], Cursor: "prior", IncludesMaxBpm: true,
+                HistoryDays: history.Days, HistoryFrom: history.From)
+        });
+        google.ReadEndurain = (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/v1/sync") return Task.FromResult(Changes("later", false));
+            var query = QueryHelpers.ParseQuery(request.RequestUri.Query);
+            Assert.Equal(today.AddDays(-expected - 1), DateOnly.Parse(query["start_date"].ToString()));
+            Assert.Equal(today.AddDays(1), DateOnly.Parse(query["end_date"].ToString()));
+            object Ride(string id, int ago) => new { id, activity_type = "ride", start_time = now.AddDays(-ago) };
+            return Task.FromResult(ActivityPage(Ride(ImportedId, expected), Ride(SecondId, expected + 1)));
+        };
+        using var config = new ConfigurationManager { ["HealthDashboard:Google:AllowedEmails"] = account.Email };
+        var accounts = ActivatorUtilities.CreateInstance<HealthAccounts>(app.Services,
+            new DashboardSettings(config), new WeightClock(now));
+        await accounts.SyncEndurainAsync(owner, scheduled: true, recheck: false, default);
+        var saved = store.ReadWithActivities(owner)!;
+        Assert.Null(saved.EndurainSync!.Error);
+        Assert.Equal(today.AddDays(-expected), Assert.Single(saved.ImportedActivities).Date);
+    }
+
+    [Fact]
+    public async Task FailedRecentListKeepsTheCommittedCursorAndRetryCannotUndoFeedEditsOrDeletions()
+    {
+        await SignIn("alice");
+        var lists = 0;
+        var untouched = Guid.NewGuid().ToString();
+        google.ReadEndurain = (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            var query = QueryHelpers.ParseQuery(uri.Query);
+            if (uri.AbsolutePath == "/api/v1/sync")
+                return Task.FromResult(query.GetValueOrDefault("cursor").ToString() switch
+                {
+                    "" => Changes("initial", false, (ImportedId, 2), (SecondId, 4), (untouched, 1)),
+                    "initial" => Changes("edited", false, (ImportedId, 45), (SecondId, null)),
+                    "edited" => Changes("recovered", false),
+                    _ => throw new InvalidOperationException("Unexpected cursor")
+                });
+            if (!query.ContainsKey("start_date")) return Task.FromResult(ActivityPage());
+            return Task.FromResult(++lists == 1 ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : ActivityPage(Activity(ImportedId, 2), Activity(SecondId, 4)));
+        };
+        await ConnectEndurain();
+        Assert.Equal(0, lists);
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var before = store.ReadMetadata(owner)!.EndurainSync!;
+        await SyncActivities();
+        var failed = store.ReadWithActivities(owner)!;
+        Assert.NotNull(failed.EndurainSync!.Error);
+        Assert.Equal("edited", failed.EndurainSync.Cursor);
+        Assert.Equal(before.LastSyncedAt, failed.EndurainSync.LastSyncedAt);
+        Assert.Equal(2, failed.ImportedActivities.Count);
+        Assert.Contains(failed.ImportedActivities, a => a.Id.ToString() == untouched);
+        var edited = Assert.Single(failed.ImportedActivities, a => a.Id.ToString() == ImportedId);
+        Assert.Equal(DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-45), edited.Date);
+        await SyncActivities();
+        var recovered = store.ReadWithActivities(owner)!;
+        Assert.Equal(2, lists);
+        Assert.Null(recovered.EndurainSync!.Error);
+        Assert.Equal("recovered", recovered.EndurainSync.Cursor);
+        Assert.Equal(failed.ImportedActivities, recovered.ImportedActivities);
+    }
+
+    [Fact]
+    public async Task AStaleLookbackCannotRestoreDeletedActivitiesAfterAFeedRebuild()
+    {
+        await SignIn("alice");
+        var pages = 0;
+        var lists = 0;
+        google.ReadEndurain = (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.EndsWith("/activities"))
+            {
+                if (!QueryHelpers.ParseQuery(uri.Query).ContainsKey("start_date")) return Task.FromResult(ActivityPage());
+                lists++;
+                return Task.FromResult(ActivityPage(Activity(ImportedId, 1), Activity(SecondId, 2)));
+            }
+            return Task.FromResult(++pages switch
+            {
+                1 => Changes("one", false, (ImportedId, 1), (SecondId, 2)),
+                2 => Changes("two", false, (ImportedId, null)),
+                3 => new HttpResponseMessage(HttpStatusCode.Gone),
+                4 => Changes("rebuilt", false),
+                5 => Changes("unchanged", false),
+                _ => Changes("recreated", false, (ImportedId, 1))
+            });
+        };
+        await ConnectEndurain();
+        foreach (var expected in new[] { 1, 0, 0, 1 })
+        {
+            var status = (await SyncActivities()).GetProperty("endurain");
+            Assert.Null(status.GetProperty("error").GetString());
+            Assert.Equal(expected, status.GetProperty("imported").GetInt32());
+        }
+        Assert.Equal(3, lists);
+    }
+
+    [Fact]
     public async Task ActivityEditsAndDeletesResumeAtTheLastCommittedPageAndExpiredCursorsRebuildSafely()
     {
         await SignIn("alice");
@@ -199,6 +360,7 @@ public sealed partial class SignInTests
         google.ReadEndurain = (request, _) =>
         {
             var uri = request.RequestUri!;
+            if (uri.AbsolutePath.EndsWith("/activities")) return Task.FromResult(ActivityPage());
             Assert.Equal("/api/v1/sync", uri.AbsolutePath);
             cursors.Add(QueryHelpers.ParseQuery(uri.Query).GetValueOrDefault("cursor").ToString());
             var record = new { id = ImportedId, activity_type = "run", start_time = DateTime.UtcNow.AddDays(-180),
@@ -210,13 +372,14 @@ public sealed partial class SignInTests
         };
         var imported = await SyncActivities();
         Assert.Equal(365, imported.GetProperty("endurain").GetProperty("historyDays").GetInt32());
+        Assert.Equal(1, google.EndurainCalls);
         var refreshed = await SyncActivities();
         var workout = Assert.Single(Assert.Single(refreshed.GetProperty("days").EnumerateArray())
             .GetProperty("workouts").EnumerateArray());
         Assert.Equal(172, workout.GetProperty("maxBpm").GetDouble());
         Assert.Equal(128, workout.GetProperty("averageBpm").GetDouble());
         Assert.Equal(["", "updated"], cursors);
-        Assert.Equal(2, google.EndurainCalls);
+        Assert.Equal(3, google.EndurainCalls);
     }
 
     [Fact]
@@ -255,6 +418,7 @@ public sealed partial class SignInTests
         var filters = new List<(DateOnly Start, DateOnly End)>();
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var incomplete = false;
+        var removed = false;
         var feedRequests = 0;
         google.ReadEndurain = (request, _) =>
         {
@@ -271,7 +435,7 @@ public sealed partial class SignInTests
             var end = DateOnly.Parse(query["end_date"].ToString());
             filters.Add((start, end));
             var items = new List<object>();
-            if (start <= today.AddDays(-3) && end >= today.AddDays(-3) && !incomplete) items.Add(Activity(ImportedId, 3));
+            if (start <= today.AddDays(-7) && end >= today.AddDays(-7) && !removed) items.Add(Activity(ImportedId, 7));
             if (start <= today.AddDays(-52) && end >= today.AddDays(-52)) items.Add(Activity(SecondId, 52));
             return Task.FromResult(Reply(new { items, page = 1, total = items.Count + (incomplete ? 1 : 0), num_records = 200 }));
         };
@@ -279,11 +443,16 @@ public sealed partial class SignInTests
         Assert.Equal(2, (await Dashboard()).GetProperty("endurain").GetProperty("imported").GetInt32());
         Assert.True(filters.Count >= 3);
         filters.Clear();
+        removed = true;
         incomplete = true;
         var partial = await SyncActivities();
         Assert.NotNull(partial.GetProperty("endurain").GetProperty("error").GetString());
         Assert.Equal(2, partial.GetProperty("endurain").GetProperty("imported").GetInt32());
-        Assert.Equal((today.AddDays(-7), today.AddDays(1)), Assert.Single(filters));
+        Assert.Equal((today.AddDays(-8), today.AddDays(1)), Assert.Single(filters));
+        incomplete = false;
+        var complete = await SyncActivities();
+        Assert.Equal(1, complete.GetProperty("endurain").GetProperty("imported").GetInt32());
+        Assert.Contains(SecondId, complete.GetRawText());
         Assert.Equal(1, feedRequests);
     }
 

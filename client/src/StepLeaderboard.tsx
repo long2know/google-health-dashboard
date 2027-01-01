@@ -195,6 +195,7 @@ export function StepLeaderboard({ api, data }: { api?: Api; data: HealthData }) 
       {count > 3 && <button type="button" className="board-more" aria-expanded={expanded} aria-controls={`${heading}-ranks`}
         onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer' : `Show all ${count} members`}</button>}
       {api && error && <p className="error-text" role="alert">Couldn’t refresh the board. {error}</p>}
+      {api && loaded && !board.code && <p>Google Health doesn’t share your friends list with this dashboard. Create or join a board here to compare steps.</p>}
       {api && loaded && (
         <div className="board-actions">
           {controls.map(action => <button key={action} type="button" disabled={loading} aria-haspopup="dialog"

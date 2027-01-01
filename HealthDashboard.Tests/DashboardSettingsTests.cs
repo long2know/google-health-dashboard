@@ -41,6 +41,16 @@ public sealed class DashboardSettingsTests
     }
 
     [Theory]
+    [InlineData("-1")]
+    [InlineData("31")]
+    [InlineData("1.5")]
+    public void RejectsInvalidSyncLookbacks(string value)
+    {
+        using var config = new ConfigurationManager { ["HealthDashboard:SyncLookbackDays"] = value };
+        Assert.Throws<InvalidOperationException>(() => new DashboardSettings(config));
+    }
+
+    [Theory]
     [InlineData("90", "90")]
     [InlineData("30", "60")]
     [InlineData("5", "4")]

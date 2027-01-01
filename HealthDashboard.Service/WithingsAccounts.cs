@@ -165,7 +165,7 @@ internal sealed partial class HealthAccounts
             account = BeginRun(account, runId, "withings", scheduled, request, history);
             store.SaveMetadata(owner, account);
             var range = request?.ResumeHistory == true && source.CoverageIncludesComposition
-                ? history.LatestGap(source.Coverage, 90) : new SyncRange(today.AddDays(1 - Math.Min(3, history.Days)), today);
+                ? history.LatestGap(source.Coverage, 90) : RecentRange(account, history);
             var renewed = false;
             try
             {

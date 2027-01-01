@@ -107,7 +107,7 @@ public sealed partial class SignInTests
         feed.Starts.Clear();
         feed.RestrictTypes = false;
         await accounts.SyncWithingsAsync(owner, false, default);
-        Assert.Equal([oldest.AddDays(87), oldest], feed.Starts);
+        Assert.Equal([oldest.AddDays(82), oldest], feed.Starts);
         Assert.False(store.ReadMetadata(owner)!.Withings!.CoreOnly);
     }
 
@@ -135,12 +135,12 @@ public sealed partial class SignInTests
         var interrupted = store.Read(owner)!;
         Assert.NotNull(interrupted.Withings!.Error);
         Assert.Equal(previous, Assert.Single(Assert.Single(interrupted.Days).Withings!));
-        Assert.Equal([today.AddDays(-2), today.AddDays(-92), oldest], feed.Starts);
+        Assert.Equal([today.AddDays(-7), today.AddDays(-97), oldest], feed.Starts);
 
         feed.FailOldest = false;
         feed.Starts.Clear();
         await accounts.SyncWithingsAsync(owner, false, default);
-        Assert.Equal([today.AddDays(-2), oldest], feed.Starts);
+        Assert.Equal([today.AddDays(-7), oldest], feed.Starts);
         var recovered = store.Read(owner)!;
         Assert.Null(recovered.Withings!.Error);
         Assert.Equal(grant, recovered.Withings.Grant);
@@ -151,7 +151,13 @@ public sealed partial class SignInTests
 
         feed.Starts.Clear();
         await accounts.SyncWithingsAsync(owner, false, default);
+        Assert.Equal(today.AddDays(-7), Assert.Single(feed.Starts));
+
+        feed.Starts.Clear();
+        await accounts.SaveSyncLookbackAsync(owner, 2, default);
+        await accounts.SyncWithingsAsync(owner, false, default);
         Assert.Equal(today.AddDays(-2), Assert.Single(feed.Starts));
+        Assert.Equal(day.Withings, store.Read(owner)!.Days[0].Withings);
     }
 
     private sealed class WeightClock(DateTimeOffset now) : TimeProvider

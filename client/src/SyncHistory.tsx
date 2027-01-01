@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { Button, Checkbox } from '@fluentui/react-components';
 import { CheckmarkCircle20Regular, ErrorCircle20Regular, Warning20Regular } from '@fluentui/react-icons';
-import { connectionState, dateLabel, historyPercent, importStatus, type Dashboard, type EndurainProgress, type HistoryProgress, type SyncRun } from './health.ts';
+import {
+  connectionState, dateLabel, historyPercent, importStatus, syncLookbackInput,
+  type Dashboard, type EndurainProgress, type HistoryProgress, type SyncRun,
+} from './health.ts';
 import { offsetDate } from './dashboard.ts';
-import type { Api, ImportRange } from './api.ts';
+import { errorText, type Api, type ImportRange } from './api.ts';
 import { useNavigation } from './navigation.tsx';
 
 const outcomes = {
@@ -20,6 +23,7 @@ export interface HistoryControls {
   withingsProgress: Dashboard['withings'];
   endurainProgress?: EndurainProgress | null;
   busy: boolean;
+  saveSyncSettings: (lookbackDays: number | null) => Promise<void>;
   sync: (options?: Parameters<Api['sync']>[0]) => void;
   syncSource: (source: 'endurain' | 'withings', range?: ImportRange) => void;
   runs: SyncRun[];
@@ -45,6 +49,56 @@ const states = {
 };
 
 type HistoryProps = HistoryControls & { dashboard: Dashboard };
+
+function SyncSettings({ dashboard, busy, saveSyncSettings }: HistoryProps) {
+  const [draft, setDraft] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { value, days, range } = syncLookbackInput(dashboard, draft);
+  const inherited = dashboard.syncLookbackDays === null;
+  const changed = draft !== undefined && days !== dashboard.syncLookbackDays;
+
+  async function save(next: number | null) {
+    if (busy || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      if (next !== dashboard.syncLookbackDays) await saveSyncSettings(next);
+      setDraft(undefined);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="history-import" aria-label="Regular sync lookback" onSubmit={event => {
+      event.preventDefault();
+      if (changed && days !== undefined) void save(days);
+    }}>
+      <div className="history-heading">
+        <h2>Regular sync lookback</h2>
+        <output>{saving ? 'Saving…' : changed ? 'Not saved' : inherited ? 'Server default' : 'Saved for you'}</output>
+      </div>
+      <div className="history-actions">
+        <label>Days back (0–30)
+          <input type="number" required min={0} max={30} step={1} inputMode="numeric" value={value}
+            disabled={busy || saving} aria-invalid={days === undefined} aria-describedby="lookback-help"
+            onChange={event => { setDraft(event.target.value); setError(null); }} />
+        </label>
+        <Button type="submit" appearance="primary" disabled={busy || saving || !changed || days === undefined}>Save</Button>
+        <Button type="button" disabled={busy || saving || (inherited && !changed)} onClick={() => save(null)}>
+          Use server default ({dashboard.defaultSyncLookbackDays})
+        </Button>
+      </div>
+      <p id="lookback-help" aria-live="polite">{range
+        ? `All sources recheck ${range}. Import start dates stay the same.`
+        : <span className="error-text">Enter a whole number from 0 to 30.</span>}</p>
+      {error && <p role="alert" className="error-text">{error}</p>}
+    </form>
+  );
+}
 
 function HistoryHeading({ name, status }: { name: string; status: ReturnType<typeof importStatus> }) {
   return (
@@ -207,6 +261,7 @@ export function HistoryImport(props: HistoryProps) {
   const { route, navigate } = useNavigation();
   return (
     <>
+      <SyncSettings key={dashboard.userName} {...props} />
       <p>Resume continues missing dates. Re-sync reads the saved range again and updates records in place, without duplicates.</p>
       {!!runs.length && <details className="import-log" open={!!route.imports} onToggle={event => {
         const open = event.currentTarget.open;

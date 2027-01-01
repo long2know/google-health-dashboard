@@ -222,8 +222,8 @@ public sealed partial class SignInTests : IAsyncLifetime
         var first = await Dashboard(sync: true);
         Assert.Equal(2, google.RefreshCount);
         Assert.Equal(1, first.GetProperty("syncHistory")[0].GetProperty("retries").GetInt32());
-        Assert.Equal(7, first.GetProperty("syncHistory")[0].GetProperty("windowDays").GetInt32());
-        Assert.Equal(83, first.GetProperty("syncHistory")[0].GetProperty("historyDaysRead").GetInt32());
+        Assert.Equal(8, first.GetProperty("syncHistory")[0].GetProperty("windowDays").GetInt32());
+        Assert.Equal(82, first.GetProperty("syncHistory")[0].GetProperty("historyDaysRead").GetInt32());
         var store = app.Services.GetRequiredService<AccountStore>();
         var owner = Assert.Single(store.Owners());
         var current = store.Read(owner)!;
@@ -239,10 +239,10 @@ public sealed partial class SignInTests : IAsyncLifetime
             new DashboardSettings(config), TimeProvider.System, app.Services.GetRequiredService<ILogger<HealthAccounts>>());
         await accounts.SyncAsync(owner, scheduled: true, CancellationToken.None);
         var recovered = store.Read(owner)!;
-        Assert.Equal(3, recovered.SyncHistory![0].WindowDays);
+        Assert.Equal(8, recovered.SyncHistory![0].WindowDays);
         Assert.Equal(0, recovered.SyncHistory![0].HistoryDaysRead);
         Assert.Equal("success", recovered.SyncHistory[0].Outcome);
-        Assert.Contains(DateTime.UtcNow.AddDays(-2).ToString("yyyy-MM-dd"), google.SleepFilter);
+        Assert.Contains(DateTime.UtcNow.AddDays(-7).ToString("yyyy-MM-dd"), google.SleepFilter);
         Assert.Equal(433, recovered.Days[0].SleepMinutes);
         Assert.Equal(90, recovered.Days.Count);
         Assert.Null(recovered.SyncError);
@@ -524,11 +524,11 @@ public sealed partial class SignInTests : IAsyncLifetime
         Assert.DoesNotContain(key, view.GetRawText());
         Assert.DoesNotContain(key, Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Database)));
         Assert.Equal(JsonValueKind.Null, (await Read("999")).ValueKind);
-        Assert.Equal(4, google.EndurainCalls);
+        Assert.Equal(5, google.EndurainCalls);
         var matched = await Read();
         Assert.Equal("https://www.strava.com/activities/4832123456789876", matched.GetProperty("links").GetProperty("strava").GetString());
         Assert.Equal(142, matched.GetProperty("samples")[0].GetProperty("bpm").GetInt32());
-        Assert.Equal(6, google.EndurainCalls);
+        Assert.Equal(7, google.EndurainCalls);
         Assert.Contains("4832123456789876", view.GetRawText());
         Assert.DoesNotContain("sample-cursor", view.GetRawText());
         Assert.DoesNotContain("4832123456789876", Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Database)));
@@ -541,7 +541,7 @@ public sealed partial class SignInTests : IAsyncLifetime
         await SignIn("alice");
         Assert.Equal(HttpStatusCode.NoContent, (await Send("api/endurain/disconnect", HttpMethod.Post)).StatusCode);
         Assert.Equal(JsonValueKind.Null, (await Read()).ValueKind);
-        Assert.Equal(6, google.EndurainCalls);
+        Assert.Equal(7, google.EndurainCalls);
         Assert.Equal(JsonValueKind.Null, (await Dashboard()).GetProperty("endurainUrl").ValueKind);
         Assert.DoesNotContain("4832123456789876", (await Dashboard()).GetRawText());
     }
@@ -634,7 +634,7 @@ public sealed partial class SignInTests : IAsyncLifetime
         Assert.True(partial.GetProperty("partialSync").GetBoolean());
         Assert.DoesNotContain(FakeGoogle.RunId, partial.GetRawText());
         Assert.Equal(today.AddDays(-103), partial.GetProperty("exerciseFrom").Deserialize<DateOnly>());
-        Assert.DoesNotContain(google.SleepFilters, f => f.Contains(today.AddDays(-7).ToString("yyyy-MM-dd")));
+        Assert.DoesNotContain(google.SleepFilters, f => f.Contains(today.AddDays(-8).ToString("yyyy-MM-dd")));
         var failed = google.ExerciseFilters[^1];
         google.FailWorkoutSecondPage = false;
         google.ExerciseFilters.Clear();
@@ -644,7 +644,7 @@ public sealed partial class SignInTests : IAsyncLifetime
         Assert.Equal(today.AddDays(-119), recovered.GetProperty("exerciseFrom").Deserialize<DateOnly>());
         Assert.Contains(FakeGoogle.RunId, recovered.GetRawText());
         Assert.Equal(failed, google.ExerciseFilters[1]);
-        Assert.Contains(today.AddDays(-2).ToString("yyyy-MM-dd"), Assert.Single(google.SleepFilters));
+        Assert.Contains(today.AddDays(-7).ToString("yyyy-MM-dd"), Assert.Single(google.SleepFilters));
         using var route = await Send("api/workouts/route", HttpMethod.Post, content: JsonContent.Create(new { id = FakeGoogle.RunId }));
         Assert.Equal(HttpStatusCode.OK, route.StatusCode);
         google.ExerciseFilters.Clear();

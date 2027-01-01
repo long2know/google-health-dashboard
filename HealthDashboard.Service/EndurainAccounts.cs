@@ -64,6 +64,7 @@ internal sealed partial class HealthAccounts
                 if (!EndurainTransport.Allowed(connection.BaseUrl, settings))
                     throw new InvalidDataException("Endurain address is not allowed.");
                 var pages = 0;
+                var snapshot = source.RebuildingFrom;
                 var cursors = new HashSet<string>(StringComparer.Ordinal);
                 if (source.Cursor != null) cursors.Add(source.Cursor);
                 while (!source.UseList)
@@ -88,7 +89,7 @@ internal sealed partial class HealthAccounts
                     }
                     if (!Current()) return;
                     if (!cursors.Add(page.Cursor)) throw new InvalidDataException();
-                    var snapshot = initial ? history.From : source.RebuildingFrom;
+                    if (initial) snapshot = history.From;
                     var first = snapshot ?? source.Coverage.FirstOrDefault()?.From ?? history.From;
                     var next = source with
                     {
@@ -102,11 +103,11 @@ internal sealed partial class HealthAccounts
                     pages++;
                     if (!page.HasMore || pages >= 80 || NearDeadline()) break;
                 }
-                // Older servers only offer date windows. A cursor also needs a bounded backfill for an earlier start.
-                var recent = Math.Min(history.Days, source.Coverage.Length == 0 ? 28 : 7);
-                var range = source.UseList && request?.ResumeHistory != true ? new SyncRange(today.AddDays(1 - recent), today)
-                    : source.UseList ? history.LatestGap(source.Coverage, 28)
-                    : source.HasMore ? null : history.LatestGap(source.Coverage, 28);
+                // The owner list can show late arrivals before the change feed. A full inventory already checked them.
+                var refresh = source.UseList ? source.Coverage.Length != 0 : snapshot == null;
+                var range = !source.UseList && source.HasMore ? null
+                    : refresh && request?.ResumeHistory != true ? RecentRange(account!, history)
+                    : history.LatestGap(source.Coverage, 28);
                 while (range != null && pages < 80 && !NearDeadline())
                 {
                     var sessions = await FetchAsync(token => api.ReadHistoryAsync(connection, range.From, range.Through, zone, token));

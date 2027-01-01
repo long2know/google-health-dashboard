@@ -344,6 +344,8 @@ export interface Dashboard extends HealthData {
   reconnectRequired: boolean;
   lastSyncedAt: string | null;
   syncError: string | null;
+  syncLookbackDays: number | null;
+  defaultSyncLookbackDays: number;
   syncAction?: 'enable-api' | 'link-account' | 'reconnect' | null;
   partialSync?: boolean;
   syncRunning?: boolean;
@@ -353,6 +355,14 @@ export interface Dashboard extends HealthData {
   historyProgress?: HistoryProgress | null;
   syncHistory?: SyncAttempt[];
   syncRuns?: SyncRun[];
+}
+
+export function syncLookbackInput(dashboard: Dashboard, draft?: string) {
+  const value = draft ?? String(dashboard.syncLookbackDays ?? dashboard.defaultSyncLookbackDays);
+  const days = Number(value);
+  if (!/^\d+$/.test(value) || days > 30) return { value };
+  const range = days === 0 ? 'today only' : days === 1 ? 'today and yesterday' : `today and the previous ${days} calendar days`;
+  return { value, days, range };
 }
 
 export function connectionState(dashboard: Dashboard) {

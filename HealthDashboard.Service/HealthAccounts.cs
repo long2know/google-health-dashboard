@@ -23,6 +23,27 @@ internal sealed partial class HealthAccounts(
     private DateOnly Today(string zone) => DateOnly.FromDateTime(
         TimeZoneInfo.ConvertTime(clock.GetUtcNow(), TimeZoneInfo.FindSystemTimeZoneById(zone)).DateTime);
 
+    private SyncRange RecentRange(HealthAccount account, SyncRange history)
+    {
+        // Day zero is today: a seven-day delay includes the same weekday last week.
+        var daysBack = Math.Min(history.Days - 1, account.SyncLookbackDays ?? settings.SyncLookbackDays);
+        return new(history.Through.AddDays(-daysBack), history.Through);
+    }
+
+    internal async Task<bool> SaveSyncLookbackAsync(string owner, int? days, CancellationToken ct)
+    {
+        var gate = Gate(owner);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var account = store.ReadMetadata(owner);
+            if (account == null) return false;
+            store.SaveMetadata(owner, account with { SyncLookbackDays = days });
+            return true;
+        }
+        finally { gate.Release(); }
+    }
+
     internal bool ValidImport(string owner, SourceSyncRequest? request)
     {
         if (request is { ResumeHistory: true, ChangesRange: true } or { ResumeHistory: true, RestartHistory: true })
@@ -39,12 +60,21 @@ internal sealed partial class HealthAccounts(
     internal sealed record HistoryProgress(int Checked, int Total, int WorkoutDays, int CompleteStreams, int Streams,
         MetricProgress[] Metrics, HistoryBatch? Current = null);
 
-    internal object SyncStatus(string? owner, SyncState sync)
+    internal object SyncStatus(string? owner, SyncState sync, bool brief = false)
     {
         var account = owner == null ? null : store.ReadMetadata(owner);
         var today = Today(account?.TimeZone ?? "UTC");
+        if (brief)
+            return new
+            {
+                signedIn = account != null, today, syncRunning = sync.Active,
+                latestRunId = account?.SyncRuns?.FirstOrDefault()?.Id,
+                syncLookbackDays = account?.SyncLookbackDays
+            };
         return new
         {
+            signedIn = account != null,
+            today,
             syncRunning = sync.Active,
             googleRunning = sync.Google,
             withingsRunning = sync.Withings,
@@ -218,6 +248,8 @@ internal sealed partial class HealthAccounts(
             endurainRunning = account?.Endurain != null && sync.Endurain,
             syncHistory = account?.SyncHistory ?? [],
             syncRuns = Runs(account, sync),
+            syncLookbackDays = account?.SyncLookbackDays,
+            defaultSyncLookbackDays = settings.SyncLookbackDays,
             historyDays,
             calendarDays,
             exerciseFrom = exercise?.From,
@@ -268,7 +300,8 @@ internal sealed partial class HealthAccounts(
                     WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.WorkoutLinks : null,
                     Endurain: previous?.Endurain, HistoryDays: previous?.HistoryDays ?? DefaultDays, HistoryFrom: previous?.HistoryFrom,
                     Withings: previous?.Withings, EndurainSync: previous?.EndurainSync,
-                    StepBoard: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.StepBoard : null, SyncRuns: previous?.SyncRuns);
+                    StepBoard: grant.Scopes.Contains(GoogleScopes.Activity) ? previous?.StepBoard : null, SyncRuns: previous?.SyncRuns,
+                    SyncLookbackDays: previous?.SyncLookbackDays);
                 if (previous != null) store.ResetGoogle(user.Owner, next);
                 else store.Save(user.Owner, next);
             }
@@ -493,8 +526,8 @@ internal sealed partial class HealthAccounts(
                 if (renewed) await RenewAsync();
                 // Calendar rows in older databases were also placeholders for failed reads.
                 // Verify once, then revisit only the overlap and uncovered stream/date pairs.
-                windowDays = Math.Min(history.Days, account.Coverage == null ? 7 : 3);
-                var range = new SyncRange(today.AddDays(1 - windowDays.Value), today);
+                var range = RecentRange(account, history);
+                windowDays = range.Days;
                 GoogleHistoryPlan? plan = null;
                 HashSet<string>? selected = null;
                 if (request?.ResumeHistory == true && account.Coverage is { Count: > 0 } saved)
@@ -521,8 +554,8 @@ internal sealed partial class HealthAccounts(
                         {
                             plan = null;
                             selected = null;
-                            windowDays = Math.Min(history.Days, account.Coverage == null ? 7 : 3);
-                            range = new(today.AddDays(1 - windowDays.Value), today);
+                            range = RecentRange(account, history);
+                            windowDays = range.Days;
                         }
                         continue;
                     }
@@ -641,7 +674,7 @@ internal sealed partial class HealthAccounts(
                 WorkoutLinks: grant.Scopes.Contains(GoogleScopes.Activity) ? account.WorkoutLinks : null,
                 Endurain: account.Endurain, HistoryDays: account.HistoryDays, HistoryFrom: account.HistoryFrom, Withings: account.Withings,
                 EndurainSync: account.EndurainSync, StepBoard: grant.Scopes.Contains(GoogleScopes.Activity) ? account.StepBoard : null,
-                SyncRuns: account.SyncRuns);
+                SyncRuns: account.SyncRuns, SyncLookbackDays: account.SyncLookbackDays);
         // A rotated refresh token must survive even if the following data read fails.
         if (keepDays) store.SaveMetadata(owner, updated);
         else store.ResetGoogle(owner, updated);
