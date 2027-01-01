@@ -48,8 +48,9 @@ jobs:
             base="http://127.0.0.1:8940${mount%/}"
             curl -fsS "$base/" | grep -F "data-base-path=\"${mount%/}\""
             curl -fsS "$base/api/dashboard" | jq -e '.signedIn == false and .configured == false and .days == []'
-            curl -fsS "$base/app.js" -o /dev/null
-            curl -fsS "$base/app.css" -o /dev/null
+            for asset in app.js app.css favicon.ico favicon.png apple-touch-icon.png share.png; do
+              curl -fsS "$base/$asset" -o /dev/null
+            done
           done
           test -s "$DOCKER_DATA/health-dashboard/data/health-dashboard.sqlite"
       - name: Publish the tested image to GHCR

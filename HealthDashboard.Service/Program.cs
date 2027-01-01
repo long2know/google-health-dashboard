@@ -97,9 +97,21 @@ internal static class Program
         var webRoot = app.Environment.WebRootPath ??
             Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath, "../client/dist"));
         if (Directory.Exists(webRoot))
-            app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(webRoot) });
+            app.UseStaticFiles(new StaticFileOptions
+            {
+                FileProvider = new PhysicalFileProvider(webRoot),
+                OnPrepareResponse = file =>
+                {
+                    if (file.File.Name is "favicon.ico" or "favicon.png" or "apple-touch-icon.png" or "share.png")
+                        file.Context.Response.Headers.CacheControl = "public, max-age=86400";
+                }
+            });
         app.UseRouting();
         app.UseAuthentication();
+        var siteUrl = WebUtility.HtmlEncode(settings.Origin + mount + "/");
+        const string title = "Health Dashboard";
+        const string description = "Explore activity, sleep, heart rate and workouts in a private dashboard for Google Health, Withings and Endurain.";
+        const string imageAlt = "Health Dashboard with a multicolor heart and a hiker on a lakeside trail at sunrise.";
         var shell = $"""
             <!doctype html>
             <html lang="en">
@@ -107,7 +119,26 @@ internal static class Program
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
                 <meta name="robots" content="noindex,nofollow">
-                <title>Health Dashboard</title>
+                <title>{title}</title>
+                <meta name="description" content="{description}">
+                <link rel="icon" href="{mount}/favicon.ico" sizes="16x16 24x24 32x32 48x48 64x64">
+                <link rel="icon" href="{mount}/favicon.png" type="image/png" sizes="96x96">
+                <link rel="apple-touch-icon" href="{mount}/apple-touch-icon.png" sizes="180x180">
+                <meta property="og:type" content="website">
+                <meta property="og:site_name" content="{title}">
+                <meta property="og:title" content="{title}">
+                <meta property="og:description" content="{description}">
+                <meta property="og:url" content="{siteUrl}">
+                <meta property="og:image" content="{siteUrl}share.png">
+                <meta property="og:image:type" content="image/png">
+                <meta property="og:image:width" content="1200">
+                <meta property="og:image:height" content="630">
+                <meta property="og:image:alt" content="{imageAlt}">
+                <meta name="twitter:card" content="summary_large_image">
+                <meta name="twitter:title" content="{title}">
+                <meta name="twitter:description" content="{description}">
+                <meta name="twitter:image" content="{siteUrl}share.png">
+                <meta name="twitter:image:alt" content="{imageAlt}">
                 <link rel="stylesheet" href="{mount}/app.css">
                 <script type="module" src="{mount}/app.js"></script>
               </head>
@@ -118,7 +149,7 @@ internal static class Program
             </html>
             """;
         foreach (var path in new[] { "/", "/today", "/fitness", "/fitness/workouts", "/sleep", "/health" })
-            app.MapGet(path, () => Results.Content(shell, "text/html; charset=utf-8"));
+            app.MapMethods(path, [HttpMethods.Get, HttpMethods.Head], () => Results.Content(shell, "text/html; charset=utf-8"));
         app.MapGet("/api/version", () => new { version = HealthAccounts.Version });
         app.MapGet("/api/dashboard", (HttpContext context, HealthAccounts accounts, SyncWorker worker) =>
         {

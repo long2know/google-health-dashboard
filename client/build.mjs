@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { cp, readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 
 const fontLicense = await readFile('node_modules/@fontsource-variable/manrope/LICENSE', 'utf8');
@@ -12,3 +12,4 @@ await build({
   outfile: 'dist/app.js',
   logLevel: 'info',
 });
+await cp('public', 'dist', { recursive: true });

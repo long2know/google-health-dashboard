@@ -42,6 +42,32 @@ public sealed class DashboardRoutesTests : IDisposable
     [Theory]
     [InlineData("")]
     [InlineData("/health-dashboard")]
+    [InlineData("/sites/dashboard")]
+    public async Task AnonymousLinkPreviewsUseThePublicMountWithoutSharingQueryDetails(string mount)
+    {
+        await using var app = Build(mount);
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Host = "internal:3000";
+        var link = mount + "/fitness/workouts?workout=123456&date=2026-12-29";
+        using var probe = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, link));
+        Assert.Equal(HttpStatusCode.OK, probe.StatusCode);
+        Assert.Equal("text/html", probe.Content.Headers.ContentType?.MediaType);
+
+        var shell = await client.GetStringAsync(link);
+        var site = $"https://apps.example.test{mount}/";
+        Assert.Contains($"rel=\"icon\" href=\"{mount}/favicon.png\"", shell);
+        Assert.Contains($"rel=\"apple-touch-icon\" href=\"{mount}/apple-touch-icon.png\"", shell);
+        Assert.Contains($"property=\"og:url\" content=\"{site}\"", shell);
+        Assert.Contains($"property=\"og:image\" content=\"{site}share.png\"", shell);
+        Assert.Contains($"name=\"twitter:image\" content=\"{site}share.png\"", shell);
+        Assert.DoesNotContain("internal:3000", shell);
+        Assert.Equal(await client.GetStringAsync(mount + "/"), shell);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/health-dashboard")]
     public async Task DeepLinksDoNotCaptureUnknownPathsOrServerEndpoints(string mount)
     {
         await using var app = Build(mount);
