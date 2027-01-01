@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Threading.RateLimiting;
+using Microsoft.Data.Sqlite;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 namespace HealthDashboard;
@@ -378,12 +379,14 @@ internal sealed partial class HealthAccounts(
             store.SaveMetadata(owner, account);
             var previousChecks = Progress(account, today)?.Checked ?? 0;
             SyncRange? activeRange = null;
+            var phase = "planning import";
             var issues = new List<SyncIssue>();
             var failures = new List<GoogleHealthAccessException>();
             var outcome = "failed";
             var paused = false;
             var refreshing = false;
             var superseded = false;
+            var rejectedDays = 0;
             var retries = 0;
             var completed = new HashSet<string>(StringComparer.Ordinal);
             var historicalDates = new HashSet<DateOnly>();
@@ -396,7 +399,7 @@ internal sealed partial class HealthAccounts(
             try
             {
                 await ImportAsync();
-                if (failures.Count == 0)
+                if (issues.Count == 0)
                 {
                     outcome = "success";
                     account = account with { LastSyncedAt = clock.GetUtcNow(), SyncError = null, SyncAction = null };
@@ -406,7 +409,7 @@ internal sealed partial class HealthAccounts(
             {
                 RecordFailure(e);
             }
-            catch (Exception e) when (e is HttpRequestException or InvalidDataException or JsonException or OperationCanceledException)
+            catch (Exception e) when (!superseded && e is not OutOfMemoryException)
             {
                 ct.ThrowIfCancellationRequested();
                 var reconnect = e is GoogleTokens.ReconnectException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized };
@@ -418,17 +421,29 @@ internal sealed partial class HealthAccounts(
                     OperationCanceledException => "TIMEOUT",
                     InvalidDataException or JsonException => "INVALID_RESPONSE",
                     HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => "RATE_LIMIT_EXCEEDED",
-                    HttpRequestException { StatusCode: null } => "NETWORK_ERROR",
-                    _ => "HTTP_ERROR"
+                    HttpRequestException { StatusCode: null } or IOException => "NETWORK_ERROR",
+                    SqliteException { SqliteErrorCode: 5 or 6 } => "DATABASE_BUSY",
+                    SqliteException { SqliteErrorCode: 13 } => "DATABASE_FULL",
+                    SqliteException => "DATABASE_ERROR",
+                    HttpRequestException => "HTTP_ERROR",
+                    _ => "IMPORT_ERROR"
                 };
-                issues.Add(new SyncIssue(reason == "SYNC_DEADLINE" ? "sync" : refreshing ? "token refresh" : reader.Operation,
-                    status, reason, activeRange?.From, activeRange?.Through));
+                var operation = reason == "SYNC_DEADLINE" ? "sync" : refreshing ? "token refresh" :
+                    e is HttpRequestException ? reader.Operation : phase;
+                issues.Add(new SyncIssue(operation, status, reason, activeRange?.From, activeRange?.Through));
+                if (reason is "IMPORT_ERROR" or "DATABASE_ERROR")
+                    logger.LogWarning("Google import {Operation} failed: {ErrorType}, SQLite {Code}",
+                        operation, e.GetType().Name, (e as SqliteException)?.SqliteExtendedErrorCode);
                 var error = e switch
                 {
                     _ when reconnect => "Google access expired. Reconnect Google Health to resume syncing.",
                     OperationCanceledException when refreshing => "Google’s token refresh timed out. Your saved data is unchanged. Try syncing again.",
                     HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } =>
                         "Google's request limit was reached. Try syncing later.",
+                    SqliteException { SqliteErrorCode: 5 or 6 } => "The local database is busy. Resume after other writes finish.",
+                    SqliteException { SqliteErrorCode: 13 } => "The local database is full. Free space on the data volume before resuming.",
+                    SqliteException sqlite => $"Local database error {sqlite.SqliteExtendedErrorCode}. Check the data volume before resuming.",
+                    _ when reason == "IMPORT_ERROR" => $"Google import failed while {phase} ({e.GetType().Name}). Completed batches were kept.",
                     _ => "Google Health could not sync. See Sync history for details and try again later."
                 };
                 account = account with { ReconnectRequired = reconnect, SyncError = error, SyncAction = reconnect ? "reconnect" : null };
@@ -436,12 +451,14 @@ internal sealed partial class HealthAccounts(
             if (superseded) return false;
             ct.ThrowIfCancellationRequested();
             if (outcome == "failed" && completed.Count > 0) outcome = "partial";
-            if (failures.Count > 0 && issues.Count == failures.Count)
+            if (failures.Count > 0 && issues.Count == failures.Count + rejectedDays)
                 account = Denied(account, failures, outcome == "partial");
+            else if (rejectedDays > 0 && rejectedDays == issues.Count)
+                account = account with { SyncError = "Some dates could not be saved. Their previous readings were kept and the missing checks are still pending.", SyncAction = null };
             var newChecks = Math.Max(0, (Progress(account, today)?.Checked ?? 0) - previousChecks);
             var attempt = new SyncAttempt(now, scheduled ? "scheduled" : "manual", outcome,
                 (long)clock.GetElapsedTime(started).TotalMilliseconds, issues, windowDays, retries, completed.Count,
-                historicalDates.Count, newChecks);
+                historicalDates.Count, newChecks, runId);
             foreach (var issue in issues)
                 logger.LogWarning("Health sync {Trigger} {Outcome}: {Operation}, HTTP {Status}, {Reason} ({DurationMs} ms, {Days} days, {Retries} retries)",
                     attempt.Trigger, outcome, issue.Operation, issue.Status, issue.Reason, attempt.DurationMs, windowDays, retries);
@@ -453,7 +470,7 @@ internal sealed partial class HealthAccounts(
                     ? LinksFor(account, store.ReadDays(owner, DateOnly.MinValue, today)) : account.WorkoutLinks
             });
             return !scheduled && paused && (newChecks > 0 || windowDays > 0) &&
-                issues.All(issue => issue.Reason == "INVALID_RESPONSE");
+                issues.All(issue => issue.Reason is "INVALID_RESPONSE" or "CHECKPOINT_REJECTED");
 
             void RecordFailure(GoogleHealthAccessException error)
             {
@@ -490,7 +507,9 @@ internal sealed partial class HealthAccounts(
                 while (true)
                 {
                     activeRange = range;
+                    phase = "loading saved dates";
                     var cached = store.ReadDays(owner, range.From.AddDays(-1), range.Through);
+                    phase = selected == null ? "reading recent metrics" : $"reading {string.Join(", ", selected.Order())}";
                     HealthRead read;
                     try { read = await FetchAsync(range, selected, cached); }
                     catch (HttpRequestException e) when (!superseded && !renewed && e.StatusCode == HttpStatusCode.Unauthorized)
@@ -509,27 +528,18 @@ internal sealed partial class HealthAccounts(
                     }
                     if (superseded) return;
                     ct.ThrowIfCancellationRequested();
-                    if (read.Completed > 0)
-                    {
-                        var coverage = account.Coverage?.ToDictionary() ?? [];
-                        foreach (var type in read.Requested)
-                        {
-                            var previous = coverage.GetValueOrDefault(type) ?? [];
-                            coverage[type] = read.Succeeded.Contains(type) ? range.Include(previous) : previous;
-                        }
-                        var updated = account with { Coverage = coverage };
-                        store.SaveChanges(owner, updated, read.Days);
-                        account = updated;
-                        completed.UnionWith(read.Succeeded);
-                        if (selected != null) historicalDates.UnionWith(read.Days.Select(day => day.Date));
-                    }
-                    if (selected != null) plan!.Complete(range, selected, read);
+                    phase = "saving the batch";
+                    if (read.Completed > 0) Checkpoint(range, read, read.Days, selected != null);
+                    phase = "planning the next batch";
+                    if (plan == null && read.Completed != 0)
+                        plan = new(history, account.Coverage ?? new Dictionary<string, SyncRange[]>(), read.Succeeded);
+                    // The plan skips rejected dates for this pass only. Persisted coverage only
+                    // includes the dates whose transaction committed.
+                    plan?.Complete(range, selected ?? read.Requested, read);
                     foreach (var error in read.Denied)
                         if (plan == null || !plan.SplitOrSkip(range, error)) RecordFailure(error);
                     if (read.Denied.Any(e => e.Reason is "RATE_LIMIT_EXCEEDED" or "SYNC_DEADLINE")) return;
-                    if (plan == null && read.Completed == 0) return;
-                    plan ??= new(history, account.Coverage!, read.Succeeded);
-                    if (plan.Next() is not { } batch) return;
+                    if (plan?.Next() is not { } batch) return;
                     // Leave enough time for an in-flight read and retry.
                     var reserve = Math.Min(settings.SyncTimeoutSeconds / 2, 2 * settings.GoogleTimeoutSeconds);
                     if (clock.GetElapsedTime(started) >= TimeSpan.FromSeconds(settings.SyncTimeoutSeconds - reserve))
@@ -539,6 +549,41 @@ internal sealed partial class HealthAccounts(
                     }
                     (range, selected) = batch;
                 }
+            }
+
+            void Checkpoint(SyncRange range, HealthRead read, IReadOnlyList<HealthDay> days, bool historical)
+            {
+                ct.ThrowIfCancellationRequested();
+                var coverage = account.Coverage?.ToDictionary() ?? [];
+                foreach (var type in read.Requested)
+                {
+                    var previous = coverage.GetValueOrDefault(type) ?? [];
+                    coverage[type] = read.Succeeded.Contains(type) ? range.Include(previous) : previous;
+                }
+                var updated = account with { Coverage = coverage };
+                try { store.SaveChanges(owner, updated, days); }
+                catch (Exception e) when (rejectedDays < 5 && e is ArgumentException or JsonException or
+                    SqliteException { SqliteErrorCode: 18 or 19 })
+                {
+                    // Size/constraint or serialization errors can be row-specific. Split only
+                    // the already fetched data, never retry a locked, full or damaged database.
+                    if (days.Count > 1)
+                    {
+                        var middle = days.Count / 2;
+                        Checkpoint(new(range.From, days[middle - 1].Date), read, days.Take(middle).ToArray(), historical);
+                        Checkpoint(new(days[middle].Date, range.Through), read, days.Skip(middle).ToArray(), historical);
+                        return;
+                    }
+                    rejectedDays++;
+                    var operation = string.Join(", ", read.Succeeded.Order());
+                    issues.Add(new(operation, null, "CHECKPOINT_REJECTED", range.From, range.Through));
+                    logger.LogWarning("Google checkpoint rejected: {ErrorType}, SQLite {Code}",
+                        e.GetType().Name, (e as SqliteException)?.SqliteExtendedErrorCode);
+                    return;
+                }
+                account = updated;
+                completed.UnionWith(read.Succeeded);
+                if (historical) historicalDates.UnionWith(days.Select(day => day.Date));
             }
 
             async Task<HealthRead> FetchAsync(SyncRange range, HashSet<string>? selected, IReadOnlyList<HealthDay> cached)
@@ -555,12 +600,14 @@ internal sealed partial class HealthAccounts(
                 {
                     googleBatches.TryRemove(owner, out _);
                     await gate.WaitAsync(CancellationToken.None);
+                    superseded = true;
                     var current = store.ReadMetadata(owner);
-                    if (current == null || current.Grant.AccessToken != account.Grant.AccessToken ||
-                        current.TimeZone != account.TimeZone || !current.Grant.Scopes.SequenceEqual(account.Grant.Scopes))
-                        superseded = true;
-                    else
+                    if (current != null && current.Grant.AccessToken == account.Grant.AccessToken &&
+                        current.TimeZone == account.TimeZone && current.Grant.Scopes.SequenceEqual(account.Grant.Scopes))
+                    {
                         account = current;
+                        superseded = false;
+                    }
                 }
             }
         }
@@ -660,6 +707,7 @@ internal sealed class SyncWorker(HealthAccounts accounts, AccountStore store, Da
         {
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping, current.Stop.Token);
             string? outcome = null;
+            string? failure = null;
             try
             {
                 switch (source)
@@ -682,11 +730,12 @@ internal sealed class SyncWorker(HealthAccounts accounts, AccountStore store, Da
             catch (Exception e)
             {
                 outcome = "failed";
-                logger.LogWarning("{Source} sync failed: {ErrorType}", source, e.GetType().Name);
+                failure = e is SqliteException sqlite ? $"SQLite {sqlite.SqliteExtendedErrorCode}" : e.GetType().Name;
+                logger.LogWarning("{Source} sync failed: {ErrorType}", source, failure);
             }
             finally
             {
-                try { await accounts.FinishRunAsync(owner, current.Id, outcome); }
+                try { await accounts.FinishRunAsync(owner, current.Id, outcome, failure); }
                 catch (Exception e) { logger.LogWarning("Could not save {Source} sync result: {ErrorType}", source, e.GetType().Name); }
                 jobs.TryRemove(key, out _);
                 current.Stop.Dispose();

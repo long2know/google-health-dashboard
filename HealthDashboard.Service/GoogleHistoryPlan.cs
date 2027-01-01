@@ -20,7 +20,7 @@ internal sealed class GoogleHistoryPlan(SyncRange history, IReadOnlyDictionary<s
     {
         eligible.ExceptWith(selected.Except(read.Requested));
         foreach (var type in read.Succeeded)
-            checkedOrSkipped[type] = range.Include(checkedOrSkipped[type]);
+            checkedOrSkipped[type] = range.Include(checkedOrSkipped.GetValueOrDefault(type) ?? []);
     }
 
     internal bool SplitOrSkip(SyncRange range, GoogleHealthAccessException failure)

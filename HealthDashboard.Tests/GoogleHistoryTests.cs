@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace HealthDashboard.Tests;
@@ -279,6 +280,146 @@ public sealed partial class SignInTests
         var finished = await Dashboard();
         Assert.Equal(3 * 730, finished.GetProperty("historyProgress").GetProperty("checked").GetInt32());
         Assert.Equal(28, finished.GetProperty("syncHistory")[0].GetProperty("newChecks").GetInt32());
+    }
+
+    [Fact]
+    public async Task ThreeYearResumeFinishesTheRemainingChecksWithoutRepeatingCompleteMetrics()
+    {
+        var today = new DateOnly(2027, 1, 1);
+        var history = new SyncRange(new(2024, 1, 1), today);
+        var scopes = GoogleScopes.Names.Keys.ToHashSet();
+        google.ReadHealth = (_, _) => Task.FromResult(Reply(new { }));
+        using var http = google.CreateClient("health");
+        var reader = new GoogleHealthClient(http, isolateFailures: true);
+        var metrics = (await reader.ReadAsync("test", scopes, today, today, default)).Requested;
+        var daily = 0;
+        var coverage = metrics.ToDictionary(type => type, type =>
+        {
+            var days = type switch
+            {
+                "exercise" or "electrocardiogram" => history.Days,
+                "cardio estimate" => 3,
+                _ => ++daily <= 18 ? 143 : 115
+            };
+            return new[] { new SyncRange(today.AddDays(1 - days), today) };
+        });
+        var count = coverage.Values.Sum(ranges => ranges.Single().Days);
+        Assert.Equal(6266, count);
+        var plan = new GoogleHistoryPlan(history, coverage, metrics);
+        while (plan.Next() is { } batch)
+        {
+            Assert.DoesNotContain("exercise", batch.Streams);
+            Assert.DoesNotContain("electrocardiogram", batch.Streams);
+            var result = await reader.ReadAsync("test", scopes, batch.Range.From, batch.Range.Through,
+                default, selected: batch.Streams);
+            Assert.Equal(batch.Streams, result.Succeeded);
+            foreach (var type in result.Succeeded)
+            {
+                Assert.DoesNotContain(coverage[type], range => range.From <= batch.Range.Through && range.Through >= batch.Range.From);
+                coverage[type] = batch.Range.Include(coverage[type]);
+            }
+            count += result.Completed * batch.Range.Days;
+            plan.Complete(batch.Range, batch.Streams, result);
+        }
+        Assert.Equal(37298, count);
+        Assert.All(coverage.Values, ranges => Assert.Equal(history, Assert.Single(ranges)));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task CheckpointFailureDoesNotTrapResumeOnOneBadDayOrLoseThePreviousReading(int blockedDays)
+    {
+        await SignIn("alice");
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var bad = today.AddDays(-79);
+        store.Save(owner, store.ReadMetadata(owner)! with
+        {
+            Days = [new HealthDay(bad, SleepMinutes: 440)],
+            Coverage = new Dictionary<string, SyncRange[]> { ["sleep"] = [new(today.AddDays(-33), today)] }
+        });
+        using var db = new SqliteConnection($"Data Source={Database};Pooling=False");
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = $"""
+            CREATE TRIGGER reject_day BEFORE INSERT ON account_days
+            WHEN NEW.day BETWEEN {bad.DayNumber} AND {bad.DayNumber + blockedDays - 1}
+            BEGIN SELECT RAISE(ABORT, 'private database message'); END;
+            """;
+        command.ExecuteNonQuery();
+        google.ReadHealth = (_, _) => Task.FromResult(Reply(new { }));
+        var first = await ResumeGoogle();
+        var progress = first.GetProperty("historyProgress");
+        Assert.Equal(90 - blockedDays, progress.GetProperty("checked").GetInt32());
+        Assert.DoesNotContain("private database message", first.GetRawText());
+        var attempt = first.GetProperty("syncHistory")[0];
+        Assert.Equal(56 - blockedDays, attempt.GetProperty("newChecks").GetInt32());
+        Assert.Equal(first.GetProperty("syncRuns")[0].GetProperty("id").GetGuid(), attempt.GetProperty("runId").GetGuid());
+        var issue = attempt.GetProperty("issues")[0];
+        Assert.Equal("sleep", issue.GetProperty("operation").GetString());
+        Assert.Equal("CHECKPOINT_REJECTED", issue.GetProperty("reason").GetString());
+        Assert.Equal(bad, issue.GetProperty("from").Deserialize<DateOnly>());
+        Assert.Equal(440, Assert.Single(store.ReadDays(owner, bad, bad)).SleepMinutes);
+        var retry = await ResumeGoogle();
+        Assert.Equal(0, retry.GetProperty("syncHistory")[0].GetProperty("newChecks").GetInt32());
+        Assert.Equal("failed", retry.GetProperty("syncRuns")[0].GetProperty("outcome").GetString());
+        command.CommandText = "DROP TRIGGER reject_day";
+        command.ExecuteNonQuery();
+        var requests = new List<SyncRange>();
+        google.ReadHealth = (request, _) =>
+        {
+            requests.Add(SleepRange(request));
+            return Task.FromResult(Reply(new { }));
+        };
+        var repaired = await ResumeGoogle();
+        Assert.Equal(new SyncRange(bad, bad.AddDays(blockedDays - 1)), Assert.Single(requests));
+        Assert.Equal("complete", repaired.GetProperty("syncRuns")[0].GetProperty("outcome").GetString());
+    }
+
+    [Theory]
+    [InlineData("\"NaN\"")]
+    [InlineData("1e400")]
+    public async Task ResumeKeepsAnUnserializableMeasurementOutOfTheCheckpointAndContinues(string value)
+    {
+        google.IncludeMetrics = true;
+        await SignIn("alice");
+        var store = app.Services.GetRequiredService<AccountStore>();
+        var owner = Assert.Single(store.Owners());
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var bad = today.AddDays(-73);
+        const string metric = "daily-sleep-temperature-derivations";
+        var recent = new SyncRange(today.AddDays(-61), today);
+        store.Save(owner, store.ReadMetadata(owner)! with
+        {
+            Days = [new HealthDay(bad) { SkinTemperatureDelta = -.75 }],
+            Coverage = new Dictionary<string, SyncRange[]> { [metric] = [recent], ["sleep"] = [recent] }
+        });
+        google.ReadHealth = (request, _) =>
+        {
+            if (!request.RequestUri!.AbsolutePath.Contains('/' + metric + '/')) return Task.FromResult(Reply(new { }));
+            var range = SleepRange(request);
+            if (range.From > bad || bad > range.Through) return Task.FromResult(Reply(new { }));
+            var body = $$$"""
+                {"dataPoints":[{"dailySleepTemperatureDerivations":{"date":{"year":{{{bad.Year}}},"month":{{{bad.Month}}},"day":{{{bad.Day}}}},
+                  "nightlyTemperatureCelsius":{{{value}}},"baselineTemperatureCelsius":33}}]}
+                """;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        };
+        var after = await ResumeGoogle();
+        var result = after.GetProperty("syncRuns")[0];
+        Assert.Equal(179, result.GetProperty("checked").GetInt32());
+        var issue = Assert.Single(after.GetProperty("syncHistory")[0].GetProperty("issues").EnumerateArray());
+        Assert.Equal("INVALID_RESPONSE", issue.GetProperty("reason").GetString());
+        Assert.Equal(metric, issue.GetProperty("operation").GetString());
+        Assert.Equal(bad, issue.GetProperty("from").Deserialize<DateOnly>());
+        Assert.Equal(bad, issue.GetProperty("through").Deserialize<DateOnly>());
+        Assert.Equal(-.75, Assert.Single(store.ReadDays(owner, bad, bad)).SkinTemperatureDelta);
+        google.ReadHealth = (_, _) => Task.FromResult(Reply(new { }));
+        var clean = await ResumeGoogle();
+        Assert.Equal("complete", clean.GetProperty("syncRuns")[0].GetProperty("outcome").GetString());
+        Assert.Equal(1, clean.GetProperty("syncHistory")[0].GetProperty("newChecks").GetInt32());
     }
 
     [Theory]

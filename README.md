@@ -312,6 +312,10 @@ Defaults: **30 seconds per Google request** and **240 seconds per sync pass**. T
 | Container exits with an `EncryptionKey` error | Use a 32-byte key (64 hex characters or Base64). Hex requires 0.1.1 or newer. Use the original key for an existing database. |
 | `TIMEOUT` | A particular Google request took too long. Check the operation shown. If this happens repeatedly, check connectivity from the container to Google Health and OAuth. It doesn't by itself mean access expired. |
 | `SYNC_DEADLINE` | The whole sync ran out of time. Earlier releases could report this as a `TIMEOUT` against whichever metric was active at 60 seconds. Check completed streams and retry counts before changing limits. |
+| `INVALID_RESPONSE` | Google returned an unreadable value or page. Affected dates stay pending. Check the metric and dates in **Issues only**; **Resume import** retries gaps without clearing saved readings. |
+| `CHECKPOINT_REJECTED` | The server could not save a particular date. It tries to save the other dates from the same response without fetching them again. Previous readings for failed dates remain intact. |
+| `DATABASE_BUSY`, `DATABASE_FULL` or `DATABASE_ERROR` | Check the SQLite volume for locks, available space and write access. Resolve the storage issue before resuming. |
+| `IMPORT_ERROR` | The import stopped at the listed step. Use the error type, date range and operation in **Sync history** to identify where it stopped. |
 | `RECONNECT_REQUIRED` or `RATE_LIMIT_EXCEEDED` | Reconnect for expired access. For a rate limit, let Google’s quota recover before requesting another sync. |
 
 For the operator, sign-in failures and failed sync operations also produce warnings in the container logs:

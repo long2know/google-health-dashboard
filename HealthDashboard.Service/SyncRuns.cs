@@ -36,7 +36,7 @@ internal sealed partial class HealthAccounts
             !state.Contains(run.Id) ? run with { Outcome = "interrupted" } :
             state.Stopping?.Contains(run.Id) == true ? run with { Outcome = "stopping" } : run);
 
-    internal async Task FinishRunAsync(string owner, Guid id, string? outcome)
+    internal async Task FinishRunAsync(string owner, Guid id, string? outcome, string? failure)
     {
         var gate = Gate(owner);
         await gate.WaitAsync();
@@ -76,7 +76,7 @@ internal sealed partial class HealthAccounts
             {
                 FinishedAt = clock.GetUtcNow(), Checked = done, Total = total,
                 Outcome = outcome ?? (error != null ? "failed" : !pending && total > 0 && done == total ? "complete" : "paused"),
-                Reason = outcome == "failed" ? "The server could not finish this import. Check the container log." :
+                Reason = outcome == "failed" ? $"Import stopped ({failure}). Completed batches were kept." :
                     outcome == null ? error : null
             };
             store.SaveMetadata(owner, account with

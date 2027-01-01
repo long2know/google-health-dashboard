@@ -320,6 +320,7 @@ export function supplementalMetric(metric: Metric, sources?: Pick<HealthData, 'e
 }
 
 export interface SyncAttempt {
+  runId?: string | null;
   at: string;
   trigger: 'manual' | 'scheduled';
   outcome: 'success' | 'partial' | 'failed';
@@ -527,6 +528,7 @@ export function syncLabel(dashboard: Dashboard): string {
       progress.checked, progress.total, true, run);
     return `History ${state.toLowerCase()} · ${historyPercent(progress)}%`;
   }
+  if (run?.outcome === 'failed') return 'Google sync needs attention · See Sync history';
   if (!lastSyncedAt) return partialSync ? 'Partial sync · No full sync yet' : 'Not synced yet';
   const date = new Date(lastSyncedAt);
   const prefix = partialSync ? 'Partial sync · Last full sync ' : 'Last synced ';

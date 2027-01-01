@@ -31,7 +31,7 @@ internal sealed partial class GoogleHealthClient
                 _ => "Other"
             };
             var totals = meals[day.DayNumber - first.DayNumber] ??= [];
-            totals[category] = totals.GetValueOrDefault(category) + kcal;
+            totals[category] = Finite(totals.GetValueOrDefault(category) + kcal)!.Value;
         }, ct);
         return day => day with { MealCalories = meals[day.Date.DayNumber - first.DayNumber] };
     }

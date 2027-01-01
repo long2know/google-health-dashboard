@@ -63,7 +63,7 @@ internal sealed partial class GoogleHealthClient
         var levels = point?.ActiveMinutes?.ActiveMinutesRollupByActivityLevel;
         var active = levels?.Where(l => l.ActivityLevel is "MODERATE" or "VIGOROUS" && l.ActiveMinutesSum.HasValue)
             .Select(l => Value(l.ActiveMinutesSum)!.Value).ToArray();
-        return day with { ActiveMinutes = active?.Length > 0 ? active.Sum() : null };
+        return day with { ActiveMinutes = active?.Length > 0 ? Finite(active.Sum()) : null };
     }
 
     private static HealthDay SetZones(HealthDay day, Rollup? point)
@@ -139,7 +139,7 @@ internal sealed partial class GoogleHealthClient
                     if (!buckets.TryGetValue(date, out var series))
                         buckets[date] = series = new double?[24];
                     var prior = series[local.Hour];
-                    series[local.Hour] = prior == null ? n : pulse ? (prior + n) / 2 : prior + n;
+                    series[local.Hour] = prior == null ? n : Finite(pulse ? (prior + n) / 2 : prior + n);
                 }, ct);
         }
         return day =>

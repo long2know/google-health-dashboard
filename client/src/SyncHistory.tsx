@@ -137,9 +137,9 @@ function GoogleImport(props: HistoryProps) {
   const incomplete = !checked || checked.checked < checked.total;
   const activity = dashboard.grants.includes('activity');
   const current = active && checked?.current;
-  const last = dashboard.syncHistory?.[0];
+  const last = dashboard.syncHistory?.find(attempt => !run || attempt.runId === run.id);
   const issue = last?.issues[0];
-  const error = syncError ?? dashboard.syncError ?? run?.reason;
+  const error = syncError ?? run?.reason ?? dashboard.syncError;
   const status = importStatus(active, !!error || dashboard.reconnectRequired || !!dashboard.partialSync,
     checked?.checked ?? 0, checked?.total ?? 0, !!last, run);
   return (

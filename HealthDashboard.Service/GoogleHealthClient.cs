@@ -138,7 +138,7 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
             RollUp("total-calories", (d, p) => d with { TotalCalories = Value(p?.TotalCalories?.KcalSum) }, 14);
             RollUp("active-minutes", SetActiveMinutes, 14);
             RollUp("floors", (d, p) => d with { Floors = Value(p?.Floors?.CountSum) });
-            RollUp("altitude", (d, p) => d with { ElevationMeters = p?.Altitude?.GainMillimetersSum / 1000 });
+            RollUp("altitude", (d, p) => d with { ElevationMeters = Finite(p?.Altitude?.GainMillimetersSum) / 1000 });
             RollUp("active-energy-burned", (d, p) => d with { ActiveCalories = Value(p?.ActiveEnergyBurned?.KcalSum) });
             RollUp("sedentary-period", (d, p) => d with { SedentaryMinutes = DurationMinutes(p?.SedentaryPeriod?.DurationSum) });
             RollUp("time-in-heart-rate-zone", SetZones);
@@ -162,7 +162,10 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
             Daily("daily-sleep-temperature-derivations", p => p.DailySleepTemperatureDerivations?.Date, (d, p) =>
             {
                 var t = p?.DailySleepTemperatureDerivations;
-                return d with { SkinTemperatureDelta = t?.NightlyTemperatureCelsius - t?.BaselineTemperatureCelsius };
+                return d with
+                {
+                    SkinTemperatureDelta = Finite(Finite(t?.NightlyTemperatureCelsius) - Finite(t?.BaselineTemperatureCelsius))
+                };
             });
             Daily("daily-heart-rate-zones", p => p.DailyHeartRateZones?.Date,
                 (d, p) => d with { HeartZones = p?.DailyHeartRateZones?.HeartRateZones });
@@ -176,7 +179,7 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
             RollUp("weight", (d, p) => d with { WeightKg = Value(p?.Weight?.WeightGramsAvg) / 1000 });
             RollUp("body-fat", (d, p) => d with { BodyFatPercent = Value(p?.BodyFat?.BodyFatPercentageAvg) });
             RollUp("blood-glucose", (d, p) => d with { GlucoseMgDl = Value(p?.BloodGlucose?.BloodGlucoseMilligramsPerDeciliterAvg) });
-            RollUp("core-body-temperature", (d, p) => d with { TemperatureCelsius = p?.CoreBodyTemperature?.TemperatureCelsiusAvg });
+            RollUp("core-body-temperature", (d, p) => d with { TemperatureCelsius = Finite(p?.CoreBodyTemperature?.TemperatureCelsiusAvg) });
             Stream("height", (reader, token) => reader.ReadHeightAsync(accessToken, start, end, token), true);
         }
         if (scopes.Contains(GoogleScopes.Nutrition))
@@ -300,8 +303,12 @@ internal sealed partial class GoogleHealthClient(HttpClient http, Action? retryi
 
     private static InvalidDataException InvalidResponse() => new("Invalid Google Health response.");
 
-    private static double? Value(double? value) =>
-        value is double number && (!double.IsFinite(number) || number < 0) ? throw InvalidResponse() : value;
+    // Google can encode non-finite doubles as strings. Reject them while the metric is
+    // still isolated, before the strict JSON writer commits a whole batch of days.
+    private static double? Finite(double? value) =>
+        value is double number && !double.IsFinite(number) ? throw InvalidResponse() : value;
+
+    private static double? Value(double? value) => value < 0 ? throw InvalidResponse() : Finite(value);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed class Page<T>
